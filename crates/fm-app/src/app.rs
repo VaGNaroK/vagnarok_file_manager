@@ -2663,10 +2663,10 @@ impl App {
                             }
 
                             let child_dirs: Vec<PathBuf> = tab
-                                .raw_entries
+                                .visible_entries
                                 .iter()
                                 .filter(|e| e.kind.is_dir_like())
-                                .take(64)
+                                .take(256)
                                 .map(|e| e.path.clone())
                                 .collect();
                             let note_paths: Vec<PathBuf> =

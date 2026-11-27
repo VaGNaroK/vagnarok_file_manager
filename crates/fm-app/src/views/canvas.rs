@@ -22,8 +22,8 @@ use iced::{
 };
 use lucide_icons::iced::{
     icon_align_center, icon_align_left, icon_arrow_left, icon_arrow_right, icon_arrow_up,
-    icon_arrow_up_down, icon_clipboard_paste, icon_copy, icon_eye, icon_eye_off, icon_file_text,
-    icon_filter, icon_folder_tree, icon_info, icon_minus, icon_pencil, icon_pie_chart, icon_plus,
+    icon_arrow_up_down, icon_clipboard_paste, icon_copy, icon_eye, icon_eye_off, icon_filter,
+    icon_folder_tree, icon_info, icon_minus, icon_pencil, icon_pie_chart, icon_plus,
     icon_rotate_ccw, icon_scissors, icon_shapes, icon_shield_alert, icon_star, icon_terminal,
     icon_trash_2, icon_x,
 };
@@ -1627,35 +1627,9 @@ fn grid_item_card<'a>(
     if let Some(ann) = app
         .directory_notes
         .get(&entry.path)
-        .filter(|a| !a.is_empty())
+        .filter(|a| !a.tags.is_empty())
     {
         let mut badge_row = row![].spacing(3).align_y(Center);
-        if !ann.description.trim().is_empty() {
-            let (note_fg, note_bg, note_border) = if selected {
-                (
-                    Color::WHITE,
-                    Color {
-                        a: 0.22,
-                        ..Color::WHITE
-                    },
-                    Color {
-                        a: 0.45,
-                        ..Color::WHITE
-                    },
-                )
-            } else {
-                (
-                    palette.accent_primary,
-                    palette.accent_surface,
-                    palette.accent_border,
-                )
-            };
-            badge_row = badge_row.push(
-                container(icon_file_text().size(10).color(note_fg))
-                    .padding([2, 4])
-                    .style(styles::badge_container(note_bg, note_fg, note_border, 4.0)),
-            );
-        }
         for tag in ann.tags.iter().take(2) {
             let base_fg = match tag.color {
                 fm_core::TagColor::Blue => Color::from_rgb8(59, 130, 246),
