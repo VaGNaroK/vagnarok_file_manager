@@ -636,7 +636,9 @@ pub fn properties_window_view<'a>(
     .spacing(6)
     .align_y(Center);
 
-    let body_slot: Element<'a, Message> = if props.active_tab == PropertiesTab::OpenWith {
+    let body_slot: Element<'a, Message> = if props.active_tab == PropertiesTab::OpenWith
+        || (props.active_tab == PropertiesTab::Permissions && props.ntfs_acl_draft.is_some())
+    {
         container(tab_body)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -2170,9 +2172,9 @@ fn properties_ntfs_permissions_view<'a>(
         );
     }
 
-    let principals_box = container(scrollable(principals_col).height(Length::Shrink))
+    let principals_box = container(scrollable(principals_col).height(Length::Fill))
         .width(Length::Fill)
-        .max_height(136.0)
+        .height(Length::FillPortion(2))
         .padding(6)
         .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0));
 
@@ -2247,7 +2249,9 @@ fn properties_ntfs_permissions_view<'a>(
         principals_box,
         action_strip,
     ]
-    .spacing(8);
+    .spacing(8)
+    .width(Length::Fill)
+    .height(Length::Fill);
 
     if let Some(add_draft) = &props.ntfs_add_input {
         main_col = main_col.push(
@@ -2396,8 +2400,9 @@ fn properties_ntfs_permissions_view<'a>(
             );
     }
 
-    let acl_card = container(acl_rows)
+    let acl_card = container(scrollable(acl_rows).height(Length::Fill))
         .width(Length::Fill)
+        .height(Length::FillPortion(3))
         .clip(true)
         .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0));
 
