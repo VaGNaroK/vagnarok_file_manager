@@ -1629,7 +1629,7 @@ fn grid_item_card<'a>(
         .get(&entry.path)
         .filter(|a| !a.tags.is_empty())
     {
-        let mut badge_row = row![].spacing(3).align_y(Center);
+        let mut badge_items: Vec<Element<'a, Message>> = Vec::new();
         for tag in ann.tags.iter().take(2) {
             let base_fg = match tag.color {
                 fm_core::TagColor::Blue => Color::from_rgb8(59, 130, 246),
@@ -1653,17 +1653,28 @@ fn grid_item_card<'a>(
             } else {
                 (base_fg, Color { a: 0.16, ..base_fg }, base_fg)
             };
-            badge_row = badge_row.push(
+            badge_items.push(
                 container(
-                    text(truncate_label(tag.title.as_str(), 10))
+                    text(truncate_label(tag.title.as_str(), 48))
                         .size(9)
                         .font(FONT_UI_SEMIBOLD)
-                        .color(fg),
+                        .color(fg)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .align_x(Center),
                 )
-                .padding([1, 5])
-                .style(styles::badge_container(bg, fg, border, 9999.0)),
+                .max_width(box_width - 8.0)
+                .padding([2, 6])
+                .style(styles::badge_container(bg, fg, border, 8.0))
+                .into(),
             );
         }
+        let badge_row = container(
+            iced::widget::Row::with_children(badge_items)
+                .spacing(3)
+                .wrap(),
+        )
+        .max_width(box_width - 4.0)
+        .align_x(Center);
         label_col = label_col.push(badge_row);
     }
 
