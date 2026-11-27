@@ -15,6 +15,7 @@ infer.workspace = true
 kamadak-exif.workspace = true
 rayon.workspace = true
 redb.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

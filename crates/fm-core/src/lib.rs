@@ -8,6 +8,7 @@ pub mod disk_analyzer;
 pub mod domain;
 pub mod duplicates;
 pub mod i18n;
+pub mod notes;
 pub mod state;
 pub mod version;
 pub mod vfs;
@@ -50,6 +51,10 @@ pub use domain::{
     suggest_shortcut_name, toggle_posix_executable_mode,
 };
 pub use i18n::Strings;
+pub use notes::{
+    AnnotationTag, FileAnnotation, NOTES_SIDECAR_DIR, NotesStorageMode, TagColor,
+    sidecar_dir_for_parent, sidecar_path_for_entry,
+};
 pub use state::{
     AppConfig, DIR_FILTER_SENTINEL, IconThemeMode, Language, MAX_RECENT_FILES, SelectionModifiers,
     SelectionState, StartupLocation, TabId, TabState, ThemePreset, WindowDecorationsMode,

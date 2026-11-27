@@ -1,6 +1,8 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use fm_core::FileEntry;
+use fm_core::{FileAnnotation, FileEntry};
 use regex::RegexBuilder;
 
 use crate::search::{DateFilter, FileTypeFilter, SizeFilter, fuzzy_rank_entries, matches_type_ext};
@@ -14,9 +16,12 @@ pub struct QuickFilterSpec {
     pub date_filter: DateFilter,
     pub type_filter: FileTypeFilter,
     pub regex_pattern: Option<String>,
+    pub tags: Vec<String>,
+    pub note_queries: Vec<String>,
+    pub require_has_note: bool,
 }
 
-/// Faz o parsing de tokens de filtro rápido (`ext:rs`, `>5MB`, `<100KB`, `hoje`, `7d`, `type:image`, `regex:...`).
+/// Faz o parsing de tokens de filtro rápido (`ext:rs`, `>5MB`, `<100KB`, `hoje`, `7d`, `type:image`, `regex:...`, `tag:...`, `nota:...`).
 pub fn parse_quick_filter(raw: &str) -> QuickFilterSpec {
     let mut spec = QuickFilterSpec::default();
     let mut free_parts: Vec<String> = Vec::new();
@@ -27,6 +32,19 @@ pub fn parse_quick_filter(raw: &str) -> QuickFilterSpec {
             for ext in exts.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                 spec.extensions.push(ext.trim_start_matches('.').to_owned());
             }
+        } else if let Some(tag) = lower.strip_prefix("tag:") {
+            if !tag.is_empty() {
+                spec.tags.push(tag.to_owned());
+            }
+        } else if let Some(note_q) = lower
+            .strip_prefix("nota:")
+            .or_else(|| lower.strip_prefix("note:"))
+        {
+            if !note_q.is_empty() {
+                spec.note_queries.push(note_q.to_owned());
+            }
+        } else if matches!(lower.as_str(), "has:nota" | "has:note") {
+            spec.require_has_note = true;
         } else if let Some(kind) = lower
             .strip_prefix("type:")
             .or_else(|| lower.strip_prefix("tipo:"))
@@ -62,6 +80,15 @@ pub fn parse_quick_filter(raw: &str) -> QuickFilterSpec {
 
 /// Filtra entradas já carregadas na aba atual usando tokens rápidos sem tocar no disco.
 pub fn quick_filter_entries(entries: &[FileEntry], raw_query: &str) -> Vec<FileEntry> {
+    quick_filter_entries_with_notes(entries, raw_query, &HashMap::new())
+}
+
+/// Filtra entradas já carregadas considerando também notas e tags anexadas (`tag:...`, `nota:...`, `has:nota`).
+pub fn quick_filter_entries_with_notes(
+    entries: &[FileEntry],
+    raw_query: &str,
+    notes: &HashMap<PathBuf, FileAnnotation>,
+) -> Vec<FileEntry> {
     let trimmed = raw_query.trim();
     if trimmed.is_empty() {
         return entries.to_vec();
@@ -114,6 +141,26 @@ pub fn quick_filter_entries(entries: &[FileEntry], raw_query: &str) -> Vec<FileE
                 && !re.is_match(entry.name.as_str())
             {
                 return false;
+            }
+
+            if spec.require_has_note || !spec.tags.is_empty() || !spec.note_queries.is_empty() {
+                let Some(ann) = notes.get(&entry.path).filter(|a| !a.is_empty()) else {
+                    return false;
+                };
+                for wanted_tag in &spec.tags {
+                    if !ann
+                        .tags
+                        .iter()
+                        .any(|t| t.title.to_lowercase().contains(wanted_tag))
+                    {
+                        return false;
+                    }
+                }
+                for wanted_note in &spec.note_queries {
+                    if !ann.description.to_lowercase().contains(wanted_note) {
+                        return false;
+                    }
+                }
             }
 
             true
@@ -279,5 +326,25 @@ mod tests {
         let old_regex = quick_filter_entries(&entries, "regex:^old_.* 30d");
         assert_eq!(old_regex.len(), 1);
         assert_eq!(old_regex[0].name, "old_log.txt");
+
+        let mut notes = HashMap::new();
+        notes.insert(
+            PathBuf::from("main.rs"),
+            FileAnnotation {
+                description: "Revisar arquitetura assíncrona".to_owned(),
+                tags: vec![fm_core::AnnotationTag {
+                    title: CompactString::new("Importante"),
+                    color: fm_core::TagColor::Red,
+                }],
+                updated_at: 1,
+            },
+        );
+        let by_tag = quick_filter_entries_with_notes(&entries, "tag:importante", &notes);
+        assert_eq!(by_tag.len(), 1);
+        assert_eq!(by_tag[0].name, "main.rs");
+
+        let by_note = quick_filter_entries_with_notes(&entries, "nota:arquitetura", &notes);
+        assert_eq!(by_note.len(), 1);
+        assert_eq!(by_note[0].name, "main.rs");
     }
 }

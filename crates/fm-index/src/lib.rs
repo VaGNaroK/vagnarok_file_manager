@@ -4,7 +4,7 @@ pub mod quick_filter;
 pub mod search;
 pub mod watcher;
 
-pub use quick_filter::quick_filter_entries;
+pub use quick_filter::{quick_filter_entries, quick_filter_entries_with_notes};
 pub use search::{
     AdvancedSearchQuery, ContentMatchSnippet, DEFAULT_MAX_CONTENT_FILE_BYTES, DateFilter,
     FileTypeFilter, QuickJumpDirHit, SearchHit, SizeFilter, advanced_search, deep_search,

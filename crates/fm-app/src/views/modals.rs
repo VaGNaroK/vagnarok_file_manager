@@ -3876,6 +3876,18 @@ pub fn context_menu_overlay<'a>(
                 offset_y += ROW_STEP;
             }
 
+            items = items.push(ctx_entry_item(
+                icon_file_text()
+                    .size(14)
+                    .color(palette.accent_primary)
+                    .into(),
+                strings.notes_edit_action,
+                palette.text_primary,
+                Message::OpenNoteEditorForPath(path.clone()),
+                palette,
+                close_sub_on_hover,
+            ));
+            offset_y += ROW_STEP;
             if *is_dir {
                 if !fm_core::is_virtual_trash_path(path)
                     && !fm_fs::archive::is_inside_archive_path(path)

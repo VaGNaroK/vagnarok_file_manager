@@ -562,6 +562,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub icon_theme_mode: IconThemeMode,
     #[serde(default)]
+    pub notes_storage_mode: crate::notes::NotesStorageMode,
+    #[serde(default)]
     pub favorites: Vec<PathBuf>,
     #[serde(default)]
     pub open_with_defaults: BTreeMap<String, OpenWithAssociation>,
@@ -601,6 +603,7 @@ impl Default for AppConfig {
             grid_card_width: default_grid_card_width(),
             dirs_first: true,
             icon_theme_mode: IconThemeMode::Bundled,
+            notes_storage_mode: crate::notes::NotesStorageMode::Sidecar,
             favorites: Vec::new(),
             open_with_defaults: BTreeMap::new(),
             open_with_custom_apps: BTreeMap::new(),

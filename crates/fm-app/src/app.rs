@@ -5,19 +5,20 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use compact_str::CompactString;
 use fm_core::{
-    AppConfig, ClipboardTransfer, ConflictPolicy, CopyMode, DirectorySnapshot, DriveInfo,
-    EntryExtraInfo, EntryId, FileEntry, FolderSummary, FsError, IconThemeMode, JobProgress,
-    JobState, Language, OpenWithAssociation, OpenWithCatalog, PermissionsMeta, RecursiveSize,
-    SelectedFileTelemetry, SelectionModifiers, SortDirection, SortField, Strings, SystemIconBucket,
-    SystemIconKey, SystemPlaceKind, TabId, TabState, ThemePreset, UpdateInfo, UserPlaces,
-    VfsProvider, ViewMode, VolumeSpace, WindowDecorationsMode, should_auto_check_updates,
+    AnnotationTag, AppConfig, ClipboardTransfer, ConflictPolicy, CopyMode, DirectorySnapshot,
+    DriveInfo, EntryExtraInfo, EntryId, FileAnnotation, FileEntry, FolderSummary, FsError,
+    IconThemeMode, JobProgress, JobState, Language, NotesStorageMode, OpenWithAssociation,
+    OpenWithCatalog, PermissionsMeta, RecursiveSize, SelectedFileTelemetry, SelectionModifiers,
+    SortDirection, SortField, Strings, SystemIconBucket, SystemIconKey, SystemPlaceKind, TabId,
+    TabState, TagColor, ThemePreset, UpdateInfo, UserPlaces, VfsProvider, ViewMode, VolumeSpace,
+    WindowDecorationsMode, should_auto_check_updates,
 };
 use fm_fs::LocalFs;
 use fm_index::{
     AdvancedSearchQuery, DateFilter, FileTypeFilter, QuickJumpDirHit, SearchHit, SizeFilter,
 };
 use fm_preview::{DiskThumbnailCache, ThumbnailKey, ThumbnailRgba, rasterize_system_icon};
-use fm_telemetry::{CachedFileTelemetry, DiskMetadataCache};
+use fm_telemetry::{CachedFileTelemetry, DiskMetadataCache, NotesStore};
 use fm_theme::{Spacing, ThemePalette};
 use iced::futures::SinkExt;
 use iced::keyboard;
@@ -63,6 +64,10 @@ pub fn quick_jump_input_id() -> Id {
     Id::new("fm_quick_jump_input")
 }
 
+pub fn note_tag_input_id() -> Id {
+    Id::new("fm_note_tag_input")
+}
+
 pub fn dialog_input_id() -> Id {
     Id::new("fm_dialog_input")
 }
@@ -93,6 +98,7 @@ pub enum TextInputTarget {
     DeepSearchContentInput,
     CommandPaletteInput,
     QuickJumpInput,
+    NoteTagInput,
     PathDraft,
 }
 
@@ -626,6 +632,24 @@ pub enum Message {
         path: PathBuf,
         new_tab: bool,
     },
+    DirectoryNotesLoaded {
+        notes: HashMap<PathBuf, FileAnnotation>,
+    },
+    NoteEditorAction(text_editor::Action),
+    NoteTagDraftChanged(String),
+    NoteTagSelectColor(TagColor),
+    NoteAddTag,
+    NoteRemoveTag(usize),
+    NoteSaveDebounced {
+        path: PathBuf,
+        seq: u64,
+    },
+    NoteSaved {
+        path: PathBuf,
+        seq: u64,
+    },
+    ToggleNotesStorageMode,
+    OpenNoteEditorForPath(PathBuf),
     DeepSearchQueryChanged(String),
     DeepSearchContentQueryChanged(String),
     DeepSearchToggleNameRegex,
@@ -940,6 +964,14 @@ pub struct App {
     pub vfs: Arc<LocalFs>,
     pub places: UserPlaces,
     pub config: AppConfig,
+    pub notes_store: Arc<NotesStore>,
+    pub directory_notes: HashMap<PathBuf, FileAnnotation>,
+    pub note_editor_content: text_editor::Content,
+    pub note_editor_path: Option<PathBuf>,
+    pub note_tag_draft: String,
+    pub note_tag_color: TagColor,
+    pub note_save_seq: u64,
+    pub note_saving: bool,
     pub tabs: Vec<TabState>,
     pub active_tab: TabId,
     pub next_tab_id: u64,
@@ -1102,6 +1134,14 @@ impl App {
             vfs: Arc::clone(&vfs),
             places,
             config,
+            notes_store: Arc::new(NotesStore::open_default()),
+            directory_notes: HashMap::new(),
+            note_editor_content: text_editor::Content::new(),
+            note_editor_path: None,
+            note_tag_draft: String::new(),
+            note_tag_color: TagColor::Blue,
+            note_save_seq: 0,
+            note_saving: false,
             tabs: vec![tab1],
             active_tab: TabId(1),
             next_tab_id: 2,
@@ -1522,6 +1562,7 @@ impl App {
             TextInputTarget::DeepSearchContentInput => self.deep_search_content_query.clone(),
             TextInputTarget::CommandPaletteInput => self.command_palette_query.clone(),
             TextInputTarget::QuickJumpInput => self.quick_jump_query.clone(),
+            TextInputTarget::NoteTagInput => self.note_tag_draft.clone(),
             TextInputTarget::PathDraft => self.path_draft.clone(),
         }
     }
@@ -1541,6 +1582,7 @@ impl App {
                 self.update(Message::CommandPaletteQueryChanged(val))
             }
             TextInputTarget::QuickJumpInput => self.update(Message::QuickJumpQueryChanged(val)),
+            TextInputTarget::NoteTagInput => self.update(Message::NoteTagDraftChanged(val)),
             TextInputTarget::PathDraft => self.update(Message::PathDraftChanged(val)),
         }
     }
@@ -2282,10 +2324,12 @@ impl App {
                 self.queue_visible_thumbnails()
             }
             Message::FilterChanged(query) => {
+                let notes = std::mem::take(&mut self.directory_notes);
                 if let Some(tab) = self.current_tab_mut() {
                     tab.filter_query = query;
-                    apply_tab_filter(tab);
+                    apply_tab_filter_with_notes(tab, &notes);
                 }
+                self.directory_notes = notes;
                 self.set_active_scroll_y(0.0);
                 self.queue_visible_thumbnails()
             }
@@ -2625,6 +2669,25 @@ impl App {
                                 .take(64)
                                 .map(|e| e.path.clone())
                                 .collect();
+                            let note_paths: Vec<PathBuf> =
+                                tab.raw_entries.iter().map(|e| e.path.clone()).collect();
+                            let notes_store = Arc::clone(&self.notes_store);
+                            let notes_mode = self.config.notes_storage_mode;
+                            let notes_dir = dir_path.clone();
+                            tasks.push(Task::perform(
+                                async move {
+                                    tokio::task::spawn_blocking(move || {
+                                        notes_store.load_directory_notes(
+                                            &notes_dir,
+                                            &note_paths,
+                                            notes_mode,
+                                        )
+                                    })
+                                    .await
+                                    .unwrap_or_default()
+                                },
+                                |notes| Message::DirectoryNotesLoaded { notes },
+                            ));
                             if !child_dirs.is_empty() {
                                 let meta_cache = self.metadata_cache.clone();
                                 tasks.push(Task::perform(
@@ -3180,6 +3243,128 @@ impl App {
                     self.navigate_active_tab(path)
                 }
             }
+            Message::DirectoryNotesLoaded { notes } => {
+                for (path, ann) in notes {
+                    self.directory_notes.insert(path, ann);
+                }
+                if let Some(selected) = self
+                    .current_tab()
+                    .and_then(|t| t.selection.single_selected(&t.visible_entries).cloned())
+                {
+                    self.sync_note_editor_to_entry(Some(&selected));
+                }
+                Task::none()
+            }
+            Message::NoteEditorAction(action) => {
+                let is_edit = action.is_edit();
+                self.note_editor_content.perform(action);
+                if is_edit && let Some(path) = self.note_editor_path.clone() {
+                    let text = self.note_editor_content.text();
+                    let entry = self.directory_notes.entry(path.clone()).or_default();
+                    entry.description = text;
+                    return self.schedule_note_save(path);
+                }
+                Task::none()
+            }
+            Message::NoteTagDraftChanged(draft) => {
+                self.note_tag_draft = draft;
+                Task::none()
+            }
+            Message::NoteTagSelectColor(color) => {
+                self.note_tag_color = color;
+                Task::none()
+            }
+            Message::NoteAddTag => {
+                let title = self.note_tag_draft.trim().to_owned();
+                if title.is_empty() {
+                    return Task::none();
+                }
+                let Some(path) = self.note_editor_path.clone() else {
+                    return Task::none();
+                };
+                let entry = self.directory_notes.entry(path.clone()).or_default();
+                if !entry
+                    .tags
+                    .iter()
+                    .any(|t| t.title.eq_ignore_ascii_case(&title))
+                {
+                    entry.tags.push(AnnotationTag {
+                        title: CompactString::from(title),
+                        color: self.note_tag_color,
+                    });
+                }
+                self.note_tag_draft.clear();
+                self.schedule_note_save(path)
+            }
+            Message::NoteRemoveTag(idx) => {
+                let Some(path) = self.note_editor_path.clone() else {
+                    return Task::none();
+                };
+                if let Some(entry) = self.directory_notes.get_mut(&path)
+                    && idx < entry.tags.len()
+                {
+                    entry.tags.remove(idx);
+                    return self.schedule_note_save(path);
+                }
+                Task::none()
+            }
+            Message::NoteSaveDebounced { path, seq } => {
+                if seq != self.note_save_seq {
+                    return Task::none();
+                }
+                let ann = self.directory_notes.get(&path).cloned().unwrap_or_default();
+                if ann.is_empty() {
+                    self.directory_notes.remove(&path);
+                }
+                let store = Arc::clone(&self.notes_store);
+                let mode = self.config.notes_storage_mode;
+                Task::perform(
+                    async move {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            store.save_annotation(&path, &ann, mode)
+                        })
+                        .await;
+                        (PathBuf::new(), seq)
+                    },
+                    |(path, seq)| Message::NoteSaved { path, seq },
+                )
+            }
+            Message::NoteSaved { path, seq } => {
+                if seq == self.note_save_seq && self.note_editor_path.as_ref() == Some(&path) {
+                    self.note_saving = false;
+                }
+                Task::none()
+            }
+            Message::ToggleNotesStorageMode => {
+                self.config.notes_storage_mode = match self.config.notes_storage_mode {
+                    NotesStorageMode::Sidecar => NotesStorageMode::LocalDb,
+                    NotesStorageMode::LocalDb => NotesStorageMode::Sidecar,
+                };
+                let mut tasks = vec![self.persist_config_task()];
+                if let Some(path) = self.note_editor_path.clone()
+                    && self.directory_notes.contains_key(&path)
+                {
+                    tasks.push(self.schedule_note_save(path));
+                }
+                Task::batch(tasks)
+            }
+            Message::OpenNoteEditorForPath(path) => {
+                self.context_menu = None;
+                self.config.show_inspector = true;
+                if let Some(tab) = self.current_tab_mut()
+                    && let Some(idx) = tab.visible_entries.iter().position(|e| e.path == path)
+                {
+                    tab.selection.select_single(idx, &tab.visible_entries);
+                }
+                let selected = self
+                    .current_tab()
+                    .and_then(|t| t.selection.single_selected(&t.visible_entries).cloned());
+                Task::batch([
+                    self.dispatch_selection_side_effects(selected.as_ref()),
+                    self.persist_config_task(),
+                    operation::focus(note_tag_input_id()),
+                ])
+            }
             Message::DeepSearchQueryChanged(query) => {
                 self.deep_search_query = query;
                 self.spawn_deep_search_task()
@@ -3506,8 +3691,27 @@ impl App {
                 Ok(()) => {
                     self.status_notice = None;
                     self.pending_select_path = Some(to.clone());
+                    if let Some(ann) = self.directory_notes.remove(&from) {
+                        self.directory_notes.insert(to.clone(), ann);
+                    }
+                    if self.note_editor_path.as_ref() == Some(&from) {
+                        self.note_editor_path = Some(to.clone());
+                    }
+                    let notes_store = Arc::clone(&self.notes_store);
+                    let old_p = from.clone();
+                    let new_p = to.clone();
+                    let relocate_task = Task::perform(
+                        async move {
+                            let _ = tokio::task::spawn_blocking(move || {
+                                notes_store.relocate_annotation(&old_p, &new_p);
+                            })
+                            .await;
+                        },
+                        |()| (),
+                    )
+                    .discard();
                     self.push_undo(UndoAction::Rename { from, to });
-                    self.refresh_visible_panes()
+                    Task::batch([relocate_task, self.refresh_visible_panes()])
                 }
                 Err(err) => {
                     self.status_notice = Some(err.to_string());
@@ -6679,6 +6883,7 @@ impl App {
     }
 
     fn dispatch_selection_side_effects(&mut self, entry: Option<&FileEntry>) -> Task<Message> {
+        self.sync_note_editor_to_entry(entry);
         let tel_task = self.maybe_load_selection_telemetry(entry);
         let preview_task = if self.quicklook_open || self.config.show_inspector {
             self.maybe_load_preview(entry)
@@ -6687,6 +6892,39 @@ impl App {
         };
         let thumb_task = self.queue_visible_thumbnails();
         Task::batch([tel_task, preview_task, thumb_task])
+    }
+
+    fn sync_note_editor_to_entry(&mut self, entry: Option<&FileEntry>) {
+        let next_path = entry.map(|e| e.path.clone());
+        if self.note_editor_path != next_path {
+            self.note_editor_path = next_path.clone();
+            self.note_tag_draft.clear();
+            let text = next_path
+                .as_ref()
+                .and_then(|p| self.directory_notes.get(p))
+                .map(|a| a.description.as_str())
+                .unwrap_or("");
+            self.note_editor_content = text_editor::Content::with_text(text);
+        }
+    }
+
+    fn schedule_note_save(&mut self, path: PathBuf) -> Task<Message> {
+        self.note_save_seq += 1;
+        let seq = self.note_save_seq;
+        self.note_saving = true;
+        if let Some(entry) = self.directory_notes.get_mut(&path) {
+            entry.updated_at = std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+        }
+        Task::perform(
+            async move {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                (path, seq)
+            },
+            |(path, seq)| Message::NoteSaveDebounced { path, seq },
+        )
     }
 
     fn persist_config_task(&self) -> Task<Message> {
@@ -8354,6 +8592,11 @@ fn watch_directory_stream(root: &PathBuf) -> impl iced::futures::Stream<Item = M
 }
 
 fn apply_tab_filter(tab: &mut TabState) {
+    let empty_notes = HashMap::new();
+    apply_tab_filter_with_notes(tab, &empty_notes);
+}
+
+fn apply_tab_filter_with_notes(tab: &mut TabState, notes: &HashMap<PathBuf, FileAnnotation>) {
     if tab.filter_query.trim().is_empty() {
         tab.recompute_visible();
         return;
@@ -8373,7 +8616,7 @@ fn apply_tab_filter(tab: &mut TabState) {
         .cloned()
         .collect();
     base.sort_by(|a, b| tab.sort.compare(a, b));
-    let ranked = fm_index::quick_filter_entries(&base, &tab.filter_query);
+    let ranked = fm_index::quick_filter_entries_with_notes(&base, &tab.filter_query, notes);
     tab.telemetry.folder_stats = FolderSummary::from_entries(&ranked);
     tab.visible_entries = ranked;
 
@@ -9071,6 +9314,7 @@ fn text_input_id_for_target(target: &TextInputTarget) -> Id {
         TextInputTarget::DeepSearchContentInput => deep_search_content_input_id(),
         TextInputTarget::CommandPaletteInput => command_palette_input_id(),
         TextInputTarget::QuickJumpInput => quick_jump_input_id(),
+        TextInputTarget::NoteTagInput => note_tag_input_id(),
         TextInputTarget::PathDraft => path_input_id(),
     }
 }

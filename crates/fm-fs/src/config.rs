@@ -97,6 +97,7 @@ mod tests {
         let cfg = AppConfig {
             theme: ThemePreset::ObsidianFlow,
             theme_customized: true,
+            notes_storage_mode: fm_core::NotesStorageMode::Sidecar,
             language: Language::EsEs,
             language_customized: true,
             show_hero_card: false,

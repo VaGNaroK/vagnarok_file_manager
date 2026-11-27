@@ -1614,7 +1614,7 @@ fn grid_item_card<'a>(
 
     let box_width = (card_width - 14.0).max(88.0);
 
-    let label_content = column![
+    let mut label_col = column![
         container(name_text)
             .max_width(box_width - 12.0)
             .max_height(48.0)
@@ -1622,8 +1622,55 @@ fn grid_item_card<'a>(
             .align_x(Center),
         sub_text,
     ]
-    .spacing(2)
-    .align_x(Center);
+    .spacing(2);
+
+    if let Some(ann) = app
+        .directory_notes
+        .get(&entry.path)
+        .filter(|a| !a.is_empty())
+    {
+        let mut badge_row = row![].spacing(3).align_y(Center);
+        if !ann.description.trim().is_empty() {
+            badge_row = badge_row.push(
+                container(
+                    text("N")
+                        .size(9)
+                        .font(FONT_MONO_BOLD)
+                        .color(palette.accent_primary),
+                )
+                .padding([1, 4])
+                .style(styles::badge_container(
+                    palette.accent_surface,
+                    palette.accent_primary,
+                    palette.accent_border,
+                    4.0,
+                )),
+            );
+        }
+        for tag in ann.tags.iter().take(2) {
+            let fg = match tag.color {
+                fm_core::TagColor::Blue => Color::from_rgb8(59, 130, 246),
+                fm_core::TagColor::Green => Color::from_rgb8(16, 185, 129),
+                fm_core::TagColor::Amber => Color::from_rgb8(245, 158, 11),
+                fm_core::TagColor::Red => Color::from_rgb8(239, 68, 68),
+                fm_core::TagColor::Purple => Color::from_rgb8(139, 92, 246),
+            };
+            let bg = Color { a: 0.16, ..fg };
+            badge_row = badge_row.push(
+                container(
+                    text(truncate_label(tag.title.as_str(), 10))
+                        .size(9)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(fg),
+                )
+                .padding([1, 5])
+                .style(styles::badge_container(bg, fg, fg, 9999.0)),
+            );
+        }
+        label_col = label_col.push(badge_row);
+    }
+
+    let label_content = label_col.align_x(Center);
 
     let label_block: Element<'a, Message> = if selected {
         container(label_content)

@@ -131,6 +131,14 @@ pub struct Strings {
     pub quick_jump_src_recent: &'static str,
     pub quick_jump_src_subfolder: &'static str,
     pub quick_jump_new_tab: &'static str,
+    pub notes_section_title: &'static str,
+    pub notes_placeholder: &'static str,
+    pub notes_add_tag_placeholder: &'static str,
+    pub notes_saved: &'static str,
+    pub notes_saving: &'static str,
+    pub notes_edit_action: &'static str,
+    pub notes_storage_sidecar: &'static str,
+    pub notes_storage_localdb: &'static str,
     pub searching: &'static str,
     pub computing_hash: &'static str,
     pub new_folder: &'static str,
@@ -889,6 +897,14 @@ impl Strings {
         let quick_jump_src_recent = resolve("quick-jump-src-recent");
         let quick_jump_src_subfolder = resolve("quick-jump-src-subfolder");
         let quick_jump_new_tab = resolve("quick-jump-new-tab");
+        let notes_section_title = resolve("notes-section-title");
+        let notes_placeholder = resolve("notes-placeholder");
+        let notes_add_tag_placeholder = resolve("notes-add-tag-placeholder");
+        let notes_saved = resolve("notes-saved");
+        let notes_saving = resolve("notes-saving");
+        let notes_edit_action = resolve("notes-edit-action");
+        let notes_storage_sidecar = resolve("notes-storage-sidecar");
+        let notes_storage_localdb = resolve("notes-storage-localdb");
         let searching = resolve("searching");
         let computing_hash = resolve("computing-hash");
         let new_folder = resolve("new-folder");
@@ -1440,6 +1456,14 @@ impl Strings {
             quick_jump_src_recent,
             quick_jump_src_subfolder,
             quick_jump_new_tab,
+            notes_section_title,
+            notes_placeholder,
+            notes_add_tag_placeholder,
+            notes_saved,
+            notes_saving,
+            notes_edit_action,
+            notes_storage_sidecar,
+            notes_storage_localdb,
             searching,
             computing_hash,
             new_folder,

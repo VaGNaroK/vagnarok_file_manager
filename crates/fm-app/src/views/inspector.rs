@@ -1,4 +1,4 @@
-use fm_core::{Strings, TabState, ThemePreset, format_bytes};
+use fm_core::{NotesStorageMode, Strings, TabState, TagColor, ThemePreset, format_bytes};
 use fm_index::{DateFilter, FileTypeFilter, SizeFilter};
 use fm_theme::{
     FONT_MONO, FONT_MONO_BOLD, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD, Spacing, ThemePalette,
@@ -15,7 +15,7 @@ use lucide_icons::iced::{icon_file_text, icon_folder, icon_search, icon_x};
 
 use crate::app::{
     App, Message, TextInputTarget, command_palette_input_id, deep_search_content_input_id,
-    deep_search_input_id, quick_jump_input_id, thumbnail_key_for_entry,
+    deep_search_input_id, note_tag_input_id, quick_jump_input_id, thumbnail_key_for_entry,
 };
 use crate::views::{
     modal_overlay_backdrop, render_entry_icon, sanitize_single_line, wrap_text_input_context_menu,
@@ -138,6 +138,8 @@ pub fn drawer<'a>(
                     }
                 }
 
+                info_col = info_col.push(notes_inspector_section(app, entry, palette, strings));
+
                 info_col.into()
             } else {
                 Space::new().into()
@@ -196,6 +198,155 @@ fn meta_row<'a>(label: &'a str, value: String, palette: ThemePalette) -> Element
     .width(Length::Fill)
     .padding([8, 10])
     .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 8.0))
+    .into()
+}
+
+fn tag_color_rgba(color: TagColor) -> iced::Color {
+    match color {
+        TagColor::Blue => iced::Color::from_rgb8(59, 130, 246),
+        TagColor::Green => iced::Color::from_rgb8(16, 185, 129),
+        TagColor::Amber => iced::Color::from_rgb8(245, 158, 11),
+        TagColor::Red => iced::Color::from_rgb8(239, 68, 68),
+        TagColor::Purple => iced::Color::from_rgb8(139, 92, 246),
+    }
+}
+
+fn notes_inspector_section<'a>(
+    app: &'a App,
+    entry: &'a fm_core::FileEntry,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    let ann = app.directory_notes.get(&entry.path);
+    let save_label = if app.note_saving {
+        strings.notes_saving
+    } else {
+        strings.notes_saved
+    };
+
+    let mut tag_items: Vec<Element<'_, Message>> = Vec::new();
+    if let Some(a) = ann {
+        for (idx, tag) in a.tags.iter().enumerate() {
+            let fg = tag_color_rgba(tag.color);
+            let bg = iced::Color { a: 0.16, ..fg };
+            let border = iced::Color { a: 0.35, ..fg };
+            tag_items.push(
+                button(
+                    row![
+                        text(sanitize_single_line(tag.title.as_str()))
+                            .size(10)
+                            .font(FONT_UI_SEMIBOLD)
+                            .color(fg),
+                        text("×").size(10).font(FONT_MONO_BOLD).color(fg),
+                    ]
+                    .spacing(4)
+                    .align_y(Center),
+                )
+                .padding([2, 7])
+                .style(move |_, _| iced::widget::button::Style {
+                    background: Some(iced::Background::Color(bg)),
+                    border: iced::Border {
+                        color: border,
+                        width: 1.0,
+                        radius: 9999.0.into(),
+                    },
+                    text_color: fg,
+                    ..Default::default()
+                })
+                .on_press(Message::NoteRemoveTag(idx))
+                .into(),
+            );
+        }
+    }
+    let tags_row = iced::widget::Row::with_children(tag_items)
+        .spacing(4)
+        .wrap();
+
+    let mut color_dots = row![].spacing(4).align_y(Center);
+    for c in TagColor::ALL {
+        let dot_color = tag_color_rgba(c);
+        let active = app.note_tag_color == c;
+        color_dots = color_dots.push(
+            button(Space::new().width(10).height(10))
+                .padding(2)
+                .style(move |_, _| iced::widget::button::Style {
+                    background: Some(iced::Background::Color(dot_color)),
+                    border: iced::Border {
+                        color: if active {
+                            palette.text_primary
+                        } else {
+                            iced::Color::TRANSPARENT
+                        },
+                        width: if active { 1.5 } else { 0.0 },
+                        radius: 9999.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .on_press(Message::NoteTagSelectColor(c)),
+        );
+    }
+
+    let storage_label = match app.config.notes_storage_mode {
+        NotesStorageMode::Sidecar => strings.notes_storage_sidecar,
+        NotesStorageMode::LocalDb => strings.notes_storage_localdb,
+    };
+
+    container(
+        column![
+            row![
+                text(strings.notes_section_title)
+                    .size(11)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_secondary),
+                space::horizontal(),
+                text(save_label)
+                    .size(10)
+                    .font(FONT_MONO)
+                    .color(palette.status_success),
+            ]
+            .align_y(Center),
+            tags_row,
+            row![
+                wrap_text_input_context_menu(
+                    text_input(strings.notes_add_tag_placeholder, &app.note_tag_draft)
+                        .id(note_tag_input_id())
+                        .on_input(Message::NoteTagDraftChanged)
+                        .on_submit(Message::NoteAddTag)
+                        .size(11)
+                        .padding([4, 7])
+                        .style(styles::search_input_style(palette))
+                        .into(),
+                    app.main_window_id,
+                    TextInputTarget::NoteTagInput,
+                    app.note_tag_draft.clone(),
+                ),
+                color_dots,
+            ]
+            .spacing(6)
+            .align_y(Center),
+            text_editor(&app.note_editor_content)
+                .placeholder(strings.notes_placeholder)
+                .on_action(Message::NoteEditorAction)
+                .height(Length::Fixed(110.0))
+                .size(12),
+            row![
+                space::horizontal(),
+                button(
+                    text(storage_label)
+                        .size(10)
+                        .font(FONT_MONO)
+                        .color(palette.accent_primary),
+                )
+                .padding([2, 7])
+                .style(styles::pill_secondary_button(palette))
+                .on_press(Message::ToggleNotesStorageMode),
+            ],
+        ]
+        .spacing(8),
+    )
+    .width(Length::Fill)
+    .padding(10)
+    .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
     .into()
 }
 
