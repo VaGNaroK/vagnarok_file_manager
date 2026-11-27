@@ -2409,6 +2409,7 @@ fn wrap_marquee<'a>(
 #[derive(Debug, Clone, Copy)]
 struct MarqueeDrag {
     anchor_screen: Point,
+    last_screen: Point,
     anchor_content_x: f32,
     anchor_content_y: f32,
     current_content_x: f32,
@@ -2494,10 +2495,11 @@ impl Widget<Message, iced::Theme, iced::Renderer> for MarqueeSelect<'_> {
             && drag.activated
         {
             let bounds = layout.bounds();
+            let current_content_y = ((drag.last_screen.y - bounds.y) + self.scroll_y).max(0.0);
             let x0 = bounds.x + drag.anchor_content_x;
             let x1 = bounds.x + drag.current_content_x;
             let y0 = bounds.y + drag.anchor_content_y - self.scroll_y;
-            let y1 = bounds.y + drag.current_content_y - self.scroll_y;
+            let y1 = bounds.y + current_content_y - self.scroll_y;
             let raw_rect = Rectangle {
                 x: x0.min(x1),
                 y: y0.min(y1),
@@ -2618,6 +2620,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for MarqueeSelect<'_> {
                     let content_y = ((pos.y - bounds.y) + self.scroll_y).max(0.0);
                     state.drag = Some(MarqueeDrag {
                         anchor_screen: pos,
+                        last_screen: pos,
                         anchor_content_x: content_x,
                         anchor_content_y: content_y,
                         current_content_x: content_x,
@@ -2632,6 +2635,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for MarqueeSelect<'_> {
                 if let Some(drag) = state.drag.as_mut() {
                     let content_x = (position.x - bounds.x).clamp(0.0, bounds.width);
                     let content_y = ((position.y - bounds.y) + self.scroll_y).max(0.0);
+                    drag.last_screen = *position;
                     drag.current_content_x = content_x;
                     drag.current_content_y = content_y;
                     let dist = (position.x - drag.anchor_screen.x)
@@ -2639,6 +2643,18 @@ impl Widget<Message, iced::Theme, iced::Renderer> for MarqueeSelect<'_> {
                     if drag.activated || dist >= 4.0 {
                         let is_initial = !drag.activated;
                         drag.activated = true;
+                        const EDGE_MARGIN: f32 = 36.0;
+                        let auto_scroll_delta =
+                            if position.y > bounds.y + bounds.height - EDGE_MARGIN {
+                                let depth = (position.y - (bounds.y + bounds.height - EDGE_MARGIN))
+                                    / EDGE_MARGIN;
+                                depth.clamp(0.25, 3.0) * 18.0
+                            } else if position.y < bounds.y + EDGE_MARGIN {
+                                let depth = ((bounds.y + EDGE_MARGIN) - position.y) / EDGE_MARGIN;
+                                -(depth.clamp(0.25, 3.0) * 18.0)
+                            } else {
+                                0.0
+                            };
                         let rect = ContentRect::from_points(
                             drag.anchor_content_x,
                             drag.anchor_content_y,
@@ -2648,9 +2664,14 @@ impl Widget<Message, iced::Theme, iced::Renderer> for MarqueeSelect<'_> {
                         shell.publish(Message::MarqueeSelect {
                             pane: self.pane,
                             rect,
+                            anchor_x: drag.anchor_content_x,
+                            anchor_y: drag.anchor_content_y,
+                            current_x: drag.current_content_x,
+                            cursor_local_y: (position.y - bounds.y).clamp(0.0, bounds.height),
                             viewport_width: bounds.width,
                             additive: drag.additive,
                             is_initial,
+                            auto_scroll_delta,
                         });
                         shell.request_redraw();
                     }

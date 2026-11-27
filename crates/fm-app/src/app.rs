@@ -466,10 +466,16 @@ pub enum Message {
     MarqueeSelect {
         pane: SplitPane,
         rect: views::virtualized::ContentRect,
+        anchor_x: f32,
+        anchor_y: f32,
+        current_x: f32,
+        cursor_local_y: f32,
         viewport_width: f32,
         additive: bool,
         is_initial: bool,
+        auto_scroll_delta: f32,
     },
+    MarqueeAutoScrollTick,
     MarqueeFinished(SplitPane),
     SelectAll,
     ActivateEntry(usize),
@@ -918,6 +924,18 @@ pub enum Message {
     ShortcutTargetResolved(Result<PathBuf, FsError>),
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct MarqueeAutoScrollState {
+    pub pane: SplitPane,
+    pub anchor_x: f32,
+    pub anchor_y: f32,
+    pub current_x: f32,
+    pub cursor_local_y: f32,
+    pub viewport_width: f32,
+    pub additive: bool,
+    pub delta_y: f32,
+}
+
 pub struct App {
     pub vfs: Arc<LocalFs>,
     pub places: UserPlaces,
@@ -984,6 +1002,7 @@ pub struct App {
     pub pending_select_path: Option<PathBuf>,
     pub pending_select_paths: Vec<PathBuf>,
     pub marquee_base_selection: HashSet<EntryId>,
+    pub marquee_auto_scroll: Option<MarqueeAutoScrollState>,
     pub metadata_cache: Option<Arc<DiskMetadataCache>>,
     pub disk_thumbnail_cache: Option<Arc<DiskThumbnailCache>>,
     pub gpu_thumbnails: HashMap<ThumbnailKey, image::Handle>,
@@ -1145,6 +1164,7 @@ impl App {
             pending_select_path: None,
             pending_select_paths: Vec::new(),
             marquee_base_selection: HashSet::new(),
+            marquee_auto_scroll: None,
             metadata_cache: None,
             disk_thumbnail_cache: None,
             gpu_thumbnails: HashMap::new(),
@@ -1962,6 +1982,7 @@ impl App {
                 self.focus_split_pane(pane);
                 self.last_entry_click = None;
                 self.marquee_base_selection.clear();
+                self.marquee_auto_scroll = None;
                 if let Some(tab) = self.current_tab_mut() {
                     tab.selection.clear();
                     tab.selected_telemetry = None;
@@ -1971,17 +1992,18 @@ impl App {
             Message::MarqueeSelect {
                 pane,
                 rect,
+                anchor_x,
+                anchor_y,
+                current_x,
+                cursor_local_y,
                 viewport_width,
                 additive,
                 is_initial,
+                auto_scroll_delta,
             } => {
                 self.context_menu = None;
                 self.focus_split_pane(pane);
                 self.last_entry_click = None;
-                let strings = self.strings();
-                let card_width = self.config.grid_card_width;
-                let group_folders = self.config.grid_group_folders;
-                let center_items = self.config.grid_center_items;
                 if is_initial {
                     self.marquee_base_selection = if additive {
                         self.current_tab()
@@ -1991,49 +2013,38 @@ impl App {
                         HashSet::new()
                     };
                 }
-                let base_selection = self.marquee_base_selection.clone();
-                if let Some(tab) = self.current_tab_mut() {
-                    let hits = match tab.view_mode {
-                        ViewMode::Grid => views::virtualized::grid_marquee_hits(
-                            &tab.visible_entries,
-                            viewport_width,
-                            card_width,
-                            group_folders,
-                            center_items,
-                            strings,
-                            rect,
-                        ),
-                        ViewMode::DetailTable => views::virtualized::list_marquee_hits(
-                            tab.visible_entries.len(),
-                            viewport_width,
-                            views::virtualized::DETAIL_LIST_SIDE_PADDING,
-                            rect,
-                        ),
-                    };
-
-                    tab.selection.selected_ids = base_selection;
-                    for &idx in &hits {
-                        if let Some(entry) = tab.visible_entries.get(idx) {
-                            tab.selection.selected_ids.insert(entry.id);
-                        }
-                    }
-                    if let (Some(&first), Some(&last)) = (hits.first(), hits.last()) {
-                        if tab.selection.anchor.is_none() || !additive {
-                            tab.selection.anchor = Some(first);
-                        }
-                        tab.selection.focused = Some(last);
-                    } else if !additive {
-                        tab.selection.anchor = None;
-                        tab.selection.focused = None;
-                    }
-                    let single = tab.selection.single_selected(&tab.visible_entries).cloned();
-                    tab.selected_telemetry = single.as_ref().map(basic_file_telemetry);
-                }
+                self.marquee_auto_scroll =
+                    (auto_scroll_delta.abs() > 0.0).then_some(MarqueeAutoScrollState {
+                        pane,
+                        anchor_x,
+                        anchor_y,
+                        current_x,
+                        cursor_local_y,
+                        viewport_width,
+                        additive,
+                        delta_y: auto_scroll_delta,
+                    });
+                self.apply_marquee_rect(rect, viewport_width, additive);
                 Task::none()
+            }
+            Message::MarqueeAutoScrollTick => {
+                let Some(state) = self.marquee_auto_scroll else {
+                    return Task::none();
+                };
+                let (cur_scroll_y, _, _) = self.pane_scroll_metrics(state.pane);
+                let new_scroll_y = (cur_scroll_y + state.delta_y).max(0.0);
+                operation::scroll_to(
+                    pane_scroll_id(state.pane),
+                    AbsoluteOffset {
+                        x: 0.0,
+                        y: new_scroll_y,
+                    },
+                )
             }
             Message::MarqueeFinished(pane) => {
                 self.focus_split_pane(pane);
                 self.marquee_base_selection.clear();
+                self.marquee_auto_scroll = None;
                 let single = self
                     .current_tab()
                     .and_then(|t| t.selection.single_selected(&t.visible_entries).cloned());
@@ -2455,6 +2466,18 @@ impl App {
                             }
                         }
                     }
+                }
+                if let Some(m) = self.marquee_auto_scroll
+                    && m.pane == pane
+                {
+                    let current_y = (m.cursor_local_y + offset_y).max(0.0);
+                    let rect = views::virtualized::ContentRect::from_points(
+                        m.anchor_x,
+                        m.anchor_y,
+                        m.current_x,
+                        current_y,
+                    );
+                    self.apply_marquee_rect(rect, m.viewport_width, m.additive);
                 }
                 self.queue_visible_thumbnails()
             }
@@ -5537,6 +5560,12 @@ impl App {
                     .map(|_| Message::DeepSearchSpinnerTick),
             );
         }
+        if self.marquee_auto_scroll.is_some() {
+            subs.push(
+                iced::time::every(Duration::from_millis(16))
+                    .map(|_| Message::MarqueeAutoScrollTick),
+            );
+        }
         Subscription::batch(subs)
     }
 
@@ -7172,6 +7201,56 @@ impl App {
                 snippet,
             },
         )
+    }
+
+    fn apply_marquee_rect(
+        &mut self,
+        rect: views::virtualized::ContentRect,
+        viewport_width: f32,
+        additive: bool,
+    ) {
+        let strings = self.strings();
+        let card_width = self.config.grid_card_width;
+        let group_folders = self.config.grid_group_folders;
+        let center_items = self.config.grid_center_items;
+        let base_selection = self.marquee_base_selection.clone();
+        if let Some(tab) = self.current_tab_mut() {
+            let hits = match tab.view_mode {
+                ViewMode::Grid => views::virtualized::grid_marquee_hits(
+                    &tab.visible_entries,
+                    viewport_width,
+                    card_width,
+                    group_folders,
+                    center_items,
+                    strings,
+                    rect,
+                ),
+                ViewMode::DetailTable => views::virtualized::list_marquee_hits(
+                    tab.visible_entries.len(),
+                    viewport_width,
+                    views::virtualized::DETAIL_LIST_SIDE_PADDING,
+                    rect,
+                ),
+            };
+
+            tab.selection.selected_ids = base_selection;
+            for &idx in &hits {
+                if let Some(entry) = tab.visible_entries.get(idx) {
+                    tab.selection.selected_ids.insert(entry.id);
+                }
+            }
+            if let (Some(&first), Some(&last)) = (hits.first(), hits.last()) {
+                if tab.selection.anchor.is_none() || !additive {
+                    tab.selection.anchor = Some(first);
+                }
+                tab.selection.focused = Some(last);
+            } else if !additive {
+                tab.selection.anchor = None;
+                tab.selection.focused = None;
+            }
+            let single = tab.selection.single_selected(&tab.visible_entries).cloned();
+            tab.selected_telemetry = single.as_ref().map(basic_file_telemetry);
+        }
     }
 
     fn spawn_quick_jump_task(&mut self) -> Task<Message> {
