@@ -3251,7 +3251,18 @@ impl App {
                     .current_tab()
                     .and_then(|t| t.selection.single_selected(&t.visible_entries).cloned())
                 {
-                    self.sync_note_editor_to_entry(Some(&selected));
+                    if self.note_editor_path.as_ref() == Some(&selected.path) && !self.note_saving {
+                        let text = self
+                            .directory_notes
+                            .get(&selected.path)
+                            .map(|a| a.description.as_str())
+                            .unwrap_or("");
+                        if self.note_editor_content.text() != text {
+                            self.note_editor_content = text_editor::Content::with_text(text);
+                        }
+                    } else {
+                        self.sync_note_editor_to_entry(Some(&selected));
+                    }
                 }
                 Task::none()
             }
@@ -3309,7 +3320,7 @@ impl App {
                 Task::none()
             }
             Message::NoteSaveDebounced { path, seq } => {
-                if seq != self.note_save_seq {
+                if self.note_editor_path.as_ref() == Some(&path) && seq != self.note_save_seq {
                     return Task::none();
                 }
                 let ann = self.directory_notes.get(&path).cloned().unwrap_or_default();
@@ -3318,13 +3329,14 @@ impl App {
                 }
                 let store = Arc::clone(&self.notes_store);
                 let mode = self.config.notes_storage_mode;
+                let saved_path = path.clone();
                 Task::perform(
                     async move {
                         let _ = tokio::task::spawn_blocking(move || {
                             store.save_annotation(&path, &ann, mode)
                         })
                         .await;
-                        (PathBuf::new(), seq)
+                        (saved_path, seq)
                     },
                     |(path, seq)| Message::NoteSaved { path, seq },
                 )
