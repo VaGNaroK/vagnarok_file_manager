@@ -526,6 +526,7 @@ pub struct Strings {
     pub prefs_startup_location_label: &'static str,
     pub startup_home: &'static str,
     pub startup_last_visited: &'static str,
+    pub startup_restore_session: &'static str,
     pub ntfs_object_name: &'static str,
     pub ntfs_principals_label: &'static str,
     pub ntfs_edit_hint: &'static str,
@@ -1292,6 +1293,7 @@ impl Strings {
         let prefs_startup_location_label = resolve("prefs-startup-location-label");
         let startup_home = resolve("startup-home");
         let startup_last_visited = resolve("startup-last-visited");
+        let startup_restore_session = resolve("startup-restore-session");
         let ntfs_object_name = resolve("ntfs-object-name");
         let ntfs_principals_label = resolve("ntfs-principals-label");
         let ntfs_edit_hint = resolve("ntfs-edit-hint");
@@ -1851,6 +1853,7 @@ impl Strings {
             prefs_startup_location_label,
             startup_home,
             startup_last_visited,
+            startup_restore_session,
             ntfs_object_name,
             ntfs_principals_label,
             ntfs_edit_hint,

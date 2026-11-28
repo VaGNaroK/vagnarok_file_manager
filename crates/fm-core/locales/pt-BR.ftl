@@ -513,6 +513,7 @@ open-target-location = Abrir local do destino
 prefs-startup-location-label = Pasta inicial ao abrir
 startup-home = Pasta do usuário
 startup-last-visited = Última pasta acessada
+startup-restore-session = Restaurar abas da sessão
 ntfs-object-name = Nome do objeto:
 ntfs-principals-label = Nomes de grupo ou de usuário:
 ntfs-edit-hint = Para alterar permissões, clique em Editar.

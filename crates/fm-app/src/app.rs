@@ -1102,24 +1102,71 @@ impl App {
         let cli_initial = std::env::args_os()
             .nth(1)
             .and_then(|arg| resolve_cli_initial_dir(&arg));
-        let tab1_path = resolve_startup_dir(
-            cli_initial,
-            config.startup_location,
-            config.last_visited_dir.as_deref(),
-            &places.home,
-        );
-        let starts_at_home = tab1_path == places.home;
+        let session_plan = resolve_startup_session(cli_initial, &config, &places.home);
 
-        let mut tab1 = TabState::new(TabId(1), tab1_path.clone());
-        tab1.view_mode = config.default_view_mode;
-        tab1.sort.dirs_first = config.dirs_first;
-        tab1.is_loading = true;
-        tab1.active_request_id = 1;
-
-        let cancel1 = CancellationToken::new();
-
+        let mut tabs = Vec::with_capacity(session_plan.tabs.len());
         let mut tab_cancels = HashMap::new();
-        tab_cancels.insert(TabId(1), cancel1.clone());
+        let mut startup_loads = Vec::with_capacity(session_plan.tabs.len() + 1);
+        let mut next_tab_num = 1u64;
+        let mut next_req_num = 1u64;
+
+        for path in session_plan.tabs {
+            let tid = TabId(next_tab_num);
+            let rid = next_req_num;
+            next_tab_num += 1;
+            next_req_num += 1;
+
+            let mut t = TabState::new(tid, path.clone());
+            t.view_mode = config.default_view_mode;
+            t.sort.dirs_first = config.dirs_first;
+            t.is_loading = true;
+            t.active_request_id = rid;
+
+            let cancel = CancellationToken::new();
+            tab_cancels.insert(tid, cancel.clone());
+            startup_loads.push(spawn_list_task(Arc::clone(&vfs), tid, path, rid, cancel));
+            tabs.push(t);
+        }
+
+        let active_idx = session_plan.active_idx.min(tabs.len().saturating_sub(1));
+        let active_tab = tabs.get(active_idx).map(|t| t.id).unwrap_or(TabId(1));
+        let starts_at_home = tabs
+            .get(active_idx)
+            .is_some_and(|t| t.current_path == places.home);
+
+        let split_view = session_plan.split_right_dir.map(|right_path| {
+            let tid = TabId(next_tab_num);
+            let rid = next_req_num;
+            next_tab_num += 1;
+            next_req_num += 1;
+
+            let mut right_tab = TabState::new(tid, right_path.clone());
+            right_tab.view_mode = config.default_view_mode;
+            right_tab.sort.dirs_first = config.dirs_first;
+            right_tab.is_loading = true;
+            right_tab.active_request_id = rid;
+
+            let cancel = CancellationToken::new();
+            tab_cancels.insert(tid, cancel.clone());
+            startup_loads.push(spawn_list_task(
+                Arc::clone(&vfs),
+                tid,
+                right_path,
+                rid,
+                cancel,
+            ));
+
+            SplitViewState {
+                right_tab,
+                active_pane: SplitPane::Left,
+                ratio: 0.5,
+                divider_hovered: false,
+                resizing: None,
+                right_scroll_y: 0.0,
+                right_viewport_height: 600.0,
+                right_viewport_width: None,
+            }
+        });
 
         let initial_size = Size::new(1120.0, 660.0);
         let (main_window_id, open_main_task) = window::open(window::Settings {
@@ -1142,10 +1189,10 @@ impl App {
             note_tag_color: TagColor::Blue,
             note_save_seq: 0,
             note_saving: false,
-            tabs: vec![tab1],
-            active_tab: TabId(1),
-            next_tab_id: 2,
-            next_request_id: 2,
+            tabs,
+            active_tab,
+            next_tab_id: next_tab_num,
+            next_request_id: next_req_num,
             tab_cancels,
             preview_cancel: None,
             preview_request_id: 0,
@@ -1249,7 +1296,7 @@ impl App {
             grid_zoom_dirty: false,
             zoom_save_seq: 0,
             tab_scroll_accum: 0.0,
-            split_view: None,
+            split_view,
             entry_drag: None,
             drag_hover_pane: None,
             drag_hover_folder: None,
@@ -1297,7 +1344,7 @@ impl App {
             Message::MetaCacheReady,
         );
         let vibrancy_task = apply_window_vibrancy(main_window_id, app.config.theme);
-        let load1 = spawn_list_task(vfs, TabId(1), tab1_path, 1, cancel1);
+        let load1 = Task::batch(startup_loads);
         let sys_icons_task = app.queue_visible_system_icons();
 
         let monitor_fit_task = open_main_task
@@ -5498,7 +5545,7 @@ impl App {
             }
             Message::ToggleStartupLocation => {
                 self.config.startup_location = self.config.startup_location.toggled();
-                if self.config.startup_location == fm_core::StartupLocation::LastVisited {
+                if self.config.startup_location != fm_core::StartupLocation::Home {
                     self.record_active_last_visited_dir();
                 }
                 self.persist_config_task()
@@ -6886,12 +6933,34 @@ impl App {
         if let Some(clean) = sanitize_last_visited_dir(path) {
             self.config.last_visited_dir = Some(clean);
         }
+        self.sync_session_state();
     }
 
     fn record_active_last_visited_dir(&mut self) {
         if let Some(path) = self.current_tab().map(|t| t.current_path.clone()) {
             self.record_last_visited_dir(&path);
+        } else {
+            self.sync_session_state();
         }
+    }
+
+    fn sync_session_state(&mut self) {
+        let mut session_tabs = Vec::with_capacity(self.tabs.len());
+        let mut active_idx = 0usize;
+        for tab in &self.tabs {
+            if let Some(clean) = sanitize_last_visited_dir(&tab.current_path) {
+                if tab.id == self.active_tab {
+                    active_idx = session_tabs.len();
+                }
+                session_tabs.push(clean);
+            }
+        }
+        self.config.session_tabs = session_tabs;
+        self.config.session_active_tab = active_idx;
+        self.config.session_split_right_dir = self
+            .split_view
+            .as_ref()
+            .and_then(|s| sanitize_last_visited_dir(&s.right_tab.current_path));
     }
 
     fn dispatch_selection_side_effects(&mut self, entry: Option<&FileEntry>) -> Task<Message> {
@@ -9032,6 +9101,62 @@ fn sanitize_last_visited_dir(path: &std::path::Path) -> Option<PathBuf> {
     Some(path.to_path_buf())
 }
 
+struct StartupSessionPlan {
+    tabs: Vec<PathBuf>,
+    active_idx: usize,
+    split_right_dir: Option<PathBuf>,
+}
+
+fn resolve_startup_session(
+    cli_initial: Option<PathBuf>,
+    config: &AppConfig,
+    home: &std::path::Path,
+) -> StartupSessionPlan {
+    if let Some(cli) = cli_initial {
+        return StartupSessionPlan {
+            tabs: vec![cli],
+            active_idx: 0,
+            split_right_dir: None,
+        };
+    }
+
+    if config.startup_location == fm_core::StartupLocation::RestoreSession {
+        let mut tabs = Vec::new();
+        let mut active_idx = 0usize;
+        for (raw_idx, p) in config.session_tabs.iter().enumerate() {
+            if !fm_core::is_virtual_readonly_dir(p) && p.is_dir() {
+                if raw_idx == config.session_active_tab {
+                    active_idx = tabs.len();
+                }
+                tabs.push(p.clone());
+            }
+        }
+        if !tabs.is_empty() {
+            let split_right_dir = config
+                .session_split_right_dir
+                .as_ref()
+                .filter(|p| !fm_core::is_virtual_readonly_dir(p) && p.is_dir())
+                .cloned();
+            return StartupSessionPlan {
+                tabs,
+                active_idx,
+                split_right_dir,
+            };
+        }
+    }
+
+    StartupSessionPlan {
+        tabs: vec![resolve_startup_dir(
+            None,
+            config.startup_location,
+            config.last_visited_dir.as_deref(),
+            home,
+        )],
+        active_idx: 0,
+        split_right_dir: None,
+    }
+}
+
 /// Resolve a pasta inicial da aba única ao abrir o aplicativo (Windows e Linux).
 /// Prioridade: 1) argumento CLI; 2) última pasta acessada (se opção ativa e existente); 3) pasta do usuário (`home`).
 fn resolve_startup_dir(
@@ -9998,6 +10123,19 @@ mod tests {
             super::sanitize_last_visited_dir(&existing_dir),
             Some(existing_dir.clone())
         );
+
+        // Modo RestoreSession restaura múltiplas abas válidas, ignora ausentes e preserva split view.
+        let cfg = fm_core::AppConfig {
+            startup_location: fm_core::StartupLocation::RestoreSession,
+            session_tabs: vec![missing_dir.clone(), existing_dir.clone(), home.clone()],
+            session_active_tab: 2,
+            session_split_right_dir: Some(existing_dir.clone()),
+            ..fm_core::AppConfig::default()
+        };
+        let plan = super::resolve_startup_session(None, &cfg, &home);
+        assert_eq!(plan.tabs, vec![existing_dir.clone(), home.clone()]);
+        assert_eq!(plan.active_idx, 1);
+        assert_eq!(plan.split_right_dir, Some(existing_dir.clone()));
 
         let _ = std::fs::remove_dir_all(&existing_dir);
     }

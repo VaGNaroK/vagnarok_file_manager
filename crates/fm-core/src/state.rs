@@ -511,6 +511,7 @@ pub enum StartupLocation {
     #[default]
     Home,
     LastVisited,
+    RestoreSession,
 }
 
 impl StartupLocation {
@@ -518,7 +519,8 @@ impl StartupLocation {
     pub const fn toggled(self) -> Self {
         match self {
             Self::Home => Self::LastVisited,
-            Self::LastVisited => Self::Home,
+            Self::LastVisited => Self::RestoreSession,
+            Self::RestoreSession => Self::Home,
         }
     }
 }
@@ -583,6 +585,12 @@ pub struct AppConfig {
     pub startup_location: StartupLocation,
     #[serde(default)]
     pub last_visited_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub session_tabs: Vec<PathBuf>,
+    #[serde(default)]
+    pub session_active_tab: usize,
+    #[serde(default)]
+    pub session_split_right_dir: Option<PathBuf>,
 }
 
 impl Default for AppConfig {
@@ -614,6 +622,9 @@ impl Default for AppConfig {
             recent_files: Vec::new(),
             startup_location: StartupLocation::Home,
             last_visited_dir: None,
+            session_tabs: Vec::new(),
+            session_active_tab: 0,
+            session_split_right_dir: None,
         }
     }
 }

@@ -121,6 +121,9 @@ mod tests {
             recent_files: vec![PathBuf::from("/tmp/recent.txt")],
             startup_location: fm_core::StartupLocation::LastVisited,
             last_visited_dir: Some(PathBuf::from("/tmp/last")),
+            session_tabs: vec![PathBuf::from("/tmp/last")],
+            session_active_tab: 0,
+            session_split_right_dir: None,
         };
 
         save_config_to(&path, &cfg).expect("save config ok");

@@ -513,6 +513,7 @@ open-target-location = Apri percorso di destinazione
 prefs-startup-location-label = Cartella iniziale all'avvio
 startup-home = Cartella utente
 startup-last-visited = Ultima cartella aperta
+startup-restore-session = Ripristina schede sessione
 ntfs-object-name = Nome oggetto:
 ntfs-principals-label = Nomi di gruppi o utenti:
 ntfs-edit-hint = Per modificare le autorizzazioni, fai clic su Modifica.

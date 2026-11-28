@@ -513,6 +513,7 @@ open-target-location = Zielpfad öffnen
 prefs-startup-location-label = Startordner beim Öffnen
 startup-home = Benutzerordner
 startup-last-visited = Zuletzt geöffneter Ordner
+startup-restore-session = Sitzungs-Tabs wiederherstellen
 ntfs-object-name = Objektname:
 ntfs-principals-label = Gruppen- oder Benutzernamen:
 ntfs-edit-hint = Klicken Sie auf Bearbeiten, um Berechtigungen zu ändern.

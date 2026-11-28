@@ -513,6 +513,7 @@ open-target-location = Open target location
 prefs-startup-location-label = Startup folder
 startup-home = Home folder
 startup-last-visited = Last visited folder
+startup-restore-session = Restore session tabs
 ntfs-object-name = Object name:
 ntfs-principals-label = Group or user names:
 ntfs-edit-hint = To change permissions, click Edit.

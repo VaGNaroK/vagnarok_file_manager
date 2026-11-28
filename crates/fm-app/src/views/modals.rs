@@ -3306,6 +3306,7 @@ pub fn preferences_modal<'a>(
                     text(match app.config.startup_location {
                         fm_core::StartupLocation::Home => strings.startup_home,
                         fm_core::StartupLocation::LastVisited => strings.startup_last_visited,
+                        fm_core::StartupLocation::RestoreSession => strings.startup_restore_session,
                     })
                     .size(12)
                     .font(FONT_UI_SEMIBOLD),
@@ -3313,7 +3314,7 @@ pub fn preferences_modal<'a>(
                 .padding([5, 12])
                 .style(styles::tab_button(
                     palette,
-                    app.config.startup_location == fm_core::StartupLocation::LastVisited,
+                    app.config.startup_location != fm_core::StartupLocation::Home,
                 ))
                 .on_press(Message::ToggleStartupLocation)
                 .into(),

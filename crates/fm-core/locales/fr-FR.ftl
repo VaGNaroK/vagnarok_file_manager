@@ -513,6 +513,7 @@ open-target-location = Ouvrir l'emplacement de la cible
 prefs-startup-location-label = Dossier de démarrage
 startup-home = Dossier personnel
 startup-last-visited = Dernier dossier ouvert
+startup-restore-session = Restaurer les onglets
 ntfs-object-name = Nom de l'objet :
 ntfs-principals-label = Noms de groupes ou d'utilisateurs :
 ntfs-edit-hint = Pour modifier les autorisations, cliquez sur Modifier.
