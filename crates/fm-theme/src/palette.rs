@@ -12,7 +12,7 @@ impl Spacing {
     pub const XL: f32 = 24.0;
 
     pub const TITLEBAR_HEIGHT: f32 = 38.0;
-    pub const NAVBAR_HEIGHT: f32 = 42.0;
+    pub const NAVBAR_HEIGHT: f32 = 46.0;
     pub const SIDEBAR_WIDTH: f32 = 240.0;
     pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 64.0;
     pub const INSPECTOR_WIDTH: f32 = 280.0;

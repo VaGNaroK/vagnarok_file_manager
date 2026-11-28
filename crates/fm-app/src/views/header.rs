@@ -182,22 +182,22 @@ fn navigation_row<'a>(
         !fm_core::is_virtual_readonly_dir(&t.current_path) && t.current_path.parent().is_some()
     });
 
-    let mut back_btn = button(icon_arrow_left().size(15))
-        .padding([5, 7])
+    let mut back_btn = button(icon_arrow_left().size(16))
+        .padding([6, 8])
         .style(styles::ghost_button(palette, 8.0));
     if can_back {
         back_btn = back_btn.on_press(Message::NavigateBack);
     }
 
-    let mut fwd_btn = button(icon_arrow_right().size(15))
-        .padding([5, 7])
+    let mut fwd_btn = button(icon_arrow_right().size(16))
+        .padding([6, 8])
         .style(styles::ghost_button(palette, 8.0));
     if can_fwd {
         fwd_btn = fwd_btn.on_press(Message::NavigateForward);
     }
 
-    let mut up_btn = button(icon_arrow_up().size(15))
-        .padding([5, 7])
+    let mut up_btn = button(icon_arrow_up().size(16))
+        .padding([6, 8])
         .style(styles::ghost_button(palette, 8.0));
     if can_up {
         up_btn = up_btn.on_press(Message::NavigateUp);
@@ -352,55 +352,55 @@ fn unified_breadcrumb<'a>(
                 .id(path_input_id())
                 .on_input(Message::PathDraftChanged)
                 .on_submit(Message::CommitPathDraft)
-                .size(12)
+                .size(13)
                 .font(FONT_MONO)
-                .padding([4, 10])
+                .padding([6, 12])
                 .style(styles::search_input_style(palette))
                 .into(),
             app.main_window_id,
             TextInputTarget::PathDraft,
             app.path_draft.clone(),
         ))
-        .width(Length::Fixed(360.0))
+        .width(Length::Fixed(400.0))
         .into();
     }
 
     let mut crumbs = row![with_tooltip(
-        button(icon_home().size(14).color(palette.accent_primary))
-            .padding([3, 5])
+        button(icon_home().size(16).color(palette.accent_primary))
+            .padding([5, 7])
             .style(styles::ghost_button(palette, 6.0))
             .on_press(Message::NavigateTo(app.places.home.clone())),
         strings.tip_home,
         tooltip::Position::Bottom,
         palette,
     )]
-    .spacing(2)
+    .spacing(3)
     .align_y(Center);
 
     if let Some(tab) = tab {
         if fm_core::is_virtual_trash_path(&tab.current_path) {
             let txt = text(strings.trash)
-                .size(12)
+                .size(13)
                 .font(FONT_UI_SEMIBOLD)
                 .color(palette.text_primary)
                 .wrapping(text::Wrapping::None);
-            crumbs = crumbs.push(icon_chevron_right().size(12).color(palette.text_muted));
+            crumbs = crumbs.push(icon_chevron_right().size(13).color(palette.text_muted));
             crumbs = crumbs.push(
                 button(txt)
-                    .padding([3, 6])
+                    .padding([5, 9])
                     .style(styles::ghost_button(palette, 6.0))
                     .on_press(Message::NavigateTo(tab.current_path.clone())),
             );
         } else if fm_core::is_virtual_recent_path(&tab.current_path) {
             let txt = text(strings.recent_files)
-                .size(12)
+                .size(13)
                 .font(FONT_UI_SEMIBOLD)
                 .color(palette.text_primary)
                 .wrapping(text::Wrapping::None);
-            crumbs = crumbs.push(icon_chevron_right().size(12).color(palette.text_muted));
+            crumbs = crumbs.push(icon_chevron_right().size(13).color(palette.text_muted));
             crumbs = crumbs.push(
                 button(txt)
-                    .padding([3, 6])
+                    .padding([5, 9])
                     .style(styles::ghost_button(palette, 6.0))
                     .on_press(Message::NavigateTo(tab.current_path.clone())),
             );
@@ -434,8 +434,9 @@ fn unified_breadcrumb<'a>(
             let last_idx = components.len().saturating_sub(1);
             for (idx, (label, target)) in components.into_iter().enumerate() {
                 let is_last = idx == last_idx;
+                let horiz_pad = if label == "/" { 10 } else { 9 };
                 let txt = text(label)
-                    .size(12)
+                    .size(13)
                     .font(if is_last { FONT_UI_SEMIBOLD } else { FONT_UI })
                     .color(if is_last {
                         palette.text_primary
@@ -449,18 +450,18 @@ fn unified_breadcrumb<'a>(
                     .is_some_and(|(open_path, _)| open_path == &target);
                 crumbs = crumbs.push(
                     button(txt)
-                        .padding([3, 6])
+                        .padding([5, horiz_pad])
                         .style(styles::ghost_button(palette, 6.0))
                         .on_press(Message::NavigateTo(target.clone())),
                 );
                 crumbs = crumbs.push(
-                    button(icon_chevron_right().size(12).color(if is_menu_open {
+                    button(icon_chevron_right().size(13).color(if is_menu_open {
                         palette.accent_primary
                     } else {
                         palette.text_muted
                     }))
-                    .padding([3, 3])
-                    .style(styles::ghost_button(palette, 4.0))
+                    .padding([5, 5])
+                    .style(styles::ghost_button(palette, 5.0))
                     .on_press(Message::ToggleBreadcrumbMenu(target)),
                 );
             }
@@ -470,11 +471,11 @@ fn unified_breadcrumb<'a>(
     let edit_hint_btn = with_tooltip(
         button(
             text("Ctrl+L")
-                .size(10)
+                .size(11)
                 .font(FONT_MONO)
                 .color(palette.text_muted),
         )
-        .padding([2, 6])
+        .padding([4, 8])
         .style(styles::ghost_button(palette, 6.0))
         .on_press(Message::TogglePathEdit),
         strings.tip_edit_path,
@@ -483,8 +484,8 @@ fn unified_breadcrumb<'a>(
     );
 
     container(row![crumbs, edit_hint_btn].spacing(6).align_y(Center))
-        .padding([2, 8])
-        .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 8.0))
+        .padding([3, 10])
+        .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
         .into()
 }
 
