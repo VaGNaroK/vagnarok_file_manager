@@ -139,6 +139,27 @@ pub struct Strings {
     pub notes_edit_action: &'static str,
     pub notes_storage_sidecar: &'static str,
     pub notes_storage_localdb: &'static str,
+    pub vault_locked_label: &'static str,
+    pub vault_unlocked_label: &'static str,
+    pub vault_lock_now: &'static str,
+    pub vault_unlock_btn: &'static str,
+    pub vault_unlock_hint: &'static str,
+    pub vault_password_placeholder: &'static str,
+    pub vault_invalid_password: &'static str,
+    pub vault_new_action: &'static str,
+    pub vault_encrypt_folder_action: &'static str,
+    pub vault_new_title: &'static str,
+    pub vault_name_label: &'static str,
+    pub vault_confirm_password: &'static str,
+    pub vault_password_mismatch: &'static str,
+    pub vault_autolock_label: &'static str,
+    pub vault_autolock_5m: &'static str,
+    pub vault_autolock_15m: &'static str,
+    pub vault_autolock_close: &'static str,
+    pub vault_create_btn: &'static str,
+    pub vault_lock_all_action: &'static str,
+    pub vault_metadata_hidden: &'static str,
+    pub vault_ram_session_note: &'static str,
     pub searching: &'static str,
     pub computing_hash: &'static str,
     pub new_folder: &'static str,
@@ -906,6 +927,27 @@ impl Strings {
         let notes_edit_action = resolve("notes-edit-action");
         let notes_storage_sidecar = resolve("notes-storage-sidecar");
         let notes_storage_localdb = resolve("notes-storage-localdb");
+        let vault_locked_label = resolve("vault-locked-label");
+        let vault_unlocked_label = resolve("vault-unlocked-label");
+        let vault_lock_now = resolve("vault-lock-now");
+        let vault_unlock_btn = resolve("vault-unlock-btn");
+        let vault_unlock_hint = resolve("vault-unlock-hint");
+        let vault_password_placeholder = resolve("vault-password-placeholder");
+        let vault_invalid_password = resolve("vault-invalid-password");
+        let vault_new_action = resolve("vault-new-action");
+        let vault_encrypt_folder_action = resolve("vault-encrypt-folder-action");
+        let vault_new_title = resolve("vault-new-title");
+        let vault_name_label = resolve("vault-name-label");
+        let vault_confirm_password = resolve("vault-confirm-password");
+        let vault_password_mismatch = resolve("vault-password-mismatch");
+        let vault_autolock_label = resolve("vault-autolock-label");
+        let vault_autolock_5m = resolve("vault-autolock-5m");
+        let vault_autolock_15m = resolve("vault-autolock-15m");
+        let vault_autolock_close = resolve("vault-autolock-close");
+        let vault_create_btn = resolve("vault-create-btn");
+        let vault_lock_all_action = resolve("vault-lock-all-action");
+        let vault_metadata_hidden = resolve("vault-metadata-hidden");
+        let vault_ram_session_note = resolve("vault-ram-session-note");
         let searching = resolve("searching");
         let computing_hash = resolve("computing-hash");
         let new_folder = resolve("new-folder");
@@ -1466,6 +1508,27 @@ impl Strings {
             notes_edit_action,
             notes_storage_sidecar,
             notes_storage_localdb,
+            vault_locked_label,
+            vault_unlocked_label,
+            vault_lock_now,
+            vault_unlock_btn,
+            vault_unlock_hint,
+            vault_password_placeholder,
+            vault_invalid_password,
+            vault_new_action,
+            vault_encrypt_folder_action,
+            vault_new_title,
+            vault_name_label,
+            vault_confirm_password,
+            vault_password_mismatch,
+            vault_autolock_label,
+            vault_autolock_5m,
+            vault_autolock_15m,
+            vault_autolock_close,
+            vault_create_btn,
+            vault_lock_all_action,
+            vault_metadata_hidden,
+            vault_ram_session_note,
             searching,
             computing_hash,
             new_folder,

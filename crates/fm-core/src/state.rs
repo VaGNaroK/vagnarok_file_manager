@@ -635,6 +635,7 @@ impl AppConfig {
         if !self.show_recent_files
             || path.as_os_str().is_empty()
             || crate::domain::is_virtual_readonly_dir(&path)
+            || crate::vault::is_inside_vault_path(&path)
         {
             return false;
         }
@@ -683,6 +684,7 @@ mod tests {
                 created_at: None,
                 modified_at: None,
                 is_hidden: false,
+                is_vault: false,
                 permissions: PermissionsMeta::PosixMode(0o644),
                 child_count: None,
                 mime_badge: None,

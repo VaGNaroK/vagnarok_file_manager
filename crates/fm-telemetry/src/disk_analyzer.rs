@@ -129,7 +129,9 @@ fn scan_sync(
                 continue;
             }
             if ft.is_dir() {
-                if !should_skip_virtual_linux_dir(&entry_path) {
+                if !should_skip_virtual_linux_dir(&entry_path)
+                    && !fm_core::is_vault_root_dir(&entry_path)
+                {
                     subdirs.push(entry_path);
                 }
                 continue;

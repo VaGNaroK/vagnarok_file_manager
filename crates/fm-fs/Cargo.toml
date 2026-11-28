@@ -10,11 +10,16 @@ default = ["rar-extract"]
 rar-extract = ["dep:unrar-rs"]
 
 [dependencies]
+argon2.workspace = true
 async-trait.workspace = true
+chacha20poly1305.workspace = true
 compact_str.workspace = true
 directories.workspace = true
 flate2.workspace = true
 fm-core.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sevenz-rust2.workspace = true
 tar.workspace = true
 tokio.workspace = true
@@ -23,6 +28,7 @@ toml.workspace = true
 tracing.workspace = true
 trash.workspace = true
 unrar-rs = { workspace = true, optional = true }
+zeroize.workspace = true
 zip.workspace = true
 
 [dev-dependencies]

@@ -8,6 +8,7 @@ pub mod header;
 pub mod inspector;
 pub mod modals;
 pub mod sidebar;
+pub mod vault_modal;
 pub mod virtualized;
 
 use fm_core::{
@@ -27,7 +28,7 @@ use iced::{
 };
 use lucide_icons::iced::{
     icon_file_archive, icon_file_code, icon_file_json, icon_file_text, icon_folder, icon_image,
-    icon_redo_2, icon_terminal,
+    icon_lock, icon_redo_2, icon_shield_check, icon_terminal,
 };
 
 use crate::app::{App, Message, TextInputTarget};
@@ -111,6 +112,42 @@ pub fn render_entry_icon<'a>(
     palette: ThemePalette,
     size: f32,
 ) -> Element<'a, Message> {
+    if entry.is_vault {
+        let unlocked = app.is_vault_unlocked(&entry.path);
+        let accent = if unlocked {
+            Color::from_rgb8(16, 185, 129)
+        } else {
+            Color::from_rgb8(217, 119, 6)
+        };
+        let badge_icon = if unlocked {
+            icon_shield_check()
+        } else {
+            icon_lock()
+        };
+        let folder = icon_folder().size(size).color(accent);
+        let badge_sz = (size * 0.42).clamp(10.0, 18.0);
+        let badge = container(
+            badge_icon
+                .size((badge_sz * 0.72).max(8.0))
+                .color(Color::WHITE),
+        )
+        .width(badge_sz)
+        .height(badge_sz)
+        .align_x(Center)
+        .align_y(Center)
+        .style(move |_| styles::panel_surface(accent, palette.surface_lowest, 9999.0));
+        return stack![
+            folder,
+            container(badge)
+                .width(size)
+                .height(size)
+                .align_x(iced::alignment::Horizontal::Right)
+                .align_y(iced::alignment::Vertical::Bottom),
+        ]
+        .width(size)
+        .height(size)
+        .into();
+    }
     let (fallback, _) = entry_icon(entry, palette, size);
     let base: Element<'a, Message> = if app.config.icon_theme_mode == IconThemeMode::Bundled {
         fallback.into()
@@ -635,6 +672,7 @@ mod tests {
             created_at: None,
             permissions: PermissionsMeta::PosixMode(0o755),
             is_hidden: false,
+            is_vault: false,
             extension: ext.map(CompactString::from),
             mime_badge: None,
         }

@@ -11,17 +11,19 @@ pub mod icons;
 pub mod open_with;
 pub mod recent;
 mod trash_bin;
+pub mod vault;
 
 pub use archive::is_archive_file;
 pub use archive_ops::{run_compress_job, run_extract_entries_job, run_extract_job};
 pub use bulk_rename::{BulkRenameBatchOutcome, execute_bulk_rename_plan, undo_bulk_rename_pairs};
 pub use config::{config_file_path, load_config, save_config, save_config_blocking};
-pub use copy_engine::run_transfer_job;
+pub use copy_engine::{run_transfer_job, run_transfer_job_with_vaults};
 pub use icons::{resolve_app_icon, resolve_system_icon};
 pub use open_with::{
     discover_open_with_catalog, open_with_type_key_for_path, reset_open_with_system_default,
     save_open_with_system_default,
 };
+pub use vault::{UnlockedVaultSummary, VaultSessionManager};
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -42,13 +44,15 @@ use fallback as platform;
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use compact_str::CompactString;
 use directories::{BaseDirs, UserDirs};
 use fm_core::{
     DirectorySnapshot, DriveInfo, EntryExtraInfo, EntryKind, FileEntry, FsError,
     OpenWithAssociation, PermissionsMeta, UserPlaces, VfsProvider, VolumeSpace, compute_entry_id,
-    is_virtual_readonly_dir, is_virtual_recent_path, is_virtual_trash_path,
+    is_vault_root_dir, is_virtual_readonly_dir, is_virtual_recent_path, is_virtual_trash_path,
+    resolve_vault_subpath,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -274,13 +278,21 @@ pub async fn open_as_root(path: PathBuf) -> Result<(), FsError> {
 #[derive(Debug, Default)]
 pub struct LocalFs {
     recent_state: std::sync::RwLock<Option<(bool, Vec<PathBuf>)>>,
+    vaults: Arc<VaultSessionManager>,
 }
 
 impl LocalFs {
     pub fn new() -> Self {
         Self {
             recent_state: std::sync::RwLock::new(None),
+            vaults: Arc::new(VaultSessionManager::new()),
         }
+    }
+
+    /// Retorna o gerenciador de sessões de cofres criptografados em RAM.
+    #[must_use]
+    pub fn vaults(&self) -> Arc<VaultSessionManager> {
+        Arc::clone(&self.vaults)
     }
 
     /// Atualiza o snapshot em memória de arquivos recentes para leitura imediata sem corrida de I/O.
@@ -300,6 +312,7 @@ impl VfsProvider for LocalFs {
         cancel: CancellationToken,
     ) -> Result<DirectorySnapshot, FsError> {
         let target = path.to_path_buf();
+        let vaults = Arc::clone(&self.vaults);
         let recent_snapshot = if is_virtual_recent_path(&target) {
             self.recent_state.read().ok().and_then(|g| g.clone())
         } else {
@@ -319,12 +332,22 @@ impl VfsProvider for LocalFs {
                 };
                 let active_list = if show { list } else { Vec::new() };
                 recent::list_virtual_recent(&active_list, false, request_id, &cancel)
+            } else if let Some((vault_root, rel)) = resolve_vault_subpath(&target) {
+                vaults.list_rel_dir(&vault_root, &rel, request_id)
             } else if let Some((archive_path, inner_prefix, kind)) =
                 archive::split_archive_path(&target)
             {
                 archive::list_archive_dir(&archive_path, &inner_prefix, kind, request_id, &cancel)
             } else {
-                platform::scan_directory_native(&target, request_id, &cancel)
+                let mut snap_res = platform::scan_directory_native(&target, request_id, &cancel);
+                if let Ok(ref mut snap) = snap_res {
+                    for entry in &mut snap.entries {
+                        if entry.kind.is_dir_like() && is_vault_root_dir(&entry.path) {
+                            entry.is_vault = true;
+                        }
+                    }
+                }
+                snap_res
             };
             if let Ok(snap) = &result {
                 tracing::debug!(
@@ -361,12 +384,18 @@ impl VfsProvider for LocalFs {
             return Ok(None);
         }
         let target = path.to_path_buf();
-        tokio::task::spawn_blocking(move || platform::volume_space(&target))
-            .await
-            .map_err(|err| FsError::Io {
-                path: path.to_path_buf(),
-                message: format!("falha ao consultar espaço em disco: {err}"),
-            })
+        tokio::task::spawn_blocking(move || {
+            if let Some((vault_root, _)) = resolve_vault_subpath(&target) {
+                let parent = vault_root.parent().unwrap_or(&vault_root);
+                return platform::volume_space(parent);
+            }
+            platform::volume_space(&target)
+        })
+        .await
+        .map_err(|err| FsError::Io {
+            path: path.to_path_buf(),
+            message: format!("falha ao consultar espaço em disco: {err}"),
+        })
     }
 
     async fn create_dir(&self, path: &Path) -> Result<(), FsError> {
@@ -377,7 +406,11 @@ impl VfsProvider for LocalFs {
             });
         }
         let target = path.to_path_buf();
+        let vaults = Arc::clone(&self.vaults);
         tokio::task::spawn_blocking(move || {
+            if let Some((vault_root, rel)) = resolve_vault_subpath(&target) {
+                return vaults.create_rel_dir(&vault_root, &rel.to_string_lossy());
+            }
             std::fs::create_dir(&target).map_err(|e| map_io_err(&target, e))
         })
         .await
@@ -395,7 +428,11 @@ impl VfsProvider for LocalFs {
             });
         }
         let target = path.to_path_buf();
+        let vaults = Arc::clone(&self.vaults);
         tokio::task::spawn_blocking(move || {
+            if let Some((vault_root, rel)) = resolve_vault_subpath(&target) {
+                return vaults.create_rel_file(&vault_root, &rel.to_string_lossy());
+            }
             std::fs::OpenOptions::new()
                 .create_new(true)
                 .write(true)
@@ -464,7 +501,30 @@ impl VfsProvider for LocalFs {
         }
         let src = from.to_path_buf();
         let dst = to.to_path_buf();
+        let vaults = Arc::clone(&self.vaults);
         tokio::task::spawn_blocking(move || {
+            if let Some((src_root, src_rel)) = resolve_vault_subpath(&src)
+                && !src_rel.as_os_str().is_empty()
+            {
+                let Some((dst_root, dst_rel)) = resolve_vault_subpath(&dst) else {
+                    return Err(FsError::Io {
+                        path: src,
+                        message: "movimentação entre cofre e sistema comum deve usar cópia/mover"
+                            .to_owned(),
+                    });
+                };
+                if src_root != dst_root {
+                    return Err(FsError::Io {
+                        path: src,
+                        message: "não é possível renomear diretamente entre cofres distintos"
+                            .to_owned(),
+                    });
+                }
+                return vaults.rename_rel(&src_root, &src_rel, &dst_rel);
+            }
+            if is_vault_root_dir(&src) && vaults.is_unlocked(&src) {
+                vaults.lock_vault(&src);
+            }
             std::fs::rename(&src, &dst).map_err(|e| map_io_err(&src, e))
         })
         .await
@@ -485,12 +545,33 @@ impl VfsProvider for LocalFs {
         if targets.is_empty() {
             return Ok(());
         }
-        tokio::task::spawn_blocking(move || trash_bin::move_to_trash(&targets))
-            .await
-            .map_err(|err| FsError::Io {
-                path: PathBuf::new(),
-                message: err.to_string(),
-            })?
+        let vaults = Arc::clone(&self.vaults);
+        tokio::task::spawn_blocking(move || {
+            let mut host_targets = Vec::new();
+            for p in targets {
+                if let Some((vault_root, rel)) = resolve_vault_subpath(&p)
+                    && !rel.as_os_str().is_empty()
+                {
+                    // Itens dentro de cofres são excluídos do cofre em vez de ir para Lixeira em claro.
+                    vaults.delete_rel(&vault_root, &[rel])?;
+                } else {
+                    if is_vault_root_dir(&p) && vaults.is_unlocked(&p) {
+                        vaults.lock_vault(&p);
+                    }
+                    host_targets.push(p);
+                }
+            }
+            if host_targets.is_empty() {
+                Ok(())
+            } else {
+                trash_bin::move_to_trash(&host_targets)
+            }
+        })
+        .await
+        .map_err(|err| FsError::Io {
+            path: PathBuf::new(),
+            message: err.to_string(),
+        })?
     }
 
     async fn restore_from_trash(&self, paths: &[PathBuf]) -> Result<usize, FsError> {
@@ -523,8 +604,25 @@ impl VfsProvider for LocalFs {
             });
         }
         let targets = paths.to_vec();
+        let vaults = Arc::clone(&self.vaults);
         tokio::task::spawn_blocking(move || {
-            let remaining = trash_bin::purge_matching_trash_items(&targets)?;
+            let mut host_targets = Vec::new();
+            for p in targets {
+                if let Some((vault_root, rel)) = resolve_vault_subpath(&p)
+                    && !rel.as_os_str().is_empty()
+                {
+                    vaults.delete_rel(&vault_root, &[rel])?;
+                } else {
+                    if is_vault_root_dir(&p) && vaults.is_unlocked(&p) {
+                        vaults.lock_vault(&p);
+                    }
+                    host_targets.push(p);
+                }
+            }
+            if host_targets.is_empty() {
+                return Ok(());
+            }
+            let remaining = trash_bin::purge_matching_trash_items(&host_targets)?;
             for target in &remaining {
                 let meta = std::fs::symlink_metadata(target).map_err(|e| map_io_err(target, e))?;
                 if meta.is_dir() {
@@ -544,27 +642,50 @@ impl VfsProvider for LocalFs {
 
     async fn open_default(&self, path: &Path) -> Result<(), FsError> {
         let target = path.to_path_buf();
-        tokio::task::spawn_blocking(move || platform::open_default(&target))
-            .await
-            .map_err(|err| FsError::Io {
-                path: path.to_path_buf(),
-                message: err.to_string(),
-            })?
+        let vaults = Arc::clone(&self.vaults);
+        tokio::task::spawn_blocking(move || {
+            if let Some((vault_root, rel)) = resolve_vault_subpath(&target)
+                && !rel.as_os_str().is_empty()
+            {
+                let staged = vaults.stage_temp_file_for_external_open(&vault_root, &rel)?;
+                return platform::open_default(&staged);
+            }
+            platform::open_default(&target)
+        })
+        .await
+        .map_err(|err| FsError::Io {
+            path: path.to_path_buf(),
+            message: err.to_string(),
+        })?
     }
 
     async fn open_with(&self, path: &Path, assoc: &OpenWithAssociation) -> Result<(), FsError> {
         let target = path.to_path_buf();
         let assoc_owned = assoc.clone();
-        tokio::task::spawn_blocking(move || open_with::launch_open_with_sync(&target, &assoc_owned))
-            .await
-            .map_err(|err| FsError::Io {
-                path: path.to_path_buf(),
-                message: err.to_string(),
-            })?
+        let vaults = Arc::clone(&self.vaults);
+        tokio::task::spawn_blocking(move || {
+            if let Some((vault_root, rel)) = resolve_vault_subpath(&target)
+                && !rel.as_os_str().is_empty()
+            {
+                let staged = vaults.stage_temp_file_for_external_open(&vault_root, &rel)?;
+                return open_with::launch_open_with_sync(&staged, &assoc_owned);
+            }
+            open_with::launch_open_with_sync(&target, &assoc_owned)
+        })
+        .await
+        .map_err(|err| FsError::Io {
+            path: path.to_path_buf(),
+            message: err.to_string(),
+        })?
     }
 
     async fn open_terminal(&self, path: &Path) -> Result<(), FsError> {
-        let target = if let Some((archive_path, _, _)) = archive::split_archive_path(path) {
+        let target = if let Some((vault_root, _)) = resolve_vault_subpath(path) {
+            vault_root
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or(vault_root)
+        } else if let Some((archive_path, _, _)) = archive::split_archive_path(path) {
             archive_path
                 .parent()
                 .map(Path::to_path_buf)
@@ -598,9 +719,16 @@ impl VfsProvider for LocalFs {
         cancel: CancellationToken,
     ) -> Result<Vec<u8>, FsError> {
         let target = path.to_path_buf();
+        let vaults = Arc::clone(&self.vaults);
         tokio::task::spawn_blocking(move || {
             if cancel.is_cancelled() {
                 return Err(FsError::Cancelled);
+            }
+            if let Some((vault_root, rel)) = resolve_vault_subpath(&target) {
+                if rel.as_os_str().is_empty() {
+                    return Err(FsError::VaultLocked(vault_root));
+                }
+                return vaults.read_rel_bytes(&vault_root, &rel, max_bytes, &cancel);
             }
             if let Some((archive_path, inner_path, kind)) = archive::split_archive_path(&target)
                 && !inner_path.is_empty()
@@ -668,6 +796,7 @@ pub(crate) fn make_file_entry(
         modified_at,
         created_at,
         is_hidden,
+        is_vault: false,
         permissions,
         child_count: None,
         mime_badge,

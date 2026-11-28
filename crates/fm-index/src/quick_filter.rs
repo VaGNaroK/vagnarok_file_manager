@@ -301,6 +301,7 @@ mod tests {
             created_at: None,
             modified_at: Some(SystemTime::now() - Duration::from_secs(age_secs)),
             is_hidden: false,
+            is_vault: false,
             permissions: PermissionsMeta::PosixMode(0o644),
             child_count: None,
             mime_badge: None,

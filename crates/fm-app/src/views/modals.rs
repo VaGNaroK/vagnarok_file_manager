@@ -3813,6 +3813,7 @@ pub fn context_menu_overlay<'a>(
             index,
             path,
             is_dir,
+            is_vault,
             is_shortcut,
             posix_mode,
         } => {
@@ -4239,6 +4240,38 @@ pub fn context_menu_overlay<'a>(
                         palette,
                         close_sub_on_hover,
                     ));
+                    if *is_vault {
+                        if app.is_vault_unlocked(path) {
+                            items = items.push(ctx_entry_item(
+                                icon_lock().size(14).color(palette.accent_primary).into(),
+                                strings.vault_lock_now,
+                                palette.text_primary,
+                                Message::LockVault(path.clone()),
+                                palette,
+                                close_sub_on_hover,
+                            ));
+                        }
+                        items = items.push(ctx_entry_item(
+                            icon_shield_check()
+                                .size(14)
+                                .color(palette.accent_primary)
+                                .into(),
+                            "Alterar senha do cofre...",
+                            palette.text_primary,
+                            Message::OpenChangeVaultPasswordModal(path.clone()),
+                            palette,
+                            close_sub_on_hover,
+                        ));
+                    } else if app.active_vault_root_for_path(path).is_none() {
+                        items = items.push(ctx_entry_item(
+                            icon_lock().size(14).color(palette.accent_primary).into(),
+                            strings.vault_encrypt_folder_action,
+                            palette.text_primary,
+                            Message::OpenEncryptFolderVaultModal(path.clone()),
+                            palette,
+                            close_sub_on_hover,
+                        ));
+                    }
                 }
             }
             if !is_in_trash && let Some(mode) = *posix_mode {
@@ -4636,6 +4669,13 @@ pub fn context_menu_overlay<'a>(
                         palette.text_primary,
                         Message::OpenCreateDialog(false),
                         palette,
+                    ))
+                    .push(ctx_item(
+                        icon_lock().size(14).color(palette.accent_primary).into(),
+                        strings.vault_new_action,
+                        palette.text_primary,
+                        Message::OpenCreateVaultModal,
+                        palette,
                     ));
                 if has_clipboard {
                     items = items.push(ctx_item(
@@ -4863,7 +4903,7 @@ pub fn context_menu_overlay<'a>(
                 h
             }
         }
-        ContextMenuKind::Background => 296.0 + clipboard_extra + root_extra + undo_extra,
+        ContextMenuKind::Background => 326.0 + clipboard_extra + root_extra + undo_extra,
         ContextMenuKind::FilterMenu => 128.0,
         ContextMenuKind::LanguageMenu => 246.0,
         ContextMenuKind::PreferencesMenu => 84.0,

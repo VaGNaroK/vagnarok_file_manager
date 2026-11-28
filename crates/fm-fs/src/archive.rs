@@ -298,6 +298,7 @@ pub fn list_archive_dir(
                 modified_at: meta.modified_at,
                 created_at: None,
                 is_hidden,
+                is_vault: false,
                 permissions,
                 child_count: None,
                 mime_badge,

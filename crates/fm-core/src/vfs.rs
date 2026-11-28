@@ -18,6 +18,10 @@ pub enum FsError {
     PasswordRequired(PathBuf),
     #[error("senha incorreta para o arquivo: {0}")]
     InvalidPassword(PathBuf),
+    #[error("cofre criptografado bloqueado: {0}")]
+    VaultLocked(PathBuf),
+    #[error("cofre corrompido ou formato inválido em {path}: {message}")]
+    VaultCorrupted { path: PathBuf, message: String },
     #[error("falha de I/O em {path}: {message}")]
     Io { path: PathBuf, message: String },
 }

@@ -10,10 +10,10 @@ use fm_core::{
     IconThemeMode, JobProgress, JobState, Language, NotesStorageMode, OpenWithAssociation,
     OpenWithCatalog, PermissionsMeta, RecursiveSize, SelectedFileTelemetry, SelectionModifiers,
     SortDirection, SortField, Strings, SystemIconBucket, SystemIconKey, SystemPlaceKind, TabId,
-    TabState, TagColor, ThemePreset, UpdateInfo, UserPlaces, VfsProvider, ViewMode, VolumeSpace,
-    WindowDecorationsMode, should_auto_check_updates,
+    TabState, TagColor, ThemePreset, UpdateInfo, UserPlaces, VaultAutoLock, VfsProvider, ViewMode,
+    VolumeSpace, WindowDecorationsMode, should_auto_check_updates,
 };
-use fm_fs::LocalFs;
+use fm_fs::{LocalFs, UnlockedVaultSummary};
 use fm_index::{
     AdvancedSearchQuery, DateFilter, FileTypeFilter, QuickJumpDirHit, SearchHit, SizeFilter,
 };
@@ -43,6 +43,9 @@ use crate::disk_analyzer::{DiskAnalyzerMsg, DiskAnalyzerState};
 use crate::duplicate_finder::{DuplicateFinderMsg, DuplicateFinderState};
 use crate::updater::UpdateCheckState;
 use crate::views;
+use crate::views::vault_modal::{
+    VaultModalKind, VaultModalMsg, VaultModalState, vault_unlock_input_id,
+};
 
 pub fn search_input_id() -> Id {
     Id::new("fm_search_input")
@@ -100,6 +103,11 @@ pub enum TextInputTarget {
     QuickJumpInput,
     NoteTagInput,
     PathDraft,
+    VaultUnlockInput(PathBuf),
+    VaultModalName,
+    VaultModalCurrentPw,
+    VaultModalPw,
+    VaultModalConfirmPw,
 }
 
 /// Estado do menu de contexto aberto sobre um `text_input`.
@@ -118,6 +126,7 @@ pub enum ContextMenuKind {
         index: usize,
         path: PathBuf,
         is_dir: bool,
+        is_vault: bool,
         is_shortcut: bool,
         posix_mode: Option<u32>,
     },
@@ -593,6 +602,28 @@ pub enum Message {
         status: Option<CompactString>,
     },
     DiskCacheReady(Option<Arc<DiskThumbnailCache>>),
+    OpenCreateVaultModal,
+    OpenEncryptFolderVaultModal(PathBuf),
+    OpenChangeVaultPasswordModal(PathBuf),
+    VaultModal(VaultModalMsg),
+    VaultModalFinished {
+        vault_root: PathBuf,
+        result: Result<(), FsError>,
+    },
+    VaultUnlockDraftChanged {
+        vault_root: PathBuf,
+        value: String,
+    },
+    VaultUnlockToggleShowPw,
+    VaultUnlockSelectAutoLock(VaultAutoLock),
+    VaultUnlockSubmit(PathBuf),
+    VaultUnlockFinished {
+        vault_root: PathBuf,
+        result: Result<(), FsError>,
+    },
+    LockVault(PathBuf),
+    LockAllVaults,
+    VaultAutoLockTick,
     OpenTerminal,
     TerminalOpened(Result<(), FsError>),
     OpenAsRoot(PathBuf),
@@ -1022,6 +1053,14 @@ pub struct App {
     pub undo_stack: Vec<UndoAction>,
     pub compress_modal: Option<CompressModalState>,
     pub archive_password_modal: Option<ArchivePasswordModalState>,
+    pub tab_locked_vaults: HashMap<TabId, PathBuf>,
+    pub vault_modal: Option<VaultModalState>,
+    pub vault_unlock_drafts: HashMap<PathBuf, String>,
+    pub vault_unlock_show_pw: bool,
+    pub vault_unlock_autolock: VaultAutoLock,
+    pub vault_unlock_error: Option<PathBuf>,
+    pub vault_unlocked_summaries: Vec<UnlockedVaultSummary>,
+    pub vault_ram_thumb_keys: HashSet<ThumbnailKey>,
     pub archive_jobs: BTreeMap<u64, ArchiveJobRuntime>,
     pub duplicate_finder: Option<DuplicateFinderState>,
     pub disk_analyzer: Option<DiskAnalyzerState>,
@@ -1239,6 +1278,14 @@ impl App {
             undo_stack: Vec::new(),
             compress_modal: None,
             archive_password_modal: None,
+            tab_locked_vaults: HashMap::new(),
+            vault_modal: None,
+            vault_unlock_drafts: HashMap::new(),
+            vault_unlock_show_pw: false,
+            vault_unlock_autolock: VaultAutoLock::Minutes5,
+            vault_unlock_error: None,
+            vault_unlocked_summaries: Vec::new(),
+            vault_ram_thumb_keys: HashSet::new(),
             archive_jobs: BTreeMap::new(),
             duplicate_finder: None,
             disk_analyzer: None,
@@ -1611,6 +1658,31 @@ impl App {
             TextInputTarget::QuickJumpInput => self.quick_jump_query.clone(),
             TextInputTarget::NoteTagInput => self.note_tag_draft.clone(),
             TextInputTarget::PathDraft => self.path_draft.clone(),
+            TextInputTarget::VaultUnlockInput(root) => self
+                .vault_unlock_drafts
+                .get(root)
+                .cloned()
+                .unwrap_or_default(),
+            TextInputTarget::VaultModalName => self
+                .vault_modal
+                .as_ref()
+                .map(|m| m.vault_name.clone())
+                .unwrap_or_default(),
+            TextInputTarget::VaultModalCurrentPw => self
+                .vault_modal
+                .as_ref()
+                .map(|m| m.current_password.clone())
+                .unwrap_or_default(),
+            TextInputTarget::VaultModalPw => self
+                .vault_modal
+                .as_ref()
+                .map(|m| m.password.clone())
+                .unwrap_or_default(),
+            TextInputTarget::VaultModalConfirmPw => self
+                .vault_modal
+                .as_ref()
+                .map(|m| m.confirm_password.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -1631,6 +1703,24 @@ impl App {
             TextInputTarget::QuickJumpInput => self.update(Message::QuickJumpQueryChanged(val)),
             TextInputTarget::NoteTagInput => self.update(Message::NoteTagDraftChanged(val)),
             TextInputTarget::PathDraft => self.update(Message::PathDraftChanged(val)),
+            TextInputTarget::VaultUnlockInput(root) => {
+                self.update(Message::VaultUnlockDraftChanged {
+                    vault_root: root.clone(),
+                    value: val,
+                })
+            }
+            TextInputTarget::VaultModalName => {
+                self.update(Message::VaultModal(VaultModalMsg::NameChanged(val)))
+            }
+            TextInputTarget::VaultModalCurrentPw => self.update(Message::VaultModal(
+                VaultModalMsg::CurrentPasswordChanged(val),
+            )),
+            TextInputTarget::VaultModalPw => {
+                self.update(Message::VaultModal(VaultModalMsg::PasswordChanged(val)))
+            }
+            TextInputTarget::VaultModalConfirmPw => self.update(Message::VaultModal(
+                VaultModalMsg::ConfirmPasswordChanged(val),
+            )),
         }
     }
 
@@ -2593,6 +2683,7 @@ impl App {
                         .as_ref()
                         .is_some_and(|s| s.right_tab.id == tab_id);
 
+                let mut sync_vaults = false;
                 if let Some(tab) = find_tab_mut_parts(&mut self.tabs, &mut self.split_view, tab_id)
                 {
                     // Descarta respostas obsoletas de navegações canceladas.
@@ -2604,6 +2695,8 @@ impl App {
 
                     match result {
                         Ok(snapshot) => {
+                            self.tab_locked_vaults.remove(&tab_id);
+                            sync_vaults = true;
                             tab.last_error = None;
                             tab.fs_type = snapshot.fs_type;
                             let prev_counts: HashMap<PathBuf, u32> = tab
@@ -2685,8 +2778,10 @@ impl App {
                                 },
                             ));
 
+                            let is_inside_vault = tab.fs_type.as_deref() == Some("VagnarokVault");
                             if fm_fs::archive::split_archive_path(&dir_path).is_none()
                                 && !fm_core::is_virtual_readonly_dir(&dir_path)
+                                && !is_inside_vault
                             {
                                 let meta_cache = self.metadata_cache.clone();
                                 let cancel_size = cancel.clone();
@@ -2709,32 +2804,37 @@ impl App {
                                 ));
                             }
 
-                            let child_dirs: Vec<PathBuf> = tab
-                                .visible_entries
-                                .iter()
-                                .filter(|e| e.kind.is_dir_like())
-                                .take(256)
-                                .map(|e| e.path.clone())
-                                .collect();
-                            let note_paths: Vec<PathBuf> =
-                                tab.raw_entries.iter().map(|e| e.path.clone()).collect();
-                            let notes_store = Arc::clone(&self.notes_store);
-                            let notes_mode = self.config.notes_storage_mode;
-                            let notes_dir = dir_path.clone();
-                            tasks.push(Task::perform(
-                                async move {
-                                    tokio::task::spawn_blocking(move || {
-                                        notes_store.load_directory_notes(
-                                            &notes_dir,
-                                            &note_paths,
-                                            notes_mode,
-                                        )
-                                    })
-                                    .await
-                                    .unwrap_or_default()
-                                },
-                                |notes| Message::DirectoryNotesLoaded { notes },
-                            ));
+                            let child_dirs: Vec<PathBuf> = if is_inside_vault {
+                                Vec::new()
+                            } else {
+                                tab.visible_entries
+                                    .iter()
+                                    .filter(|e| e.kind.is_dir_like() && !e.is_vault)
+                                    .take(256)
+                                    .map(|e| e.path.clone())
+                                    .collect()
+                            };
+                            if !is_inside_vault {
+                                let note_paths: Vec<PathBuf> =
+                                    tab.raw_entries.iter().map(|e| e.path.clone()).collect();
+                                let notes_store = Arc::clone(&self.notes_store);
+                                let notes_mode = self.config.notes_storage_mode;
+                                let notes_dir = dir_path.clone();
+                                tasks.push(Task::perform(
+                                    async move {
+                                        tokio::task::spawn_blocking(move || {
+                                            notes_store.load_directory_notes(
+                                                &notes_dir,
+                                                &note_paths,
+                                                notes_mode,
+                                            )
+                                        })
+                                        .await
+                                        .unwrap_or_default()
+                                    },
+                                    |notes| Message::DirectoryNotesLoaded { notes },
+                                ));
+                            }
                             if !child_dirs.is_empty() {
                                 let meta_cache = self.metadata_cache.clone();
                                 tasks.push(Task::perform(
@@ -2754,13 +2854,26 @@ impl App {
                             }
                         }
                         Err(FsError::Cancelled) => {}
+                        Err(FsError::VaultLocked(vault_root)) => {
+                            sync_vaults = true;
+                            self.tab_locked_vaults.insert(tab_id, vault_root);
+                            tab.raw_entries.clear();
+                            tab.visible_entries.clear();
+                            tab.selection.clear();
+                            tab.last_error = None;
+                            tab.selected_telemetry = None;
+                        }
                         Err(err) => {
+                            self.tab_locked_vaults.remove(&tab_id);
                             tab.raw_entries.clear();
                             tab.visible_entries.clear();
                             tab.selection.clear();
                             tab.last_error = Some(err.to_string());
                         }
                     }
+                }
+                if sync_vaults {
+                    self.sync_unlocked_vaults_cache();
                 }
 
                 if pending_selected_entry.is_some() {
@@ -3011,6 +3124,134 @@ impl App {
             Message::DiskCacheReady(cache) => {
                 self.disk_thumbnail_cache = cache;
                 self.queue_visible_thumbnails()
+            }
+            Message::OpenCreateVaultModal => {
+                self.context_menu = None;
+                let parent_dir = self
+                    .current_tab()
+                    .map(|t| t.current_path.clone())
+                    .unwrap_or_else(|| self.places.home.clone());
+                self.vault_modal = Some(VaultModalState::new_create(parent_dir));
+                Task::none()
+            }
+            Message::OpenEncryptFolderVaultModal(source_dir) => {
+                self.context_menu = None;
+                self.vault_modal = Some(VaultModalState::new_encrypt_folder(source_dir));
+                Task::none()
+            }
+            Message::OpenChangeVaultPasswordModal(vault_root) => {
+                self.context_menu = None;
+                self.vault_modal = Some(VaultModalState::new_change_password(vault_root));
+                Task::none()
+            }
+            Message::VaultModal(msg) => self.handle_vault_modal_msg(msg),
+            Message::VaultModalFinished { vault_root, result } => {
+                if let Some(m) = self.vault_modal.as_mut() {
+                    m.busy = false;
+                }
+                match result {
+                    Ok(()) => {
+                        let was_create_or_encrypt = self.vault_modal.as_ref().is_some_and(|m| {
+                            !matches!(m.kind, VaultModalKind::ChangePassword { .. })
+                        });
+                        self.vault_modal = None;
+                        self.sync_unlocked_vaults_cache();
+                        if was_create_or_encrypt {
+                            self.pending_select_path = Some(vault_root);
+                        }
+                        self.refresh_visible_panes()
+                    }
+                    Err(err) => {
+                        if let Some(m) = self.vault_modal.as_mut() {
+                            m.error_message = Some(err.to_string());
+                        }
+                        Task::none()
+                    }
+                }
+            }
+            Message::VaultUnlockDraftChanged { vault_root, value } => {
+                self.vault_unlock_drafts.insert(vault_root, value);
+                self.vault_unlock_error = None;
+                Task::none()
+            }
+            Message::VaultUnlockToggleShowPw => {
+                self.vault_unlock_show_pw = !self.vault_unlock_show_pw;
+                Task::none()
+            }
+            Message::VaultUnlockSelectAutoLock(policy) => {
+                self.vault_unlock_autolock = policy;
+                Task::none()
+            }
+            Message::VaultUnlockSubmit(vault_root) => {
+                let passphrase = self
+                    .vault_unlock_drafts
+                    .get(&vault_root)
+                    .cloned()
+                    .unwrap_or_default();
+                let auto_lock = self.vault_unlock_autolock;
+                let vaults = self.vfs.vaults();
+                let root = vault_root.clone();
+                Task::perform(
+                    async move {
+                        let res = tokio::task::spawn_blocking(move || {
+                            vaults.unlock_vault(&root, &passphrase, Some(auto_lock))
+                        })
+                        .await
+                        .unwrap_or_else(|e| {
+                            Err(FsError::Io {
+                                path: vault_root.clone(),
+                                message: e.to_string(),
+                            })
+                        });
+                        (vault_root, res)
+                    },
+                    |(vault_root, result)| Message::VaultUnlockFinished { vault_root, result },
+                )
+            }
+            Message::VaultUnlockFinished { vault_root, result } => match result {
+                Ok(()) => {
+                    if let Some(mut pw) = self.vault_unlock_drafts.remove(&vault_root) {
+                        pw.clear();
+                    }
+                    self.vault_unlock_error = None;
+                    self.tab_locked_vaults.retain(|_, r| r != &vault_root);
+                    self.sync_unlocked_vaults_cache();
+                    self.refresh_visible_panes()
+                }
+                Err(_) => {
+                    self.vault_unlock_error = Some(vault_root);
+                    operation::focus(vault_unlock_input_id())
+                }
+            },
+            Message::LockVault(vault_root) => {
+                self.context_menu = None;
+                self.lock_and_purge_vault(&vault_root);
+                self.refresh_visible_panes()
+            }
+            Message::LockAllVaults => {
+                self.context_menu = None;
+                let roots: Vec<PathBuf> = self
+                    .vault_unlocked_summaries
+                    .iter()
+                    .map(|s| s.root.clone())
+                    .collect();
+                for root in roots {
+                    self.lock_and_purge_vault(&root);
+                }
+                self.refresh_visible_panes()
+            }
+            Message::VaultAutoLockTick => {
+                let expired = self.vfs.vaults().expire_idle_vaults();
+                let mut tasks = Vec::new();
+                for root in &expired {
+                    self.purge_vault_ram_caches(root);
+                    self.mark_vault_tabs_locked(root);
+                }
+                self.sync_unlocked_vaults_cache();
+                if !expired.is_empty() {
+                    tasks.push(self.refresh_visible_panes());
+                }
+                Task::batch(tasks)
             }
             Message::OpenTerminal => {
                 self.context_menu = None;
@@ -4064,7 +4305,13 @@ impl App {
                         None
                     };
                     let is_shortcut = views::is_shortcut_entry(entry);
-                    target_meta = Some((entry.path.clone(), is_dir, is_shortcut, posix_mode));
+                    target_meta = Some((
+                        entry.path.clone(),
+                        is_dir,
+                        entry.is_vault,
+                        is_shortcut,
+                        posix_mode,
+                    ));
                     if !already_selected {
                         tab.selection.select_single(index, &tab.visible_entries);
                         let single = tab.selection.single_selected(&tab.visible_entries).cloned();
@@ -4072,12 +4319,13 @@ impl App {
                         side_task = self.dispatch_selection_side_effects(single.as_ref());
                     }
                 }
-                if let Some((path, is_dir, is_shortcut, posix_mode)) = target_meta {
+                if let Some((path, is_dir, is_vault, is_shortcut, posix_mode)) = target_meta {
                     self.context_menu = Some(ContextMenuState {
                         kind: ContextMenuKind::Entry {
                             index,
                             path,
                             is_dir,
+                            is_vault,
                             is_shortcut,
                             posix_mode,
                         },
@@ -5640,6 +5888,7 @@ impl App {
             Message::WindowClosed(window_id) => {
                 if window_id == self.main_window_id {
                     self.record_active_last_visited_dir();
+                    self.vfs.vaults().lock_all_vaults();
                     let _ = fm_fs::save_config_blocking(&self.config);
                     if let Some(mut modal) = self.bulk_rename_modal.take()
                         && let Some(cancel) = modal.tags_cancel.take()
@@ -5697,6 +5946,7 @@ impl App {
             Message::WindowToggleMaximize => window::toggle_maximize(self.main_window_id),
             Message::WindowClose => {
                 self.record_active_last_visited_dir();
+                self.vfs.vaults().lock_all_vaults();
                 let _ = fm_fs::save_config_blocking(&self.config);
                 window::close(self.main_window_id)
             }
@@ -5813,9 +6063,18 @@ impl App {
         if let Some(active_path) = self
             .current_tab()
             .map(|t| t.current_path.clone())
-            .filter(|p| !fm_core::is_virtual_readonly_dir(p))
+            .filter(|p| {
+                !fm_core::is_virtual_readonly_dir(p)
+                    && self.active_vault_root_for_path(p).is_none()
+                    && !self.tab_locked_vaults.contains_key(&self.active_tab)
+            })
         {
             subs.push(Subscription::run_with(active_path, watch_directory_stream));
+        }
+        if !self.vault_unlocked_summaries.is_empty() {
+            subs.push(
+                iced::time::every(Duration::from_secs(1)).map(|_| Message::VaultAutoLockTick),
+            );
         }
         if self.deep_search_open && !self.deep_search_minimized && self.deep_search_loading {
             subs.push(
@@ -5942,7 +6201,11 @@ impl App {
         .style(fm_theme::styles::canvas_container(palette));
 
         // Mantém `Stack` sempre como raiz para que abrir/fechar menus e modais não descarte o estado da árvore (ex.: scroll do canvas).
-        let overlay: Option<Element<'_, Message>> = if let Some(modal) = &self.bulk_rename_modal {
+        let overlay: Option<Element<'_, Message>> = if let Some(modal) = &self.vault_modal {
+            Some(views::vault_modal::vault_modal_overlay(
+                self, modal, palette, strings,
+            ))
+        } else if let Some(modal) = &self.bulk_rename_modal {
             Some(views::bulk_rename::bulk_rename_modal_overlay(
                 self, modal, palette, strings,
             ))
@@ -6963,6 +7226,178 @@ impl App {
             .and_then(|s| sanitize_last_visited_dir(&s.right_tab.current_path));
     }
 
+    pub fn is_vault_unlocked(&self, vault_root: &std::path::Path) -> bool {
+        self.vault_unlocked_summaries
+            .iter()
+            .any(|s| s.root == vault_root)
+    }
+
+    pub fn active_vault_root_for_path(&self, path: &std::path::Path) -> Option<&std::path::Path> {
+        self.vault_unlocked_summaries
+            .iter()
+            .find(|s| path.starts_with(&s.root))
+            .map(|s| s.root.as_path())
+    }
+
+    fn sync_unlocked_vaults_cache(&mut self) {
+        self.vault_unlocked_summaries = self.vfs.vaults().unlocked_summaries();
+    }
+
+    fn purge_vault_ram_caches(&mut self, vault_root: &std::path::Path) {
+        if let Some((img_path, _)) = &self.quicklook_image
+            && img_path.starts_with(vault_root)
+        {
+            self.quicklook_image = None;
+            self.quicklook_editor = text_editor::Content::new();
+            self.quicklook_extension.clear();
+        }
+        let keys: Vec<ThumbnailKey> = self.vault_ram_thumb_keys.drain().collect();
+        for k in &keys {
+            self.gpu_thumbnails.remove(k);
+        }
+        self.gpu_thumbnails_order.retain(|k| !keys.contains(k));
+    }
+
+    fn mark_vault_tabs_locked(&mut self, vault_root: &std::path::Path) {
+        for tab in &mut self.tabs {
+            if tab.current_path.starts_with(vault_root) {
+                tab.raw_entries.clear();
+                tab.visible_entries.clear();
+                tab.selection.clear();
+                tab.selected_telemetry = None;
+                tab.last_error = None;
+                self.tab_locked_vaults
+                    .insert(tab.id, vault_root.to_path_buf());
+            }
+        }
+        if let Some(split) = &mut self.split_view
+            && split.right_tab.current_path.starts_with(vault_root)
+        {
+            split.right_tab.raw_entries.clear();
+            split.right_tab.visible_entries.clear();
+            split.right_tab.selection.clear();
+            split.right_tab.selected_telemetry = None;
+            split.right_tab.last_error = None;
+            self.tab_locked_vaults
+                .insert(split.right_tab.id, vault_root.to_path_buf());
+        }
+    }
+
+    fn lock_and_purge_vault(&mut self, vault_root: &std::path::Path) {
+        self.vfs.vaults().lock_vault(vault_root);
+        self.purge_vault_ram_caches(vault_root);
+        self.mark_vault_tabs_locked(vault_root);
+        self.sync_unlocked_vaults_cache();
+    }
+
+    fn handle_vault_modal_msg(&mut self, msg: VaultModalMsg) -> Task<Message> {
+        let strings = self.strings();
+        let vaults = self.vfs.vaults();
+        let Some(modal) = self.vault_modal.as_mut() else {
+            return Task::none();
+        };
+        match msg {
+            VaultModalMsg::Close => {
+                self.vault_modal = None;
+                Task::none()
+            }
+            VaultModalMsg::NameChanged(v) => {
+                modal.vault_name = v;
+                modal.error_message = None;
+                Task::none()
+            }
+            VaultModalMsg::CurrentPasswordChanged(v) => {
+                modal.current_password = v;
+                modal.error_message = None;
+                Task::none()
+            }
+            VaultModalMsg::PasswordChanged(v) => {
+                modal.password = v;
+                modal.error_message = None;
+                Task::none()
+            }
+            VaultModalMsg::ConfirmPasswordChanged(v) => {
+                modal.confirm_password = v;
+                modal.error_message = None;
+                Task::none()
+            }
+            VaultModalMsg::ToggleShowPasswords => {
+                modal.show_passwords = !modal.show_passwords;
+                Task::none()
+            }
+            VaultModalMsg::SelectAutoLock(policy) => {
+                modal.auto_lock = policy;
+                Task::none()
+            }
+            VaultModalMsg::ToggleRemoveSource(remove) => {
+                modal.remove_source = remove;
+                Task::none()
+            }
+            VaultModalMsg::Submit => {
+                if modal.busy {
+                    return Task::none();
+                }
+                if modal.password.is_empty() || modal.password != modal.confirm_password {
+                    modal.error_message = Some(strings.vault_password_mismatch.to_owned());
+                    return Task::none();
+                }
+                let kind = modal.kind.clone();
+                let clean_name = modal.vault_name.trim().to_owned();
+                if !matches!(kind, VaultModalKind::ChangePassword { .. }) && clean_name.is_empty() {
+                    modal.error_message = Some(strings.vault_name_label.to_owned());
+                    return Task::none();
+                }
+
+                modal.busy = true;
+                let pw = modal.password.clone();
+                let cur_pw = modal.current_password.clone();
+                let auto_lock = modal.auto_lock;
+                let remove_source = modal.remove_source;
+
+                let target_root = match &kind {
+                    VaultModalKind::CreateNew { parent_dir } => parent_dir.join(&clean_name),
+                    VaultModalKind::EncryptFolder { source_dir } => source_dir
+                        .parent()
+                        .unwrap_or_else(|| std::path::Path::new("/"))
+                        .join(&clean_name),
+                    VaultModalKind::ChangePassword { vault_root } => vault_root.clone(),
+                };
+                let ret_root = target_root.clone();
+
+                Task::perform(
+                    async move {
+                        let res = tokio::task::spawn_blocking(move || match kind {
+                            VaultModalKind::CreateNew { .. } => {
+                                vaults.create_vault(&target_root, &pw, auto_lock)
+                            }
+                            VaultModalKind::EncryptFolder { source_dir } => vaults
+                                .encrypt_folder_into_vault(
+                                    &source_dir,
+                                    &target_root,
+                                    &pw,
+                                    auto_lock,
+                                    remove_source,
+                                    &CancellationToken::new(),
+                                ),
+                            VaultModalKind::ChangePassword { .. } => {
+                                vaults.change_vault_password(&target_root, &cur_pw, &pw)
+                            }
+                        })
+                        .await
+                        .unwrap_or_else(|e| {
+                            Err(FsError::Io {
+                                path: ret_root.clone(),
+                                message: e.to_string(),
+                            })
+                        });
+                        (ret_root, res)
+                    },
+                    |(vault_root, result)| Message::VaultModalFinished { vault_root, result },
+                )
+            }
+        }
+    }
+
     fn dispatch_selection_side_effects(&mut self, entry: Option<&FileEntry>) -> Task<Message> {
         self.sync_note_editor_to_entry(entry);
         let tel_task = self.maybe_load_selection_telemetry(entry);
@@ -7296,12 +7731,21 @@ impl App {
             state: JobState::Running,
         });
 
+        let vaults = self.vfs.vaults();
         let transfer_stream = stream::channel(32, async move |mut output| {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let handle = tokio::spawn(async move {
-                let _ =
-                    fm_fs::run_transfer_job(job_id, mode, sources, dest_dir, policy, cancel, tx)
-                        .await;
+                let _ = fm_fs::run_transfer_job_with_vaults(
+                    job_id,
+                    mode,
+                    sources,
+                    dest_dir,
+                    policy,
+                    cancel,
+                    tx,
+                    Some(vaults),
+                )
+                .await;
             });
             while let Some(mut progress) = rx.recv().await {
                 // Coalesce snapshots intermediários (`Running`) acumulados no canal para
@@ -7333,7 +7777,11 @@ impl App {
         let Some(entry) = entry else {
             return Task::none();
         };
-        if entry.kind.is_dir_like() || fm_fs::archive::is_inside_archive_path(&entry.path) {
+        if entry.kind.is_dir_like()
+            || fm_fs::archive::is_inside_archive_path(&entry.path)
+            || entry.is_vault
+            || self.active_vault_root_for_path(&entry.path).is_some()
+        {
             return Task::none();
         }
         self.selection_telemetry_request_id += 1;
@@ -7449,10 +7897,11 @@ impl App {
         self.preview_cancel = Some(cancel.clone());
         let path = entry.path.clone();
         let is_in_archive = fm_fs::archive::is_inside_archive_path(&path);
+        let is_in_vault = self.active_vault_root_for_path(&path).is_some();
 
         if fm_preview::is_image_extension(entry.extension.as_deref()) {
             let max_px = if self.quicklook_open { 560 } else { 160 };
-            if is_in_archive {
+            if is_in_archive || is_in_vault {
                 let vfs = Arc::clone(&self.vfs);
                 let is_svg = entry
                     .extension
@@ -7489,7 +7938,7 @@ impl App {
             );
         }
 
-        if is_in_archive {
+        if is_in_archive || is_in_vault {
             let vfs = Arc::clone(&self.vfs);
             return Task::perform(
                 async move {
@@ -7741,6 +8190,28 @@ impl App {
             }
             self.in_flight_thumbs.insert(path.clone());
             let cancel = self.tab_cancels.get(&tab_id).cloned().unwrap_or_default();
+            if self.active_vault_root_for_path(&path).is_some() {
+                self.vault_ram_thumb_keys.insert(key.clone());
+                let vfs = Arc::clone(&self.vfs);
+                let is_svg = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+                tasks.push(Task::perform(
+                    async move {
+                        let rgba =
+                            match vfs.read_bytes(&path, 8 * 1024 * 1024, cancel.clone()).await {
+                                Ok(bytes) => fm_preview::decode_thumbnail_from_bytes(
+                                    &bytes, is_svg, 160, &cancel,
+                                ),
+                                Err(_) => None,
+                            };
+                        (key, rgba)
+                    },
+                    |(key, rgba)| Message::ThumbnailReady { key, rgba },
+                ));
+                continue;
+            }
             let disk_cache = self.disk_thumbnail_cache.clone();
             tasks.push(Task::perform(
                 async move {
@@ -8003,7 +8474,8 @@ impl App {
             Some(ContextMenuKind::FilterMenu)
         );
         let deep_search_modal_visible = self.deep_search_open && !self.deep_search_minimized;
-        let text_input_modal_active = self.bulk_rename_modal.is_some()
+        let text_input_modal_active = self.vault_modal.is_some()
+            || self.bulk_rename_modal.is_some()
             || self.archive_password_modal.is_some()
             || compress_modal_visible
             || dup_modal_visible
@@ -8070,7 +8542,9 @@ impl App {
                 return self.update(Message::SubmitDialog);
             }
             if matches!(key.as_ref(), keyboard::Key::Named(Named::Escape)) {
-                if self.bulk_rename_modal.is_some() {
+                if self.vault_modal.is_some() {
+                    return self.update(Message::VaultModal(VaultModalMsg::Close));
+                } else if self.bulk_rename_modal.is_some() {
                     return self.update(Message::BulkRename(BulkRenameMsg::Close));
                 } else if self.archive_password_modal.is_some() {
                     return self.update(Message::Archive(ArchiveUiMsg::ClosePasswordModal));
@@ -8168,6 +8642,9 @@ impl App {
             }
             keyboard::Key::Character("p") if modifiers.control() && !modifiers.shift() => {
                 self.update(Message::OpenQuickJump)
+            }
+            keyboard::Key::Character("l") if modifiers.control() && modifiers.shift() => {
+                self.update(Message::LockAllVaults)
             }
             keyboard::Key::Character("l") if modifiers.control() => {
                 self.update(Message::TogglePathEdit)
@@ -9092,6 +9569,12 @@ fn sanitize_last_visited_dir(path: &std::path::Path) -> Option<PathBuf> {
     if path.as_os_str().is_empty() || fm_core::is_virtual_readonly_dir(path) {
         return None;
     }
+    if let Some((vault_root, _)) = fm_core::resolve_vault_subpath(path) {
+        return vault_root
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(PathBuf::from);
+    }
     if let Some((archive_path, _, _)) = fm_fs::archive::split_archive_path(path) {
         return archive_path
             .parent()
@@ -9453,6 +9936,11 @@ fn text_input_id_for_target(target: &TextInputTarget) -> Id {
         TextInputTarget::QuickJumpInput => quick_jump_input_id(),
         TextInputTarget::NoteTagInput => note_tag_input_id(),
         TextInputTarget::PathDraft => path_input_id(),
+        TextInputTarget::VaultUnlockInput(_) => vault_unlock_input_id(),
+        TextInputTarget::VaultModalName => Id::new("vault-modal-name"),
+        TextInputTarget::VaultModalCurrentPw => Id::new("vault-modal-current-pw"),
+        TextInputTarget::VaultModalPw => Id::new("vault-modal-pw"),
+        TextInputTarget::VaultModalConfirmPw => Id::new("vault-modal-confirm-pw"),
     }
 }
 
@@ -9715,6 +10203,7 @@ mod tests {
                 created_at: None,
                 permissions: PermissionsMeta::PosixMode(0o755),
                 is_hidden: false,
+                is_vault: false,
                 extension: None,
                 mime_badge: None,
                 child_count: Some(3),
@@ -9729,6 +10218,7 @@ mod tests {
                 created_at: None,
                 permissions: PermissionsMeta::PosixMode(0o644),
                 is_hidden: false,
+                is_vault: false,
                 extension: Some("zip".into()),
                 mime_badge: None,
                 child_count: None,
@@ -9743,6 +10233,7 @@ mod tests {
                 created_at: None,
                 permissions: PermissionsMeta::PosixMode(0o644),
                 is_hidden: false,
+                is_vault: false,
                 extension: Some("txt".into()),
                 mime_badge: None,
                 child_count: None,
@@ -9801,6 +10292,7 @@ mod tests {
             created_at: None,
             permissions: PermissionsMeta::PosixMode(0o755),
             is_hidden: false,
+            is_vault: false,
             extension: None,
             mime_badge: None,
             child_count: None,

@@ -148,7 +148,12 @@ fn pane_body<'a>(
     palette: ThemePalette,
     strings: Strings,
 ) -> Element<'a, Message> {
-    if tab.is_loading {
+    if let Some(vault_root) = app.tab_locked_vaults.get(&tab.id) {
+        return super::vault_modal::vault_locked_canvas_view(
+            app, pane, vault_root, palette, strings,
+        );
+    }
+    let body: Element<'a, Message> = if tab.is_loading {
         mouse_area(
             container(
                 text(strings.loading)
@@ -185,6 +190,18 @@ fn pane_body<'a>(
             ViewMode::Grid => grid_view(app, pane, tab, palette, strings),
             ViewMode::DetailTable => detail_table_view(app, pane, tab, palette, strings),
         }
+    };
+
+    if let Some(vault_root) = app.active_vault_root_for_path(&tab.current_path) {
+        column![
+            super::vault_modal::vault_unlocked_banner(app, vault_root, palette, strings),
+            container(body).width(Length::Fill).height(Length::Fill),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    } else {
+        body
     }
 }
 
@@ -1577,7 +1594,9 @@ fn grid_item_card<'a>(
         icon_box_col.into()
     };
 
-    let sub_label = if entry.kind.is_dir_like() {
+    let sub_label = if entry.is_vault && !app.is_vault_unlocked(&entry.path) {
+        strings.vault_locked_label.to_owned()
+    } else if entry.kind.is_dir_like() {
         entry
             .child_count
             .map(|c| strings.format_items_count(c as usize))
@@ -1918,7 +1937,10 @@ fn detail_table_view<'a>(
         let entry = &tab.visible_entries[idx];
         let selected = selected_id_set_contains(tab, entry.id);
         let icon_widget = render_entry_icon(app, entry, palette, 16.0);
-        let size_txt = if entry.kind.is_dir_like() {
+        let is_locked_vault = entry.is_vault && !app.is_vault_unlocked(&entry.path);
+        let size_txt = if is_locked_vault {
+            "—".to_owned()
+        } else if entry.kind.is_dir_like() {
             entry
                 .child_count
                 .map(|c| strings.format_items_count(c as usize))
@@ -1926,16 +1948,22 @@ fn detail_table_view<'a>(
         } else {
             format_bytes(entry.size_bytes).to_string()
         };
-        let kind_txt = if entry.kind.is_dir_like() {
+        let kind_txt = if is_locked_vault {
+            strings.vault_locked_label
+        } else if entry.kind.is_dir_like() {
             strings.dir_badge
         } else {
             entry.extension.as_deref().unwrap_or(strings.file_badge)
         };
         let perms = entry.permissions.format_compact(entry.kind.is_dir_like());
-        let age_txt = entry
-            .modified_at
-            .map(|m| strings.format_age(m))
-            .unwrap_or_else(|| "—".to_owned());
+        let age_txt = if is_locked_vault {
+            "—".to_owned()
+        } else {
+            entry
+                .modified_at
+                .map(|m| strings.format_age(m))
+                .unwrap_or_else(|| "—".to_owned())
+        };
 
         let row_content = row![
             row![

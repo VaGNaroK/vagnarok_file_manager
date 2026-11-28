@@ -54,93 +54,184 @@ pub fn drawer<'a>(
                 .spacing(6)
                 .into()
             } else if let Some(entry) = tab.selection.single_selected(&tab.visible_entries) {
-                let preview_box: Element<'a, Message> =
-                    if let Some(handle) = app.gpu_thumbnails.get(&thumbnail_key_for_entry(entry)) {
-                        image(handle.clone())
-                            .width(74)
-                            .height(74)
-                            .content_fit(ContentFit::Contain)
-                            .into()
-                    } else {
-                        render_entry_icon(app, entry, palette, 46.0)
-                    };
-
-                let perms = entry.permissions.format_compact(entry.kind.is_dir_like());
-                let size_str = if entry.kind.is_dir_like() {
-                    entry
-                        .child_count
-                        .map(|c| strings.format_items_count(c as usize))
-                        .unwrap_or_else(|| strings.dir_badge.to_owned())
+                let is_locked_vault = entry.is_vault && !app.is_vault_unlocked(&entry.path);
+                let is_inside_vault = app.active_vault_root_for_path(&entry.path).is_some();
+                let preview_box: Element<'a, Message> = if is_locked_vault {
+                    render_entry_icon(app, entry, palette, 46.0)
+                } else if let Some(handle) = app.gpu_thumbnails.get(&thumbnail_key_for_entry(entry))
+                {
+                    image(handle.clone())
+                        .width(74)
+                        .height(74)
+                        .content_fit(ContentFit::Contain)
+                        .into()
                 } else {
-                    format_bytes(entry.size_bytes).to_string()
+                    render_entry_icon(app, entry, palette, 46.0)
                 };
 
-                let mut info_col = column![
-                    container(preview_box)
+                if is_locked_vault {
+                    let amber = iced::Color::from_rgb8(217, 119, 6);
+                    let col = column![
+                        container(preview_box)
+                            .width(Length::Fill)
+                            .height(92)
+                            .align_x(Center)
+                            .align_y(Center)
+                            .style(move |_| styles::panel_surface(
+                                palette.surface_low,
+                                palette.border,
+                                12.0
+                            )),
+                        text(sanitize_single_line(entry.name.as_str()))
+                            .size(15)
+                            .font(FONT_UI_BOLD)
+                            .color(palette.text_primary),
+                        text(sanitize_single_line(&entry.path.to_string_lossy()))
+                            .size(11)
+                            .font(FONT_MONO)
+                            .color(palette.text_muted),
+                        meta_row(
+                            strings.permissions,
+                            strings.vault_locked_label.to_owned(),
+                            palette,
+                        ),
+                        meta_row(
+                            strings.col_size,
+                            strings.vault_metadata_hidden.to_owned(),
+                            palette,
+                        ),
+                        container(
+                            text(strings.vault_unlock_hint)
+                                .size(11.5)
+                                .font(FONT_UI)
+                                .color(palette.text_primary),
+                        )
                         .width(Length::Fill)
-                        .height(92)
-                        .align_x(Center)
-                        .align_y(Center)
+                        .padding([8, 10])
                         .style(move |_| styles::panel_surface(
-                            palette.surface_low,
-                            palette.border,
-                            12.0
+                            iced::Color { a: 0.10, ..amber },
+                            iced::Color { a: 0.30, ..amber },
+                            8.0
                         )),
-                    text(sanitize_single_line(entry.name.as_str()))
-                        .size(15)
-                        .font(FONT_UI_BOLD)
-                        .color(palette.text_primary),
-                    text(sanitize_single_line(&entry.path.to_string_lossy()))
-                        .size(11)
-                        .font(FONT_MONO)
-                        .color(palette.text_muted),
-                    meta_row(strings.col_size, size_str, palette),
-                    meta_row(strings.permissions, perms.to_string(), palette),
-                ]
-                .spacing(10);
+                        button(
+                            text(strings.vault_unlock_btn)
+                                .size(12.5)
+                                .font(FONT_UI_BOLD)
+                                .align_x(Center),
+                        )
+                        .width(Length::Fill)
+                        .padding([8, 12])
+                        .style(styles::pill_primary_button(palette))
+                        .on_press(Message::NavigateTo(entry.path.clone())),
+                    ]
+                    .spacing(10);
+                    col.into()
+                } else {
+                    let perms = entry.permissions.format_compact(entry.kind.is_dir_like());
+                    let size_str = if entry.kind.is_dir_like() {
+                        entry
+                            .child_count
+                            .map(|c| strings.format_items_count(c as usize))
+                            .unwrap_or_else(|| strings.dir_badge.to_owned())
+                    } else {
+                        format_bytes(entry.size_bytes).to_string()
+                    };
 
-                if let Some(modified) = entry.modified_at {
-                    info_col = info_col.push(meta_row(
-                        strings.modified,
-                        strings.format_age(modified),
-                        palette,
-                    ));
-                }
-                if let Some(created) = entry.created_at {
-                    info_col = info_col.push(meta_row(
-                        strings.created,
-                        strings.format_age(created),
-                        palette,
-                    ));
-                }
+                    let mut info_col = column![
+                        container(preview_box)
+                            .width(Length::Fill)
+                            .height(92)
+                            .align_x(Center)
+                            .align_y(Center)
+                            .style(move |_| styles::panel_surface(
+                                palette.surface_low,
+                                palette.border,
+                                12.0
+                            )),
+                        text(sanitize_single_line(entry.name.as_str()))
+                            .size(15)
+                            .font(FONT_UI_BOLD)
+                            .color(palette.text_primary),
+                        text(sanitize_single_line(&entry.path.to_string_lossy()))
+                            .size(11)
+                            .font(FONT_MONO)
+                            .color(palette.text_muted),
+                        meta_row(strings.col_size, size_str, palette),
+                        meta_row(strings.permissions, perms.to_string(), palette),
+                    ]
+                    .spacing(10);
 
-                if let Some(tel) = &tab.selected_telemetry {
-                    if let Some(mime) = &tel.mime_type {
-                        info_col =
-                            info_col.push(meta_row(strings.mime_type, mime.to_string(), palette));
-                    }
-                    if let Some(git_st) = &tel.git_status {
+                    if let Some(modified) = entry.modified_at {
                         info_col = info_col.push(meta_row(
-                            strings.git_status_label,
-                            git_st.to_string(),
+                            strings.modified,
+                            strings.format_age(modified),
                             palette,
                         ));
                     }
-                    if let Some(hash) = &tel.sha256_prefix {
-                        info_col =
-                            info_col.push(meta_row(strings.checksum, hash.to_string(), palette));
-                    } else if !entry.kind.is_dir_like() {
+                    if let Some(created) = entry.created_at {
                         info_col = info_col.push(meta_row(
-                            strings.checksum,
-                            strings.computing_hash.to_owned(),
+                            strings.created,
+                            strings.format_age(created),
                             palette,
                         ));
                     }
+
+                    if let Some(tel) = &tab.selected_telemetry {
+                        if let Some(mime) = &tel.mime_type {
+                            info_col = info_col.push(meta_row(
+                                strings.mime_type,
+                                mime.to_string(),
+                                palette,
+                            ));
+                        }
+                        if let Some(git_st) = &tel.git_status {
+                            info_col = info_col.push(meta_row(
+                                strings.git_status_label,
+                                git_st.to_string(),
+                                palette,
+                            ));
+                        }
+                        if let Some(hash) = &tel.sha256_prefix {
+                            info_col = info_col.push(meta_row(
+                                strings.checksum,
+                                hash.to_string(),
+                                palette,
+                            ));
+                        } else if !entry.kind.is_dir_like() && !is_inside_vault {
+                            info_col = info_col.push(meta_row(
+                                strings.checksum,
+                                strings.computing_hash.to_owned(),
+                                palette,
+                            ));
+                        }
+                    }
+
+                    if is_inside_vault {
+                        let green = iced::Color::from_rgb8(16, 185, 129);
+                        info_col = info_col.push(
+                            container(
+                                text(strings.vault_ram_session_note)
+                                    .size(11.5)
+                                    .font(FONT_UI)
+                                    .color(palette.text_primary),
+                            )
+                            .width(Length::Fill)
+                            .padding([8, 10])
+                            .style(move |_| {
+                                styles::panel_surface(
+                                    iced::Color { a: 0.10, ..green },
+                                    iced::Color { a: 0.30, ..green },
+                                    8.0,
+                                )
+                            }),
+                        );
+                    } else {
+                        info_col =
+                            info_col.push(notes_inspector_section(app, entry, palette, strings));
+                    }
+
+                    info_col.into()
                 }
-
-                info_col = info_col.push(notes_inspector_section(app, entry, palette, strings));
-
-                info_col.into()
             } else {
                 Space::new().into()
             }

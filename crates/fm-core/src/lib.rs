@@ -10,6 +10,7 @@ pub mod duplicates;
 pub mod i18n;
 pub mod notes;
 pub mod state;
+pub mod vault;
 pub mod version;
 pub mod vfs;
 
@@ -59,6 +60,12 @@ pub use state::{
     AppConfig, DIR_FILTER_SENTINEL, IconThemeMode, Language, MAX_RECENT_FILES, SelectionModifiers,
     SelectionState, StartupLocation, TabId, TabState, ThemePreset, WindowDecorationsMode,
     format_extension_filter_badge, matches_extension_filter, normalize_extension_filter_input,
+};
+pub use vault::{
+    VAULT_BLOBS_DIRNAME, VAULT_CHUNK_SIZE, VAULT_DEFAULT_SUFFIX, VAULT_INDEX_FILENAME,
+    VAULT_META_FILENAME, VaultAutoLock, VaultId, VaultPublicHeader, evaluate_password_strength,
+    hex_decode, hex_encode, is_inside_vault_path, is_vault_internal_storage_name,
+    is_vault_root_dir, resolve_vault_subpath,
 };
 pub use version::{
     GITHUB_OWNER, GITHUB_RELEASES_API_URL, GITHUB_RELEASES_FALLBACK_URL,

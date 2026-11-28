@@ -50,6 +50,9 @@ impl NotesStore {
         mode: NotesStorageMode,
     ) -> HashMap<PathBuf, FileAnnotation> {
         let mut map = HashMap::new();
+        if fm_core::is_inside_vault_path(dir) {
+            return map;
+        }
 
         if mode == NotesStorageMode::Sidecar {
             let sidecar_dir = sidecar_dir_for_parent(dir);
@@ -103,6 +106,9 @@ impl NotesStore {
         annotation: &FileAnnotation,
         mode: NotesStorageMode,
     ) -> Result<NotesStorageMode, String> {
+        if fm_core::is_inside_vault_path(entry_path) {
+            return Err("anotações externas em disco são bloqueadas dentro de cofres".to_owned());
+        }
         if annotation.is_empty() {
             if let Some(sc) = sidecar_path_for_entry(entry_path) {
                 let _ = std::fs::remove_file(&sc);

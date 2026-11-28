@@ -509,6 +509,7 @@ mod tests {
             created_at: None,
             modified_at: None,
             is_hidden: false,
+            is_vault: false,
             permissions: PermissionsMeta::PosixMode(0o644),
             child_count: None,
             mime_badge: Some(CompactString::new("RS")),

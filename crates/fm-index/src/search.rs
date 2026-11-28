@@ -938,6 +938,9 @@ fn advanced_search_blocking(
             };
             let is_dir = file_type.is_dir();
             let path = entry.path();
+            if is_dir && fm_core::is_vault_root_dir(&path) {
+                continue;
+            }
 
             if is_dir && depth + 1 < MAX_DEPTH {
                 if is_hidden {
@@ -1192,7 +1195,7 @@ fn quick_jump_dirs_blocking(
             }
 
             let path = entry.path();
-            if !seen_dirs.insert(path.clone()) {
+            if fm_core::is_vault_root_dir(&path) || !seen_dirs.insert(path.clone()) {
                 continue;
             }
 
@@ -1246,6 +1249,7 @@ mod tests {
             created_at: None,
             modified_at: None,
             is_hidden: false,
+            is_vault: false,
             permissions: PermissionsMeta::PosixMode(0o644),
             child_count: None,
             mime_badge: None,

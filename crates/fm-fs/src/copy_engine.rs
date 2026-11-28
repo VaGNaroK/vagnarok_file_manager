@@ -6,14 +6,17 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use std::sync::Arc;
+
 use compact_str::CompactString;
-use fm_core::{ConflictPolicy, CopyMode, FsError, JobProgress, JobState};
+use fm_core::{ConflictPolicy, CopyMode, FsError, JobProgress, JobState, resolve_vault_subpath};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 
 use crate::map_io_err;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use crate::platform;
+use crate::vault::VaultSessionManager;
 
 const COPY_CHUNK_BYTES: usize = 16 * 1024 * 1024;
 const STREAM_BUF_BYTES: usize = 2 * 1024 * 1024;
@@ -29,7 +32,51 @@ pub async fn run_transfer_job(
     cancel: CancellationToken,
     progress_tx: UnboundedSender<JobProgress>,
 ) -> Result<(), FsError> {
+    run_transfer_job_with_vaults(
+        job_id,
+        mode,
+        sources,
+        dest_dir,
+        policy,
+        cancel,
+        progress_tx,
+        None,
+    )
+    .await
+}
+
+/// Variante de [`run_transfer_job`] com suporte transparente a entrada/saída de cofres criptografados.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_transfer_job_with_vaults(
+    job_id: u64,
+    mode: CopyMode,
+    sources: Vec<PathBuf>,
+    dest_dir: PathBuf,
+    policy: ConflictPolicy,
+    cancel: CancellationToken,
+    progress_tx: UnboundedSender<JobProgress>,
+    vaults: Option<Arc<VaultSessionManager>>,
+) -> Result<(), FsError> {
     tokio::task::spawn_blocking(move || {
+        let dest_in_vault = resolve_vault_subpath(&dest_dir).is_some();
+        let src_in_vault = sources
+            .iter()
+            .any(|s| resolve_vault_subpath(s).is_some_and(|(_, rel)| !rel.as_os_str().is_empty()));
+        if dest_in_vault || src_in_vault {
+            let Some(vaults) = vaults else {
+                return Err(FsError::VaultLocked(dest_dir));
+            };
+            return transfer_with_vaults_blocking(
+                job_id,
+                mode,
+                &sources,
+                &dest_dir,
+                policy,
+                &cancel,
+                &progress_tx,
+                &vaults,
+            );
+        }
         transfer_blocking(
             job_id,
             mode,
@@ -45,6 +92,191 @@ pub async fn run_transfer_job(
         path: PathBuf::new(),
         message: format!("falha na tarefa de transferência: {err}"),
     })?
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transfer_with_vaults_blocking(
+    job_id: u64,
+    mode: CopyMode,
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    _policy: ConflictPolicy,
+    cancel: &CancellationToken,
+    progress_tx: &UnboundedSender<JobProgress>,
+    vaults: &VaultSessionManager,
+) -> Result<(), FsError> {
+    let mut ctx = TransferContext {
+        job_id,
+        mode,
+        bytes_done: 0,
+        bytes_total: 0,
+        items_done: 0,
+        items_total: sources.len(),
+        last_emit: None,
+        cancel,
+        progress_tx,
+    };
+    ctx.emit(dest_dir, JobState::Running);
+
+    for src in sources {
+        if cancel.is_cancelled() {
+            ctx.emit(src, JobState::Cancelled);
+            return Err(FsError::Cancelled);
+        }
+        let Some(file_name) = src.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
+        let src_vault = resolve_vault_subpath(src).filter(|(_, rel)| !rel.as_os_str().is_empty());
+        let dst_vault = resolve_vault_subpath(dest_dir);
+
+        match (src_vault, dst_vault) {
+            (None, Some((dst_root, dst_rel))) => {
+                // Host -> Cofre
+                let target_rel = if dst_rel.as_os_str().is_empty() {
+                    file_name
+                } else {
+                    format!("{}/{file_name}", dst_rel.to_string_lossy())
+                };
+                import_host_tree_into_vault(src, &dst_root, &target_rel, vaults, &mut ctx)?;
+                if mode == CopyMode::Move {
+                    if src.is_dir() {
+                        std::fs::remove_dir_all(src).map_err(|e| map_io_err(src, e))?;
+                    } else {
+                        std::fs::remove_file(src).map_err(|e| map_io_err(src, e))?;
+                    }
+                }
+            }
+            (Some((src_root, src_rel)), None) => {
+                // Cofre -> Host
+                let host_target = dest_dir.join(&file_name);
+                export_vault_tree_to_host(&src_root, &src_rel, &host_target, vaults, &mut ctx)?;
+                if mode == CopyMode::Move {
+                    vaults.delete_rel(&src_root, &[src_rel])?;
+                }
+            }
+            (Some((src_root, src_rel)), Some((dst_root, dst_rel))) => {
+                let target_rel = if dst_rel.as_os_str().is_empty() {
+                    file_name
+                } else {
+                    format!("{}/{file_name}", dst_rel.to_string_lossy())
+                };
+                if src_root == dst_root && mode == CopyMode::Move {
+                    vaults.rename_rel(&src_root, &src_rel, Path::new(&target_rel))?;
+                    ctx.items_done += 1;
+                    ctx.emit(src, JobState::Running);
+                } else {
+                    let stage_dir = std::env::temp_dir().join(format!(
+                        "vagnarok_vault_xfer_{}_{}",
+                        std::process::id(),
+                        job_id
+                    ));
+                    let _ = std::fs::create_dir_all(&stage_dir);
+                    let stage_item =
+                        stage_dir.join(src.file_name().unwrap_or_else(|| OsStr::new("item")));
+                    let res = (|| -> Result<(), FsError> {
+                        export_vault_tree_to_host(
+                            &src_root,
+                            &src_rel,
+                            &stage_item,
+                            vaults,
+                            &mut ctx,
+                        )?;
+                        import_host_tree_into_vault(
+                            &stage_item,
+                            &dst_root,
+                            &target_rel,
+                            vaults,
+                            &mut ctx,
+                        )?;
+                        if mode == CopyMode::Move {
+                            vaults.delete_rel(&src_root, &[src_rel])?;
+                        }
+                        Ok(())
+                    })();
+                    let _ = std::fs::remove_dir_all(&stage_dir);
+                    res?;
+                }
+            }
+            (None, None) => {}
+        }
+    }
+
+    ctx.emit(dest_dir, JobState::Completed);
+    Ok(())
+}
+
+fn import_host_tree_into_vault(
+    host_path: &Path,
+    vault_root: &Path,
+    rel_target: &str,
+    vaults: &VaultSessionManager,
+    ctx: &mut TransferContext<'_>,
+) -> Result<(), FsError> {
+    if ctx.cancel.is_cancelled() {
+        return Err(FsError::Cancelled);
+    }
+    let meta = std::fs::symlink_metadata(host_path).map_err(|e| map_io_err(host_path, e))?;
+    if meta.is_dir() {
+        vaults.create_rel_dir(vault_root, rel_target)?;
+        ctx.items_done += 1;
+        ctx.emit(host_path, JobState::Running);
+        let rd = std::fs::read_dir(host_path).map_err(|e| map_io_err(host_path, e))?;
+        for entry_res in rd {
+            let entry = entry_res.map_err(|e| map_io_err(host_path, e))?;
+            let child_name = entry.file_name().to_string_lossy().into_owned();
+            let child_rel = format!("{rel_target}/{child_name}");
+            import_host_tree_into_vault(&entry.path(), vault_root, &child_rel, vaults, ctx)?;
+        }
+        Ok(())
+    } else {
+        let written = vaults.import_host_file(vault_root, rel_target, host_path, ctx.cancel)?;
+        ctx.bytes_done = ctx.bytes_done.saturating_add(written);
+        ctx.items_done += 1;
+        ctx.emit(host_path, JobState::Running);
+        Ok(())
+    }
+}
+
+fn export_vault_tree_to_host(
+    vault_root: &Path,
+    rel_src: &Path,
+    host_target: &Path,
+    vaults: &VaultSessionManager,
+    ctx: &mut TransferContext<'_>,
+) -> Result<(), FsError> {
+    if ctx.cancel.is_cancelled() {
+        return Err(FsError::Cancelled);
+    }
+    let (is_dir, _) = vaults.inspect_rel_entry(vault_root, rel_src)?;
+    if is_dir {
+        std::fs::create_dir_all(host_target).map_err(|e| map_io_err(host_target, e))?;
+        ctx.items_done += 1;
+        ctx.emit(host_target, JobState::Running);
+        let items = vaults.list_rel_subtree(vault_root, rel_src)?;
+        for (sub_rel, sub_is_dir, _) in items {
+            if ctx.cancel.is_cancelled() {
+                return Err(FsError::Cancelled);
+            }
+            let sub_host = host_target.join(&sub_rel);
+            let full_rel = rel_src.join(&sub_rel);
+            if sub_is_dir {
+                std::fs::create_dir_all(&sub_host).map_err(|e| map_io_err(&sub_host, e))?;
+            } else {
+                let written =
+                    vaults.export_file_to_host(vault_root, &full_rel, &sub_host, ctx.cancel)?;
+                ctx.bytes_done = ctx.bytes_done.saturating_add(written);
+            }
+            ctx.items_done += 1;
+            ctx.emit(&sub_host, JobState::Running);
+        }
+        Ok(())
+    } else {
+        let written = vaults.export_file_to_host(vault_root, rel_src, host_target, ctx.cancel)?;
+        ctx.bytes_done = ctx.bytes_done.saturating_add(written);
+        ctx.items_done += 1;
+        ctx.emit(host_target, JobState::Running);
+        Ok(())
+    }
 }
 
 struct TransferContext<'a> {

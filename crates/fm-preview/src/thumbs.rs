@@ -119,7 +119,7 @@ pub async fn generate_or_load_thumbnail(
 
     let target = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() || fm_core::is_inside_vault_path(&target) {
             return None;
         }
         if let (Some(disk), Some(thumb_key)) = (&disk_cache, &key)

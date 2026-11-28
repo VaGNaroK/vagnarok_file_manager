@@ -48,6 +48,9 @@ pub async fn count_direct_children_cached(
                 results.push((dir, cached));
                 continue;
             }
+            if cancel.is_cancelled() || fm_core::is_inside_vault_path(&dir) {
+                continue;
+            }
             let Ok(iter) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -122,6 +125,9 @@ pub async fn compute_folder_size_cached(
         while let Some((dir, depth)) = stack.pop() {
             if cancel.is_cancelled() {
                 return None;
+            }
+            if cancel.is_cancelled() || fm_core::is_inside_vault_path(&dir) {
+                continue;
             }
             let Ok(iter) = std::fs::read_dir(&dir) else {
                 continue;
@@ -238,7 +244,7 @@ pub async fn compute_paths_size_cached(
                 }
                 continue;
             }
-            if !ft.is_dir() {
+            if !ft.is_dir() || fm_core::is_inside_vault_path(&root_path) {
                 continue;
             }
 
