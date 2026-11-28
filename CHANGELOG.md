@@ -39,6 +39,28 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 
 ---
 
+## [Não lançado]
+
+### Adicionado
+- **Notas e Tags anexadas a arquivos e pastas (estilo TagSpaces)**:
+  - Seção **Notas & Tags** no Inspector lateral com editor de texto (`text_editor`), salvamento automático com debounce e indicador de status (`Salvando...` / `Salvo`), tags coloridas removíveis, seletor de cores (`Blue`, `Green`, `Amber`, `Red`, `Purple`) e atalho **"Adicionar / Editar nota..."** no menu de contexto.
+  - Persistência híbrida em background (`fm-telemetry::NotesStore`): modo portátil **Sidecar (`.ts/<nome>.json`)** (oculto automaticamente via `FILE_ATTRIBUTE_HIDDEN` no Windows e leitura compartilhada segura) com fallback/alternância para **Local DB (`redb`)**, além de realocação automática ao renomear arquivos/pastas.
+  - Exibição de pílulas de tags nos cards do Grid com quebra automática em múltiplas linhas e filtro instantâneo no `Ctrl+K` (`tag:<nome>`, `nota:<texto>` / `note:<texto>`, `has:nota` / `has:note`), traduzido nos 6 idiomas suportados.
+- **Restauração de sessão multi-aba e Dual Pane (`RestoreSession`)**:
+  - Nova opção **"Restaurar abas da sessão"** em **Preferências → Geral → Pasta inicial** (`StartupLocation::RestoreSession`), restaurando ao abrir todas as abas válidas, a aba ativa e o painel direito do Dual Pane da sessão anterior.
+- **Auto-scroll na seleção por caixa (marquee)**:
+  - Rolagem automática próxima às bordas superior e inferior durante seleção por arraste, tanto em janela única quanto em Dual Pane.
+- **Barra de navegação e breadcrumbs mais confortáveis**:
+  - Aumento da altura da barra (`NAVBAR_HEIGHT`) e da área clicável dos botões de navegação, Home, segmentos do caminho, setas de submenu (`>`) e `Ctrl+L`.
+
+### Corrigido
+- **Contagem de itens das pastas (`DIR` vs contagem real)**:
+  - Contagem de subdiretórios (`child_dirs`) passou a priorizar `visible_entries` (com limite ampliado para `256`) em vez de `raw_entries`, evitando que pastas ocultas ocupassem o limite e deixassem pastas visíveis exibindo `"DIR"`.
+- **Escala da aba Permissões na janela de Propriedades**:
+  - Listas de usuários/grupos e permissões NTFS passam a escalar proporcionalmente ao aumentar a altura da janela de Propriedades (inclusive em tela cheia).
+
+---
+
 ## [0.1.0-alpha.12] — 2026-11-26
 
 ### Adicionado
