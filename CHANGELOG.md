@@ -42,6 +42,10 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 ## [Não lançado]
 
 ### Adicionado
+- **Cofres Criptografados Integrados (100% Rust, Linux e Windows)**:
+  - Pastas protegidas por senha com derivação **Argon2id**, cifra autenticada **XChaCha20-Poly1305** em chunks de 64 KiB, blobs ofuscados (`blobs/<id>.vgn`), índice cifrado (`index.vgn`) e limpeza de chaves em RAM com `Zeroizing`.
+  - Tela de autenticação integrada diretamente no canvas ao abrir um cofre bloqueado, banner superior com contador de auto-bloqueio (`5 min`, `15 min`, `Ao fechar`) e botão **`Bloquear agora`**, atalho global **`Ctrl+Shift+L`**, criação de novos cofres, conversão de pastas existentes (**Criptografar em Cofre...**) e troca de senha.
+  - **Proteção anti-vazamento**: quando bloqueado, oculta contagem de subitens, datas, permissões, MIME, hash e miniaturas; quando desbloqueado, mantém miniaturas e previews exclusivamente em RAM (sem gravar em `thumbs.redb`, `telemetry_v1.redb`, `notes_v1.redb`, `recent://` ou `session_tabs`) e expurga temporários e caches ao bloquear.
 - **Notas e Tags anexadas a arquivos e pastas (estilo TagSpaces)**:
   - Seção **Notas & Tags** no Inspector lateral com editor de texto (`text_editor`), salvamento automático com debounce e indicador de status (`Salvando...` / `Salvo`), tags coloridas removíveis, seletor de cores (`Blue`, `Green`, `Amber`, `Red`, `Purple`) e atalho **"Adicionar / Editar nota..."** no menu de contexto.
   - Persistência híbrida em background (`fm-telemetry::NotesStore`): modo portátil **Sidecar (`.ts/<nome>.json`)** (oculto automaticamente via `FILE_ATTRIBUTE_HIDDEN` no Windows e leitura compartilhada segura) com fallback/alternância para **Local DB (`redb`)**, além de realocação automática ao renomear arquivos/pastas.
