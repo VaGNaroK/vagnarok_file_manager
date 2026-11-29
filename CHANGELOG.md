@@ -61,6 +61,11 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Aumento da altura da barra (`NAVBAR_HEIGHT`) e da área clicável dos botões de navegação, Home, segmentos do caminho, setas de submenu (`>`) e `Ctrl+L`.
 
 ### Corrigido
+- **Colisões de cópia, bloqueio ao mover e sincronização em cofres criptografados**:
+  - Cópia de arquivos na mesma pasta dentro de um cofre (`Ctrl+C` → `Ctrl+V`) ou colisões com política `RenameAuto` passam a gerar sufixos incrementais (`arquivo (1).ext`) em vez de sobrescrever o item ou falhar em nomes já usados por pastas.
+  - Mover uma pasta `.vault` desbloqueada bloqueia automaticamente sua sessão na origem para evitar sessões órfãs após a movimentação.
+  - Transferências destinadas a subpastas virtuais dentro de cofres em unidades externas (ex.: pendrive) passaram a sincronizar a raiz real do cofre no sistema de arquivos antes de sinalizar conclusão (`syncfs`), garantindo descarga segura de buffers.
+  - Adicionados testes unitários automatizados em `fm-fs` cobrindo cópia no mesmo diretório, transferência cruzada Host ↔ Cofre, bloqueio ao mover, criptografia de pasta com remoção da origem, limpeza do diretório temporário de abertura externa e detecção de adulteração AEAD (`Poly1305`).
 - **Abertura externa de arquivos de cofres no Flatpak**:
   - No sandbox Flatpak (`FLATPAK_ID`), o *staging* controlado de arquivos de cofres para aplicativos externos passou a usar `$XDG_CACHE_HOME/vault-stage` (com permissão `0700`) em vez de `/tmp` privado do container, garantindo acesso pelo aplicativo do host e remoção segura ao bloquear o cofre ou encerrar o app.
 - **Contagem de itens das pastas (`DIR` vs contagem real)**:

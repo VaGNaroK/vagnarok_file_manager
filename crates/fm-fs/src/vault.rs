@@ -904,6 +904,47 @@ impl VaultSessionManager {
         Ok(out)
     }
 
+    /// Resolve um caminho relativo livre dentro de `rel_dir`, aplicando sufixo ` (1)`, ` (2)` em caso de colisão.
+    pub fn next_available_rel_path(
+        &self,
+        vault_root: &Path,
+        rel_dir: &Path,
+        file_name: &str,
+    ) -> Result<String, FsError> {
+        let parent_key = normalize_rel(rel_dir);
+        let guard = self.sessions.read().map_err(|_| FsError::Io {
+            path: vault_root.to_path_buf(),
+            message: "lock de sessão indisponível".to_owned(),
+        })?;
+        let Some(sess) = guard.get(vault_root) else {
+            return Err(FsError::VaultLocked(vault_root.to_path_buf()));
+        };
+        let candidate = join_rel(&parent_key, file_name);
+        if !sess.index.entries.contains_key(&candidate) {
+            return Ok(candidate);
+        }
+        let path_name = Path::new(file_name);
+        let stem = path_name
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file_name.to_owned());
+        let ext = path_name
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
+        for n in 1..10_000 {
+            let next_name = format!("{stem} ({n}){ext}");
+            let next_rel = join_rel(&parent_key, &next_name);
+            if !sess.index.entries.contains_key(&next_rel) {
+                return Ok(next_rel);
+            }
+        }
+        Err(FsError::Io {
+            path: vault_root.join(file_name),
+            message: "limite de renomeação automática excedido no cofre".to_owned(),
+        })
+    }
+
     /// Extrai um arquivo para diretório temporário privado para abertura externa controlada,
     /// registrando-o para limpeza/sobrescrita ao bloquear o cofre ou encerrar o app.
     pub fn stage_temp_file_for_external_open(
@@ -1460,6 +1501,78 @@ mod tests {
             .list_rel_dir(&vault_root, Path::new("Docs"), 3)
             .expect("list docs");
         assert_eq!(docs_snap.entries[0].name, "renomeado.bin");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn encrypt_folder_tamper_detection_and_staging_wipe() {
+        let base = std::env::temp_dir().join(format!("fm_vault_stress_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src_dir = base.join("MinhaPasta");
+        std::fs::create_dir_all(src_dir.join("sub")).expect("mkdir src");
+        std::fs::write(src_dir.join("vazio.txt"), b"").expect("write empty");
+        std::fs::write(src_dir.join(".oculto"), b"hidden-secret").expect("write hidden");
+        let big: Vec<u8> = (0..(190 * 1024)).map(|i| (i % 199) as u8).collect();
+        std::fs::write(src_dir.join("sub/dados.bin"), &big).expect("write big");
+
+        let vault_root = base.join("MinhaPasta.vault");
+        let mgr = VaultSessionManager::new();
+        let cancel = CancellationToken::new();
+        mgr.encrypt_folder_into_vault(
+            &src_dir,
+            &vault_root,
+            "Chave@123",
+            VaultAutoLock::Minutes5,
+            true,
+            &cancel,
+        )
+        .expect("encrypt folder removing source");
+
+        // Pasta original removida e conteúdo oculto em blobs/.
+        assert!(!src_dir.exists());
+        assert!(vault_root.join(VAULT_META_FILENAME).is_file());
+
+        // Staging temporário externo é apagado quando o cofre é bloqueado.
+        let staged = mgr
+            .stage_temp_file_for_external_open(&vault_root, Path::new(".oculto"))
+            .expect("stage file");
+        assert!(staged.is_file());
+        assert_eq!(
+            std::fs::read(&staged).expect("staged bytes"),
+            b"hidden-secret"
+        );
+        mgr.lock_vault(&vault_root);
+        assert!(!staged.exists());
+
+        // Adulteração de um blob é detectada pela tag Poly1305.
+        mgr.unlock_vault(&vault_root, "Chave@123", None)
+            .expect("re-unlock");
+        let blob = std::fs::read_dir(vault_root.join(VAULT_BLOBS_DIRNAME))
+            .expect("read blobs")
+            .flatten()
+            .map(|e| e.path())
+            .next()
+            .expect("blob exists");
+        let mut raw = std::fs::read(&blob).expect("read blob");
+        let last = raw.len() - 1;
+        raw[last] ^= 0xFF;
+        std::fs::write(&blob, &raw).expect("corrupt blob");
+
+        let mut any_corrupted = false;
+        for rel in [
+            Path::new("vazio.txt"),
+            Path::new(".oculto"),
+            Path::new("sub/dados.bin"),
+        ] {
+            if matches!(
+                mgr.read_rel_bytes(&vault_root, rel, 1024 * 1024, &cancel),
+                Err(FsError::VaultCorrupted { .. })
+            ) {
+                any_corrupted = true;
+            }
+        }
+        assert!(any_corrupted, "tampered blob must trigger VaultCorrupted");
 
         let _ = std::fs::remove_dir_all(&base);
     }

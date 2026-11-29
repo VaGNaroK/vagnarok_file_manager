@@ -77,6 +77,15 @@ pub async fn run_transfer_job_with_vaults(
                 &vaults,
             );
         }
+        if mode == CopyMode::Move
+            && let Some(vaults) = vaults.as_ref()
+        {
+            for s in &sources {
+                if fm_core::is_vault_root_dir(s) && vaults.is_unlocked(s) {
+                    vaults.lock_vault(s);
+                }
+            }
+        }
         transfer_blocking(
             job_id,
             mode,
@@ -100,7 +109,7 @@ fn transfer_with_vaults_blocking(
     mode: CopyMode,
     sources: &[PathBuf],
     dest_dir: &Path,
-    _policy: ConflictPolicy,
+    policy: ConflictPolicy,
     cancel: &CancellationToken,
     progress_tx: &UnboundedSender<JobProgress>,
     vaults: &VaultSessionManager,
@@ -133,7 +142,9 @@ fn transfer_with_vaults_blocking(
         match (src_vault, dst_vault) {
             (None, Some((dst_root, dst_rel))) => {
                 // Host -> Cofre
-                let target_rel = if dst_rel.as_os_str().is_empty() {
+                let target_rel = if policy == ConflictPolicy::RenameAuto {
+                    vaults.next_available_rel_path(&dst_root, &dst_rel, &file_name)?
+                } else if dst_rel.as_os_str().is_empty() {
                     file_name
                 } else {
                     format!("{}/{file_name}", dst_rel.to_string_lossy())
@@ -149,14 +160,33 @@ fn transfer_with_vaults_blocking(
             }
             (Some((src_root, src_rel)), None) => {
                 // Cofre -> Host
-                let host_target = dest_dir.join(&file_name);
+                let effective_policy = if policy == ConflictPolicy::RenameAuto {
+                    ConflictPolicy::RenameAuto
+                } else {
+                    policy
+                };
+                let Some(host_target) =
+                    resolve_target_path(dest_dir, OsStr::new(&file_name), effective_policy)?
+                else {
+                    continue;
+                };
                 export_vault_tree_to_host(&src_root, &src_rel, &host_target, vaults, &mut ctx)?;
                 if mode == CopyMode::Move {
                     vaults.delete_rel(&src_root, &[src_rel])?;
                 }
             }
             (Some((src_root, src_rel)), Some((dst_root, dst_rel))) => {
-                let target_rel = if dst_rel.as_os_str().is_empty() {
+                if src_root == dst_root && mode == CopyMode::Move && src.parent() == Some(dest_dir)
+                {
+                    ctx.items_done += 1;
+                    ctx.emit(src, JobState::Running);
+                    continue;
+                }
+                let use_rename_auto =
+                    policy == ConflictPolicy::RenameAuto || src.parent() == Some(dest_dir);
+                let target_rel = if use_rename_auto {
+                    vaults.next_available_rel_path(&dst_root, &dst_rel, &file_name)?
+                } else if dst_rel.as_os_str().is_empty() {
                     file_name
                 } else {
                     format!("{}/{file_name}", dst_rel.to_string_lossy())
@@ -203,7 +233,10 @@ fn transfer_with_vaults_blocking(
     }
 
     ctx.emit(dest_dir, JobState::Syncing);
-    sync_destination_storage(dest_dir, &ctx.written_files);
+    let sync_root = resolve_vault_subpath(dest_dir)
+        .map(|(root, _)| root)
+        .unwrap_or_else(|| dest_dir.to_path_buf());
+    sync_destination_storage(&sync_root, &ctx.written_files);
     ctx.emit(dest_dir, JobState::Completed);
     Ok(())
 }
@@ -861,6 +894,103 @@ mod tests {
 
             let _ = std::fs::remove_dir_all(&root);
             assert!(matches!(res, Err(FsError::Cancelled)));
+        });
+    }
+
+    #[test]
+    fn vault_cross_transfer_same_dir_copy_and_move_roundtrip() {
+        block_on(async {
+            let root = temp_root("vault_xfer");
+            let host_dir = root.join("host");
+            let export_dir = root.join("export");
+            std::fs::create_dir_all(&host_dir).expect("mkdir host");
+            std::fs::create_dir_all(&export_dir).expect("mkdir export");
+            std::fs::write(host_dir.join("contrato.txt"), b"sigilo").expect("write host file");
+
+            let vault_root = root.join("Segredo.vault");
+            let vaults = Arc::new(VaultSessionManager::new());
+            vaults
+                .create_vault(
+                    &vault_root,
+                    "Test@Vault#1",
+                    fm_core::VaultAutoLock::Minutes5,
+                )
+                .expect("create vault");
+            vaults
+                .create_rel_dir(&vault_root, "Sub")
+                .expect("create sub");
+
+            // 1) Host -> Subpasta do cofre
+            let (tx1, _rx1) = tokio::sync::mpsc::unbounded_channel();
+            run_transfer_job_with_vaults(
+                10,
+                CopyMode::Copy,
+                vec![host_dir.join("contrato.txt")],
+                vault_root.join("Sub"),
+                ConflictPolicy::RenameAuto,
+                CancellationToken::new(),
+                tx1,
+                Some(Arc::clone(&vaults)),
+            )
+            .await
+            .expect("host -> vault copy");
+
+            // 2) Cópia na mesma subpasta dentro do cofre (Ctrl+C -> Ctrl+V) deve gerar `contrato (1).txt`.
+            let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+            run_transfer_job_with_vaults(
+                11,
+                CopyMode::Copy,
+                vec![vault_root.join("Sub/contrato.txt")],
+                vault_root.join("Sub"),
+                ConflictPolicy::RenameAuto,
+                CancellationToken::new(),
+                tx2,
+                Some(Arc::clone(&vaults)),
+            )
+            .await
+            .expect("vault same-dir copy");
+
+            let snap = vaults
+                .list_rel_dir(&vault_root, Path::new("Sub"), 1)
+                .expect("list sub");
+            let names: Vec<_> = snap.entries.iter().map(|e| e.name.as_str()).collect();
+            assert!(names.contains(&"contrato.txt"));
+            assert!(names.contains(&"contrato (1).txt"));
+
+            // 3) Mover do cofre para host emite Syncing+Completed e remove do cofre.
+            let (tx3, mut rx3) = tokio::sync::mpsc::unbounded_channel();
+            run_transfer_job_with_vaults(
+                12,
+                CopyMode::Move,
+                vec![vault_root.join("Sub/contrato (1).txt")],
+                export_dir.clone(),
+                ConflictPolicy::RenameAuto,
+                CancellationToken::new(),
+                tx3,
+                Some(Arc::clone(&vaults)),
+            )
+            .await
+            .expect("vault -> host move");
+
+            assert_eq!(
+                std::fs::read(export_dir.join("contrato (1).txt")).expect("read exported"),
+                b"sigilo"
+            );
+            let mut saw_syncing = false;
+            while let Ok(p) = rx3.try_recv() {
+                if p.state == JobState::Syncing {
+                    saw_syncing = true;
+                }
+            }
+            assert!(saw_syncing);
+
+            let snap_after = vaults
+                .list_rel_dir(&vault_root, Path::new("Sub"), 2)
+                .expect("list sub after move");
+            assert_eq!(snap_after.entries.len(), 1);
+            assert_eq!(snap_after.entries[0].name, "contrato.txt");
+
+            let _ = std::fs::remove_dir_all(&root);
         });
     }
 }
