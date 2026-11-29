@@ -61,6 +61,8 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Aumento da altura da barra (`NAVBAR_HEIGHT`) e da área clicável dos botões de navegação, Home, segmentos do caminho, setas de submenu (`>`) e `Ctrl+L`.
 
 ### Corrigido
+- **Abertura externa de arquivos de cofres no Flatpak**:
+  - No sandbox Flatpak (`FLATPAK_ID`), o *staging* controlado de arquivos de cofres para aplicativos externos passou a usar `$XDG_CACHE_HOME/vault-stage` (com permissão `0700`) em vez de `/tmp` privado do container, garantindo acesso pelo aplicativo do host e remoção segura ao bloquear o cofre ou encerrar o app.
 - **Contagem de itens das pastas (`DIR` vs contagem real)**:
   - Contagem de subdiretórios (`child_dirs`) passou a priorizar `visible_entries` (com limite ampliado para `256`) em vez de `raw_entries`, evitando que pastas ocultas ocupassem o limite e deixassem pastas visíveis exibindo `"DIR"`.
 - **Escala da aba Permissões na janela de Propriedades**:
