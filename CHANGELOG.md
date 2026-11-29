@@ -36,10 +36,15 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 | 2026-11-24 | **Pré-Alpha 12, Analisador de Espaço em Disco, AppImages/ELF, Emblema de Atalhos & Abrir Local do Destino** | **Analisador de Espaço em Disco** com botão contextual no topo, menu de contexto em pastas/discos/Acesso Rápido, progresso em tempo real e gráficos interativos (*Treemap*, barras, categorias, filtros e limpeza segura para Lixeira/permanente), execução direta de **`.AppImage` e binários ELF**, **emblema de seta** em symlinks/atalhos `.lnk` e ação **"Abrir local do destino"** no menu de contexto | 153 unitários |
 | 2026-11-25 | **Pré-Alpha 12, Busca Avançada, "Pesquisar contendo...", Filtros Rápidos (`Ctrl+K`) & Command Palette (`Ctrl+Shift+P`)** | Motor de busca avançada sem indexação (`fm-index`) com **Regex**, filtros por **tamanho**, **data** e **tipo/MIME (magic bytes)**, campo dedicado **"Pesquisar contendo..."** com leitura em streaming, skip de binários, trechos por linha (`L<n>`), anel de progresso animado, atalho no menu de contexto de pastas, tokens instantâneos em memória no filtro rápido (`Ctrl+K`) e **Command Palette (`Ctrl+Shift+P`)** com busca fuzzy e navegação por teclado | 157 unitários |
 | 2026-11-26 | **Alpha 12 (`v0.1.0-alpha.12`), Quick Jump (`Ctrl+P`), Busca Paralela Minimizável, Miniaturas & Ícones por Arquivo** | **Quick Jump (`Ctrl+P`)** em duas camadas (memória + BFS de diretórios), **botão Minimizar + pill no rodapé** e **scan paralelo com `rayon`** na busca de conteúdo, abertura do item selecionado com `Enter` no `Ctrl+K`, apps externos em primeiro plano no Linux, cache FIFO/LRU de miniaturas (`512` itens) em lotes contínuos e **ícones nativos por arquivo** (`.lnk`, `.exe`, `.ico`, `.url`, `.msi`, `.desktop`) | 162 unitários |
+| 2026-11-29 | **Alpha 13 (`v0.1.0-alpha.13`), Cofres Criptografados, Notas & Tags, Ejeção Segura, Sessão Multi-Aba & `Ctrl+N`** | **Cofres Criptografados Integrados** (Argon2id + XChaCha20-Poly1305 em chunks de 64 KiB, sessão RAM zero-leakage, `Ctrl+Shift+L`, progresso em streaming, proteção contra exclusão, privacidade nas Propriedades e compatibilidade Flatpak/nativo), **Notas & Tags** híbridas (Sidecar `.ts/` + `redb` + filtros `tag:`/`nota:`), **sincronização de buffers e status de ejeção segura** (`syncfs`/`FlushFileBuffers`), **restauração de sessão multi-aba/Dual Pane**, auto-scroll no marquee, **atalho `Ctrl+N` para Novo Arquivo**, erros inline nos modais de criação/renomeação e ajuste da janela de Propriedades | 173 unitários |
 
 ---
 
 ## [Não lançado]
+
+---
+
+## [0.1.0-alpha.13] — 2026-11-29
 
 ### Adicionado
 - **Atalho `Ctrl+N` para criar Novo Arquivo**:
