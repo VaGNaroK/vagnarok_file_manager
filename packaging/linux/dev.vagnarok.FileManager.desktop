@@ -20,4 +20,4 @@ Categories=System;FileTools;FileManager;
 MimeType=inode/directory;
 Keywords=files;folders;explorer;fm;directory;archive;
 StartupNotify=true
-StartupWMClass=vagnarok-file-manager
+StartupWMClass=dev.vagnarok.FileManager

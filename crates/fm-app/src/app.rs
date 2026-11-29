@@ -964,6 +964,9 @@ pub enum Message {
     FlushDroppedFiles(u64),
     WindowMinimize,
     WindowToggleMaximize,
+    WindowDrag,
+    WindowDragResize(window::Direction),
+    WindowShowSystemMenu,
     WindowClose,
     ModifiersChanged(keyboard::Modifiers),
     WindowUnfocused(window::Id),
@@ -1230,6 +1233,12 @@ impl App {
             min_size: Some(Size::new(760.0, 500.0)),
             position: window::Position::Centered,
             decorations: config.window_decorations == WindowDecorationsMode::NativeWm,
+            icon: load_app_window_icon(),
+            #[cfg(target_os = "linux")]
+            platform_specific: window::settings::PlatformSpecific {
+                application_id: LINUX_APP_ID.to_owned(),
+                override_redirect: false,
+            },
             ..window::Settings::default()
         });
 
@@ -5921,10 +5930,12 @@ impl App {
                 }
                 let x = ((mon.width - fitted.width) * 0.5).max(8.0);
                 let y = ((mon.height - 48.0 - fitted.height) * 0.5).max(16.0);
-                Task::batch([
-                    window::resize(self.main_window_id, fitted),
-                    window::move_to(self.main_window_id, iced::Point::new(x, y)),
-                ])
+                let mut tasks = vec![window::resize(self.main_window_id, fitted)];
+                // No protocolo Wayland, clientes não posicionam janelas em coordenadas globais.
+                if !fm_fs::detect_display_server().is_wayland() {
+                    tasks.push(window::move_to(self.main_window_id, iced::Point::new(x, y)));
+                }
+                Task::batch(tasks)
             }
             Message::MonitorSizeReady(None) => Task::none(),
             Message::WindowClosed(window_id) => {
@@ -5986,6 +5997,9 @@ impl App {
             }
             Message::WindowMinimize => window::minimize(self.main_window_id, true),
             Message::WindowToggleMaximize => window::toggle_maximize(self.main_window_id),
+            Message::WindowDrag => window::drag(self.main_window_id),
+            Message::WindowDragResize(dir) => window::drag_resize(self.main_window_id, dir),
+            Message::WindowShowSystemMenu => window::show_system_menu(self.main_window_id),
             Message::WindowClose => {
                 self.record_active_last_visited_dir();
                 self.vfs.vaults().lock_all_vaults();
@@ -6225,7 +6239,7 @@ impl App {
         .height(Length::Fill)
         .width(Length::Fill);
 
-        let main_shell = container(
+        let main_shell: Element<'_, Message> = container(
             column![
                 views::header::view(self, tab, palette, strings),
                 container(iced::widget::Space::new().width(Length::Fill).height(1))
@@ -6240,7 +6254,14 @@ impl App {
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(fm_theme::styles::canvas_container(palette));
+        .style(fm_theme::styles::canvas_container(palette))
+        .into();
+
+        let main_shell = if self.config.window_decorations == WindowDecorationsMode::IntegratedCsd {
+            wrap_csd_resize_borders(main_shell, palette)
+        } else {
+            main_shell
+        };
 
         // Mantém `Stack` sempre como raiz para que abrir/fechar menus e modais não descarte o estado da árvore (ex.: scroll do canvas).
         let overlay: Option<Element<'_, Message>> = if let Some(modal) = &self.vault_modal {
@@ -6320,7 +6341,7 @@ impl App {
                 )
             });
 
-        let mut layers: Vec<Element<'_, Message>> = vec![main_shell.into()];
+        let mut layers: Vec<Element<'_, Message>> = vec![main_shell];
         let prop_count = self.properties_z_order.len();
         for (idx, &prop_id) in self.properties_z_order.iter().enumerate() {
             if let Some(props) = self.properties_windows.get(&prop_id) {
@@ -9747,6 +9768,109 @@ fn quote_exec_path_if_needed(path: &std::path::Path) -> String {
     }
 }
 
+#[cfg(target_os = "linux")]
+const LINUX_APP_ID: &str = "dev.vagnarok.FileManager";
+
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icons/vagnarok-128.png");
+
+fn load_app_window_icon() -> Option<window::Icon> {
+    let thumb = fm_preview::decode_thumbnail_from_bytes(
+        APP_ICON_PNG,
+        false,
+        128,
+        &CancellationToken::new(),
+    )?;
+    window::icon::from_rgba(thumb.pixels.clone(), thumb.width, thumb.height).ok()
+}
+
+/// Envolve o shell principal com alças finas de redimensionamento nas 4 bordas e 4 cantos
+/// no modo CSD Integrado (funciona nativamente em Wayland `xdg_toplevel.resize`, Xorg e Windows).
+fn wrap_csd_resize_borders<'a>(
+    inner: Element<'a, Message>,
+    palette: ThemePalette,
+) -> Element<'a, Message> {
+    const EDGE: f32 = 4.0;
+    const CORNER: f32 = 6.0;
+
+    let handle = |w: Length, h: Length, dir: window::Direction, cursor: mouse::Interaction| {
+        iced::widget::mouse_area(iced::widget::Space::new().width(w).height(h))
+            .interaction(cursor)
+            .on_press(Message::WindowDragResize(dir))
+    };
+
+    let top_row = row![
+        handle(
+            Length::Fixed(CORNER),
+            Length::Fixed(EDGE),
+            window::Direction::NorthWest,
+            mouse::Interaction::ResizingDiagonallyDown,
+        ),
+        handle(
+            Length::Fill,
+            Length::Fixed(EDGE),
+            window::Direction::North,
+            mouse::Interaction::ResizingVertically,
+        ),
+        handle(
+            Length::Fixed(CORNER),
+            Length::Fixed(EDGE),
+            window::Direction::NorthEast,
+            mouse::Interaction::ResizingDiagonallyUp,
+        ),
+    ]
+    .width(Length::Fill);
+
+    let mid_row = row![
+        handle(
+            Length::Fixed(EDGE),
+            Length::Fill,
+            window::Direction::West,
+            mouse::Interaction::ResizingHorizontally,
+        ),
+        inner,
+        handle(
+            Length::Fixed(EDGE),
+            Length::Fill,
+            window::Direction::East,
+            mouse::Interaction::ResizingHorizontally,
+        ),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill);
+
+    let bottom_row = row![
+        handle(
+            Length::Fixed(CORNER),
+            Length::Fixed(EDGE),
+            window::Direction::SouthWest,
+            mouse::Interaction::ResizingDiagonallyUp,
+        ),
+        handle(
+            Length::Fill,
+            Length::Fixed(EDGE),
+            window::Direction::South,
+            mouse::Interaction::ResizingVertically,
+        ),
+        handle(
+            Length::Fixed(CORNER),
+            Length::Fixed(EDGE),
+            window::Direction::SouthEast,
+            mouse::Interaction::ResizingDiagonallyDown,
+        ),
+    ]
+    .width(Length::Fill);
+
+    container(
+        column![top_row, mid_row, bottom_row]
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(move |_| fm_theme::styles::panel_surface(palette.canvas, palette.border, 0.0))
+    .into()
+}
+
 #[cfg(target_os = "windows")]
 fn apply_window_vibrancy(id: window::Id, theme: ThemePreset) -> Task<Message> {
     let is_dark = theme == ThemePreset::ObsidianFlow;
@@ -11251,5 +11375,13 @@ mod tests {
         assert!(!props.is_locked_vault());
         assert!(props.is_editable());
         assert!(props.is_dirty());
+    }
+
+    #[test]
+    fn embedded_window_icon_decodes_cleanly() {
+        assert!(
+            super::load_app_window_icon().is_some(),
+            "ícone PNG embutido da janela deve decodificar com sucesso"
+        );
     }
 }

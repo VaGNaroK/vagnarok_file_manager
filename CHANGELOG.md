@@ -42,6 +42,12 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 
 ## [Não lançado]
 
+### Adicionado
+- **Suporte nativo completo a Wayland mantendo compatibilidade integral com Xorg (X11)**:
+  - Definido `platform_specific.application_id = "dev.vagnarok.FileManager"` na janela Linux (alinhado ao `StartupWMClass=dev.vagnarok.FileManager` do `.desktop`) e incorporado o ícone PNG `vagnarok-128.png` em `window::Settings.icon`, garantindo ícone e agrupamento corretos no dock tanto no Wayland (`app_id`) quanto no Xorg (`WM_CLASS`) e Windows.
+  - Modo **CSD Integrado** agora suporta arraste nativo da janela pela barra superior (`window::drag`), duplo clique para maximizar, menu nativo do sistema via clique direito (`window::show_system_menu`) e alças perimetrais invisíveis de redimensionamento nas 4 bordas e 4 cantos (`window::drag_resize`) em Wayland, Xorg e Windows.
+  - Adicionada detecção de sessão gráfica em runtime (`fm_fs::DisplayServerKind`: Wayland / X11 / Windows) registrada no log de inicialização, evitando `window::move_to` redundante sob Wayland (preservando centralização no Xorg/Windows) e atualizando `open_as_root` (`pkexec`) para encaminhar `WAYLAND_DISPLAY` + `XDG_RUNTIME_DIR` junto ao fallback `DISPLAY` + `XAUTHORITY` em sessões Wayland híbridas ou Xorg.
+
 ---
 
 ## [0.1.0-alpha.13] — 2026-11-29

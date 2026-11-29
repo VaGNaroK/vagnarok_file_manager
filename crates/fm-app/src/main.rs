@@ -26,6 +26,11 @@ fn main() -> iced::Result {
         )
         .init();
 
+    tracing::info!(
+        "iniciando Vagnarok File Manager (sessão gráfica: {})",
+        fm_fs::detect_display_server().label()
+    );
+
     let mut app_builder = iced::daemon(app::App::boot, app::App::update, app::App::view)
         .title(app::App::title)
         .theme(app::App::iced_theme)

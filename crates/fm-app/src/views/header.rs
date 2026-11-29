@@ -144,7 +144,17 @@ fn tab_strip_row<'a>(
         .on_scroll(Message::TabStripScrolled)
         .on_exit(Message::TabStripScrollReset);
 
-    row![tabs_strip, space::horizontal(), right_controls]
+    let drag_spacer: Element<'a, Message> = if show_csd {
+        mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+            .on_press(Message::WindowDrag)
+            .on_double_click(Message::WindowToggleMaximize)
+            .on_right_press(Message::WindowShowSystemMenu)
+            .into()
+    } else {
+        space::horizontal().into()
+    };
+
+    row![tabs_strip, drag_spacer, right_controls]
         .height(Spacing::TITLEBAR_HEIGHT - 4.0)
         .align_y(Center)
         .into()

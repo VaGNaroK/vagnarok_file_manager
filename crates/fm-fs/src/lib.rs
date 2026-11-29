@@ -56,6 +56,49 @@ use fm_core::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// Servidor gráfico detectado em runtime para adaptação segura entre Wayland, Xorg e Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayServerKind {
+    Wayland,
+    X11,
+    Windows,
+    Unknown,
+}
+
+impl DisplayServerKind {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Wayland => "Wayland",
+            Self::X11 => "X11 (Xorg)",
+            Self::Windows => "Windows",
+            Self::Unknown => "Desconhecido",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_wayland(self) -> bool {
+        matches!(self, Self::Wayland)
+    }
+}
+
+/// Detecta o servidor gráfico ativo em runtime sem I/O de disco (apenas variáveis de ambiente no Linux).
+#[must_use]
+pub fn detect_display_server() -> DisplayServerKind {
+    #[cfg(target_os = "linux")]
+    {
+        linux::detect_display_server()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        DisplayServerKind::Windows
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        DisplayServerKind::Unknown
+    }
+}
+
 /// Resolve diretórios padrão do usuário de forma multiplataforma (XDG no Linux / Known Folders no Windows).
 pub fn user_places() -> UserPlaces {
     let base = BaseDirs::new();

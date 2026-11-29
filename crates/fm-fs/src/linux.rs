@@ -1351,6 +1351,78 @@ fn parse_euid_root_from_proc_status(raw: &str) -> bool {
     false
 }
 
+/// Detecta se a sessão Linux ativa é Wayland ou X11 a partir das variáveis de ambiente.
+pub fn detect_display_server() -> crate::DisplayServerKind {
+    detect_display_server_from_env(
+        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+        std::env::var_os("XDG_SESSION_TYPE").as_deref(),
+        std::env::var_os("DISPLAY").as_deref(),
+    )
+}
+
+fn detect_display_server_from_env(
+    wayland_display: Option<&std::ffi::OsStr>,
+    xdg_session_type: Option<&std::ffi::OsStr>,
+    display: Option<&std::ffi::OsStr>,
+) -> crate::DisplayServerKind {
+    if wayland_display.is_some_and(|v| !v.is_empty())
+        || xdg_session_type.is_some_and(|v| v.to_string_lossy().eq_ignore_ascii_case("wayland"))
+    {
+        return crate::DisplayServerKind::Wayland;
+    }
+    if display.is_some_and(|v| !v.is_empty())
+        || xdg_session_type.is_some_and(|v| v.to_string_lossy().eq_ignore_ascii_case("x11"))
+    {
+        return crate::DisplayServerKind::X11;
+    }
+    crate::DisplayServerKind::Unknown
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_pkexec_display_env(
+    wayland_display: Option<&std::ffi::OsStr>,
+    xdg_runtime_dir: Option<&std::ffi::OsStr>,
+    xdg_session_type: Option<&std::ffi::OsStr>,
+    display: Option<&std::ffi::OsStr>,
+    xauthority: Option<&std::ffi::OsStr>,
+    fallback_xauth_file: Option<&Path>,
+    lang: Option<&std::ffi::OsStr>,
+    lc_all: Option<&std::ffi::OsStr>,
+) -> Vec<String> {
+    let mut vars = Vec::new();
+
+    if let Some(wayland) = wayland_display.filter(|v| !v.is_empty()) {
+        vars.push(format!("WAYLAND_DISPLAY={}", wayland.to_string_lossy()));
+        if let Some(runtime_dir) = xdg_runtime_dir.filter(|v| !v.is_empty()) {
+            vars.push(format!("XDG_RUNTIME_DIR={}", runtime_dir.to_string_lossy()));
+        }
+    }
+
+    if let Some(session_type) = xdg_session_type.filter(|v| !v.is_empty()) {
+        vars.push(format!(
+            "XDG_SESSION_TYPE={}",
+            session_type.to_string_lossy()
+        ));
+    }
+
+    if let Some(disp) = display.filter(|v| !v.is_empty()) {
+        vars.push(format!("DISPLAY={}", disp.to_string_lossy()));
+        if let Some(xauth) = xauthority.filter(|v| !v.is_empty()) {
+            vars.push(format!("XAUTHORITY={}", xauth.to_string_lossy()));
+        } else if let Some(default_xauth) = fallback_xauth_file {
+            vars.push(format!("XAUTHORITY={}", default_xauth.to_string_lossy()));
+        }
+    }
+
+    if let Some(val) = lang.filter(|v| !v.is_empty()) {
+        vars.push(format!("LANG={}", val.to_string_lossy()));
+    }
+    if let Some(val) = lc_all.filter(|v| !v.is_empty()) {
+        vars.push(format!("LC_ALL={}", val.to_string_lossy()));
+    }
+    vars
+}
+
 /// Abre nova janela do gerenciador de arquivos com privilégios root via Polkit (`pkexec`), preservando sessão gráfica.
 pub fn open_as_root(path: &Path) -> Result<(), FsError> {
     let target_dir = if path.is_dir() {
@@ -1370,27 +1442,21 @@ pub fn open_as_root(path: &Path) -> Result<(), FsError> {
     let mut cmd = host_command("pkexec");
     cmd.arg("/usr/bin/env");
 
-    if let Some(display) = std::env::var_os("DISPLAY") {
-        cmd.arg(format!("DISPLAY={}", display.to_string_lossy()));
-        if let Some(xauth) = std::env::var_os("XAUTHORITY") {
-            cmd.arg(format!("XAUTHORITY={}", xauth.to_string_lossy()));
-        } else if let Some(home) = std::env::var_os("HOME") {
-            let default_xauth = PathBuf::from(home).join(".Xauthority");
-            if default_xauth.exists() {
-                cmd.arg(format!("XAUTHORITY={}", default_xauth.to_string_lossy()));
-            }
-        }
-    } else if let Some(wayland) = std::env::var_os("WAYLAND_DISPLAY") {
-        cmd.arg(format!("WAYLAND_DISPLAY={}", wayland.to_string_lossy()));
-        if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-            cmd.arg(format!("XDG_RUNTIME_DIR={}", runtime_dir.to_string_lossy()));
-        }
-    }
-
-    for var in ["LANG", "LC_ALL"] {
-        if let Some(val) = std::env::var_os(var) {
-            cmd.arg(format!("{var}={}", val.to_string_lossy()));
-        }
+    let fallback_xauth = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".Xauthority"))
+        .filter(|p| p.exists());
+    let env_args = build_pkexec_display_env(
+        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
+        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+        std::env::var_os("XDG_SESSION_TYPE").as_deref(),
+        std::env::var_os("DISPLAY").as_deref(),
+        std::env::var_os("XAUTHORITY").as_deref(),
+        fallback_xauth.as_deref(),
+        std::env::var_os("LANG").as_deref(),
+        std::env::var_os("LC_ALL").as_deref(),
+    );
+    for arg in env_args {
+        cmd.arg(arg);
     }
 
     cmd.arg(&exe).arg(target_dir);
@@ -1889,5 +1955,91 @@ mod tests {
         assert!(resolve_shortcut_target(&broken_link).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_wayland_x11_and_unknown_display_servers() {
+        use std::ffi::OsStr;
+
+        assert_eq!(
+            detect_display_server_from_env(
+                Some(OsStr::new("wayland-0")),
+                None,
+                Some(OsStr::new(":0"))
+            ),
+            crate::DisplayServerKind::Wayland
+        );
+        assert_eq!(
+            detect_display_server_from_env(None, Some(OsStr::new("wayland")), None),
+            crate::DisplayServerKind::Wayland
+        );
+        assert_eq!(
+            detect_display_server_from_env(None, Some(OsStr::new("x11")), Some(OsStr::new(":0"))),
+            crate::DisplayServerKind::X11
+        );
+        assert_eq!(
+            detect_display_server_from_env(None, None, Some(OsStr::new(":1"))),
+            crate::DisplayServerKind::X11
+        );
+        assert_eq!(
+            detect_display_server_from_env(Some(OsStr::new("")), None, None),
+            crate::DisplayServerKind::Unknown
+        );
+    }
+
+    #[test]
+    fn builds_pkexec_env_for_x11_hybrid_wayland_and_pure_wayland() {
+        use std::ffi::OsStr;
+
+        // 1) Xorg puro: preserva DISPLAY + fallback ~/.Xauthority + LANG.
+        let x11_env = build_pkexec_display_env(
+            None,
+            None,
+            Some(OsStr::new("x11")),
+            Some(OsStr::new(":0")),
+            None,
+            Some(Path::new("/home/user/.Xauthority")),
+            Some(OsStr::new("pt_BR.UTF-8")),
+            None,
+        );
+        assert!(x11_env.contains(&"DISPLAY=:0".to_owned()));
+        assert!(x11_env.contains(&"XAUTHORITY=/home/user/.Xauthority".to_owned()));
+        assert!(x11_env.contains(&"XDG_SESSION_TYPE=x11".to_owned()));
+        assert!(x11_env.contains(&"LANG=pt_BR.UTF-8".to_owned()));
+        assert!(!x11_env.iter().any(|v| v.starts_with("WAYLAND_DISPLAY=")));
+
+        // 2) Wayland híbrido com XWayland: encaminha WAYLAND_DISPLAY + XDG_RUNTIME_DIR e também DISPLAY/XAUTHORITY.
+        let hybrid_env = build_pkexec_display_env(
+            Some(OsStr::new("wayland-0")),
+            Some(OsStr::new("/run/user/1000")),
+            Some(OsStr::new("wayland")),
+            Some(OsStr::new(":0")),
+            Some(OsStr::new("/run/user/1000/.mutter-Xwaylandauth.ABC")),
+            None,
+            None,
+            Some(OsStr::new("C.UTF-8")),
+        );
+        assert_eq!(hybrid_env[0], "WAYLAND_DISPLAY=wayland-0");
+        assert!(hybrid_env.contains(&"XDG_RUNTIME_DIR=/run/user/1000".to_owned()));
+        assert!(hybrid_env.contains(&"DISPLAY=:0".to_owned()));
+        assert!(
+            hybrid_env.contains(&"XAUTHORITY=/run/user/1000/.mutter-Xwaylandauth.ABC".to_owned())
+        );
+        assert!(hybrid_env.contains(&"LC_ALL=C.UTF-8".to_owned()));
+
+        // 3) Wayland puro sem XWayland.
+        let pure_wayland = build_pkexec_display_env(
+            Some(OsStr::new("wayland-1")),
+            Some(OsStr::new("/run/user/1000")),
+            Some(OsStr::new("wayland")),
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(pure_wayland.contains(&"WAYLAND_DISPLAY=wayland-1".to_owned()));
+        assert!(pure_wayland.contains(&"XDG_RUNTIME_DIR=/run/user/1000".to_owned()));
+        assert!(!pure_wayland.iter().any(|v| v.starts_with("DISPLAY=")));
     }
 }
