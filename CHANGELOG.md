@@ -61,6 +61,9 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Aumento da altura da barra (`NAVBAR_HEIGHT`) e da área clicável dos botões de navegação, Home, segmentos do caminho, setas de submenu (`>`) e `Ctrl+L`.
 
 ### Corrigido
+- **Dimensão padrão e ajuste de conteúdo na janela de Propriedades**:
+  - Aumentado o tamanho padrão da janela flutuante de Propriedades para `640 × 600` (e `620 × 430` para seleção múltipla), exibindo toda a aba **Geral** — incluindo datas e a barra de **Propriedades rápidas / Configurações avançadas** — já na abertura sem precisar redimensionar manualmente.
+  - Adicionado espaçamento direito interno no `scrollable` (com barra de rolagem fina de `6px`), recorte limpo (`clip`) nas colunas de metadados e quebra de linha responsiva no aviso de cofre bloqueado, evitando que valores como `(0 bytes)` ou botões fiquem sobrepostos ou cortados pela barra lateral.
 - **Privacidade de metadados na janela de Propriedades de cofres bloqueados**:
   - Ao abrir **Propriedades** em uma pasta `.vault` bloqueada, a janela não executa mais varredura de tamanho, leitura de `extra_info`, telemetria ou ACL NTFS e oculta completamente **Tamanho**, **Conteúdo**, **MIME**, datas (**Criado**, **Modificado**, **Acessado**), permissões (`drwxr-xr-x`, dono/grupo, ACL NTFS) e edição de atributos nas abas **Geral**, **Segurança**, **Histórico**, **Metadados** e **Permissões**, exibindo o aviso de cofre bloqueado com ação direta para **Desbloquear Cofre**.
   - Em cofres **desbloqueados**, a aba **Geral** passa a calcular tamanho lógico e contagem real de itens a partir do índice descriptografado em RAM (`VaultSessionManager::logical_recursive_size`) sem gravar no cache `redb`, e `compute_paths_size_cached` passou a ignorar subpastas `.vault` aninhadas ao calcular pastas pai.

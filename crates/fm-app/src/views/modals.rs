@@ -724,10 +724,24 @@ pub fn properties_window_view<'a>(
             .height(Length::Fill)
             .into()
     } else {
-        container(scrollable(tab_body).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        container(
+            scrollable(container(tab_body).width(Length::Fill).padding(Padding {
+                top: 0.0,
+                right: 8.0,
+                bottom: 0.0,
+                left: 0.0,
+            }))
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new()
+                    .width(6)
+                    .scroller_width(6)
+                    .spacing(4),
+            ))
+            .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
     };
 
     container(
@@ -999,19 +1013,22 @@ fn properties_general_tab<'a>(
 
     let col_kind = row![
         icon_file_text().size(16).color(palette.text_muted),
-        column![
-            text(strings.prop_kind_label)
-                .size(11)
-                .font(FONT_UI)
-                .color(palette.text_muted),
-            text(kind_desc)
-                .size(13)
-                .font(FONT_UI_SEMIBOLD)
-                .color(palette.text_primary)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(2)
-        .width(Length::Fill),
+        container(
+            column![
+                text(strings.prop_kind_label)
+                    .size(11)
+                    .font(FONT_UI)
+                    .color(palette.text_muted),
+                text(kind_desc)
+                    .size(13)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_primary)
+                    .wrapping(text::Wrapping::None),
+            ]
+            .spacing(2),
+        )
+        .width(Length::Fill)
+        .clip(true),
     ]
     .spacing(10)
     .align_y(Center)
@@ -1152,19 +1169,22 @@ fn properties_general_tab<'a>(
 
         let col_contents = row![
             icon_folder().size(16).color(palette.text_muted),
-            column![
-                text(strings.prop_contents_label)
-                    .size(11)
-                    .font(FONT_UI)
-                    .color(palette.text_muted),
-                text(contents_text)
-                    .size(12)
-                    .font(FONT_UI_SEMIBOLD)
-                    .color(palette.text_primary)
-                    .wrapping(text::Wrapping::None),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
+            container(
+                column![
+                    text(strings.prop_contents_label)
+                        .size(11)
+                        .font(FONT_UI)
+                        .color(palette.text_muted),
+                    text(contents_text)
+                        .size(12)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_primary)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(2),
+            )
+            .width(Length::Fill)
+            .clip(true),
         ]
         .spacing(10)
         .align_y(Center)
@@ -1374,11 +1394,13 @@ fn properties_general_tab<'a>(
         container(
             row![
                 icon_lock().size(14).color(amber),
-                text(strings.vault_props_locked_notice)
-                    .size(11.5)
-                    .font(FONT_UI)
-                    .color(palette.text_primary),
-                space::horizontal(),
+                container(
+                    text(strings.vault_props_locked_notice)
+                        .size(11.5)
+                        .font(FONT_UI)
+                        .color(palette.text_primary),
+                )
+                .width(Length::Fill),
                 button(
                     row![
                         icon_lock().size(12),

@@ -6547,8 +6547,15 @@ impl App {
         }
     }
 
-    fn next_floating_properties_geometry(&self) -> ((f32, f32), Option<(f32, f32)>) {
-        let size = (PROPERTIES_DEFAULT_W, PROPERTIES_DEFAULT_H);
+    fn next_floating_properties_geometry(
+        &self,
+        is_multi: bool,
+    ) -> ((f32, f32), Option<(f32, f32)>) {
+        let size = if is_multi {
+            (PROPERTIES_MULTI_W, PROPERTIES_MULTI_H)
+        } else {
+            (PROPERTIES_DEFAULT_W, PROPERTIES_DEFAULT_H)
+        };
         let existing_rects: Vec<(f32, f32, f32, f32)> = self
             .properties_z_order
             .iter()
@@ -6586,7 +6593,7 @@ impl App {
         });
 
         let win_id = window::Id::unique();
-        let (modal_size, modal_offset) = self.next_floating_properties_geometry();
+        let (modal_size, modal_offset) = self.next_floating_properties_geometry(true);
         let request_id = self.next_properties_req_id();
         let win_cancel = CancellationToken::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
@@ -6755,7 +6762,7 @@ impl App {
         });
 
         let win_id = window::Id::unique();
-        let (modal_size, modal_offset) = self.next_floating_properties_geometry();
+        let (modal_size, modal_offset) = self.next_floating_properties_geometry(false);
         let request_id = self.next_properties_req_id();
         let win_cancel = CancellationToken::new();
         let mut tasks: Vec<Task<Message>> = Vec::new();
@@ -9571,8 +9578,10 @@ fn longest_common_prefix<'a>(items: &[&'a str]) -> &'a str {
     &first[..prefix_len]
 }
 
-const PROPERTIES_DEFAULT_W: f32 = 580.0;
-const PROPERTIES_DEFAULT_H: f32 = 520.0;
+const PROPERTIES_DEFAULT_W: f32 = 640.0;
+const PROPERTIES_DEFAULT_H: f32 = 600.0;
+const PROPERTIES_MULTI_W: f32 = 620.0;
+const PROPERTIES_MULTI_H: f32 = 430.0;
 const PROPERTIES_MIN_W: f32 = 460.0;
 const PROPERTIES_MIN_H: f32 = 400.0;
 
@@ -11077,7 +11086,7 @@ mod tests {
         // 1ª janela centralizada em viewport 1400x800.
         let wide_vp = iced::Size::new(1400.0, 800.0);
         let first = super::initial_floating_properties_offset(&[], size, wide_vp);
-        assert_eq!(first, (410.0, 140.0));
+        assert_eq!(first, (380.0, 100.0));
 
         // 2ª janela quando há espaço à esquerda ou direita fica lado a lado sem sobrepor.
         let left_placed = [(40.0, 100.0, size.0, size.1)];
@@ -11086,10 +11095,10 @@ mod tests {
 
         // Em viewport menor (1100x700), aplica cascata suave (+32, +28) dentro dos limites.
         let narrow_vp = iced::Size::new(1100.0, 700.0);
-        let centered_first = [(260.0, 90.0, size.0, size.1)];
+        let centered_first = [(260.0, 50.0, size.0, size.1)];
         let second_narrow =
             super::initial_floating_properties_offset(&centered_first, size, narrow_vp);
-        assert_eq!(second_narrow, (292.0, 118.0));
+        assert_eq!(second_narrow, (292.0, 78.0));
     }
 
     #[test]
