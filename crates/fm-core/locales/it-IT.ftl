@@ -83,6 +83,8 @@ free-of = liberi su
 clipboard-copy-tag = Copiati
 clipboard-cut-tag = Tagliati
 transferring = Trasferimento...
+syncing-device = Sincronizzazione dispositivo... Non rimuovere ancora
+device-synced-safe = Dispositivo sincronizzato (rimozione sicura)
 
 # Operazioni sui file e finestre
 new-folder = Nuova Cartella

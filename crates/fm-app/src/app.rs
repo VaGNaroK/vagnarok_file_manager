@@ -717,6 +717,7 @@ pub enum Message {
     },
     CancelTransfer,
     TransferProgress(JobProgress),
+    DismissDeviceSyncNotice(u64),
     FileOpFinished {
         result: Result<(), FsError>,
         select_after: Option<PathBuf>,
@@ -1069,7 +1070,10 @@ pub struct App {
     pub clipboard: Option<ClipboardTransfer>,
     pub next_job_id: u64,
     pub active_transfer: Option<JobProgress>,
+    pub active_transfer_dest: Option<PathBuf>,
     pub transfer_cancel: Option<CancellationToken>,
+    pub device_sync_notice: Option<CompactString>,
+    pub device_sync_seq: u64,
     pub pending_select_path: Option<PathBuf>,
     pub pending_select_paths: Vec<PathBuf>,
     pub marquee_base_selection: HashSet<EntryId>,
@@ -1294,7 +1298,10 @@ impl App {
             clipboard: None,
             next_job_id: 1,
             active_transfer: None,
+            active_transfer_dest: None,
             transfer_cancel: None,
+            device_sync_notice: None,
+            device_sync_seq: 0,
             pending_select_path: None,
             pending_select_paths: Vec::new(),
             marquee_base_selection: HashSet::new(),
@@ -3928,7 +3935,8 @@ impl App {
                     return Task::none();
                 }
                 match &progress.state {
-                    JobState::Running => {
+                    JobState::Running | JobState::Syncing => {
+                        self.device_sync_notice = None;
                         self.active_transfer = Some(progress);
                         Task::none()
                     }
@@ -3936,20 +3944,30 @@ impl App {
                         self.active_transfer = None;
                         self.transfer_cancel = None;
                         self.status_notice = None;
-                        self.refresh_visible_panes()
+                        let dest = self.active_transfer_dest.take();
+                        let sync_task = self.set_device_synced_notice(dest.as_deref());
+                        Task::batch([self.refresh_visible_panes(), sync_task])
                     }
                     JobState::Cancelled => {
                         self.active_transfer = None;
+                        self.active_transfer_dest = None;
                         self.transfer_cancel = None;
                         self.refresh_visible_panes()
                     }
                     JobState::Failed(msg) => {
                         self.active_transfer = None;
+                        self.active_transfer_dest = None;
                         self.transfer_cancel = None;
                         self.status_notice = Some(msg.clone());
                         self.refresh_visible_panes()
                     }
                 }
+            }
+            Message::DismissDeviceSyncNotice(seq) => {
+                if self.device_sync_seq == seq {
+                    self.device_sync_notice = None;
+                }
+                Task::none()
             }
             Message::FileOpFinished {
                 result,
@@ -7720,6 +7738,8 @@ impl App {
         let cancel = CancellationToken::new();
         self.transfer_cancel = Some(cancel.clone());
 
+        self.device_sync_notice = None;
+        self.active_transfer_dest = Some(dest_dir.clone());
         self.active_transfer = Some(JobProgress {
             job_id,
             mode,
@@ -7768,6 +7788,34 @@ impl App {
         });
 
         Task::stream(transfer_stream)
+    }
+
+    pub fn set_device_synced_notice(
+        &mut self,
+        dest_dir: Option<&std::path::Path>,
+    ) -> Task<Message> {
+        let drive_label = dest_dir.and_then(|dir| {
+            self.drives
+                .iter()
+                .filter(|d| dir.starts_with(&d.mount_path))
+                .max_by_key(|d| d.mount_path.as_os_str().len())
+                .map(|d| d.label.clone())
+        });
+        let safe_text = self.strings().device_synced_safe;
+        let msg = match drive_label {
+            Some(lbl) if !lbl.is_empty() => CompactString::from(format!("{lbl} • {safe_text}")),
+            _ => CompactString::new(safe_text),
+        };
+        self.device_sync_seq += 1;
+        let seq = self.device_sync_seq;
+        self.device_sync_notice = Some(msg);
+        Task::perform(
+            async move {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                seq
+            },
+            Message::DismissDeviceSyncNotice,
+        )
     }
 
     fn maybe_load_selection_telemetry(&mut self, entry: Option<&FileEntry>) -> Task<Message> {

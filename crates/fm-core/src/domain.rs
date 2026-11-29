@@ -588,6 +588,7 @@ pub enum ConflictPolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobState {
     Running,
+    Syncing,
     Completed,
     Cancelled,
     Failed(String),

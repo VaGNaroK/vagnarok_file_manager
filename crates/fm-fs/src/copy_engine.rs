@@ -115,6 +115,7 @@ fn transfer_with_vaults_blocking(
         last_emit: None,
         cancel,
         progress_tx,
+        written_files: Vec::new(),
     };
     ctx.emit(dest_dir, JobState::Running);
 
@@ -201,6 +202,8 @@ fn transfer_with_vaults_blocking(
         }
     }
 
+    ctx.emit(dest_dir, JobState::Syncing);
+    sync_destination_storage(dest_dir, &ctx.written_files);
     ctx.emit(dest_dir, JobState::Completed);
     Ok(())
 }
@@ -265,6 +268,7 @@ fn export_vault_tree_to_host(
                 let written =
                     vaults.export_file_to_host(vault_root, &full_rel, &sub_host, ctx.cancel)?;
                 ctx.bytes_done = ctx.bytes_done.saturating_add(written);
+                ctx.record_written_file(&sub_host);
             }
             ctx.items_done += 1;
             ctx.emit(&sub_host, JobState::Running);
@@ -273,6 +277,7 @@ fn export_vault_tree_to_host(
     } else {
         let written = vaults.export_file_to_host(vault_root, rel_src, host_target, ctx.cancel)?;
         ctx.bytes_done = ctx.bytes_done.saturating_add(written);
+        ctx.record_written_file(host_target);
         ctx.items_done += 1;
         ctx.emit(host_target, JobState::Running);
         Ok(())
@@ -289,9 +294,16 @@ struct TransferContext<'a> {
     last_emit: Option<Instant>,
     cancel: &'a CancellationToken,
     progress_tx: &'a UnboundedSender<JobProgress>,
+    written_files: Vec<PathBuf>,
 }
 
 impl TransferContext<'_> {
+    fn record_written_file(&mut self, path: &Path) {
+        if self.written_files.len() < 512 {
+            self.written_files.push(path.to_path_buf());
+        }
+    }
+
     fn emit(&mut self, current_item: &Path, state: JobState) {
         let is_terminal = !matches!(state, JobState::Running);
         let now = Instant::now();
@@ -343,6 +355,7 @@ fn transfer_blocking(
         last_emit: None,
         cancel,
         progress_tx,
+        written_files: Vec::new(),
     };
 
     ctx.emit(dest_dir, JobState::Running);
@@ -364,6 +377,8 @@ fn transfer_blocking(
         }
     }
 
+    ctx.emit(dest_dir, JobState::Syncing);
+    sync_destination_storage(dest_dir, &ctx.written_files);
     ctx.emit(dest_dir, JobState::Completed);
     Ok(())
 }
@@ -461,6 +476,7 @@ fn copy_tree(
     }
 
     copy_single_file(src, dst, ctx)?;
+    ctx.record_written_file(dst);
     ctx.items_done += 1;
     ctx.emit(dst, JobState::Running);
     Ok(())
@@ -604,6 +620,35 @@ fn copy_single_file(src: &Path, dst: &Path, ctx: &mut TransferContext<'_>) -> Re
 
     let _ = total_written;
     out_file.flush().map_err(|e| map_io_err(dst, e))
+}
+
+/// Força a descarga dos buffers do sistema operacional para o hardware de destino (pendrive/HD/SSD).
+pub fn sync_destination_storage(dest_dir: &Path, written_files: &[PathBuf]) {
+    let _ = dest_dir;
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(dir_file) = std::fs::File::open(dest_dir)
+            && rustix::fs::syncfs(&dir_file).is_ok()
+        {
+            return;
+        }
+    }
+    for file_path in written_files {
+        let mut opts = OpenOptions::new();
+        opts.write(true);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            opts.share_mode(0x7);
+        }
+        if let Ok(file) = opts.open(file_path) {
+            let _ = file.sync_all();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    if let Ok(dir_file) = std::fs::File::open(dest_dir) {
+        let _ = dir_file.sync_all();
+    }
 }
 
 fn remove_source_tree(path: &Path) -> Result<(), FsError> {
@@ -759,13 +804,18 @@ mod tests {
                 "world!"
             );
 
+            let mut saw_syncing = false;
             let mut saw_completed = false;
             while let Ok(p) = rx.try_recv() {
+                if p.state == JobState::Syncing {
+                    saw_syncing = true;
+                }
                 if p.state == JobState::Completed {
                     saw_completed = true;
                 }
             }
             let _ = std::fs::remove_dir_all(&root);
+            assert!(saw_syncing);
             assert!(saw_completed);
         });
     }

@@ -83,6 +83,8 @@ free-of = livres de
 clipboard-copy-tag = Copiados
 clipboard-cut-tag = Recortados
 transferring = Transferindo...
+syncing-device = Sincronizando dispositivo... Não remova ainda
+device-synced-safe = Dispositivo sincronizado (seguro para ejetar)
 
 # Operações de arquivo e modais
 new-folder = Nova Pasta

@@ -83,6 +83,8 @@ free-of = free of
 clipboard-copy-tag = Copied
 clipboard-cut-tag = Cut
 transferring = Transferring...
+syncing-device = Syncing device... Do not unplug yet
+device-synced-safe = Device synced (safe to eject)
 
 # File operations & modals
 new-folder = New Folder

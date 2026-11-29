@@ -391,7 +391,7 @@ pub fn handle_archive_msg(app: &mut App, msg: ArchiveUiMsg) -> Task<Message> {
         ArchiveUiMsg::Progress(progress) => {
             let job_id = progress.job_id;
             match &progress.state {
-                JobState::Running => {
+                JobState::Running | JobState::Syncing => {
                     if let Some(runtime) = app.archive_jobs.get_mut(&job_id) {
                         runtime.progress = progress;
                     }
@@ -419,7 +419,11 @@ pub fn handle_archive_msg(app: &mut App, msg: ArchiveUiMsg) -> Task<Message> {
                     if dest_visible {
                         app.pending_select_path = Some(progress.output_path.clone());
                     }
-                    app.reload_matching_dir_tabs(&progress.dest_dir)
+                    let sync_notice_task = app.set_device_synced_notice(Some(&progress.dest_dir));
+                    Task::batch([
+                        app.reload_matching_dir_tabs(&progress.dest_dir),
+                        sync_notice_task,
+                    ])
                 }
                 JobState::Cancelled => {
                     app.archive_jobs.remove(&job_id);

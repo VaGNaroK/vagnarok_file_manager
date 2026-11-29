@@ -180,6 +180,8 @@ pub struct Strings {
     pub clipboard_copy_tag: &'static str,
     pub clipboard_cut_tag: &'static str,
     pub transferring: &'static str,
+    pub syncing_device: &'static str,
+    pub device_synced_safe: &'static str,
     pub prefs_title: &'static str,
     pub theme_label: &'static str,
     pub lang_label: &'static str,
@@ -968,6 +970,8 @@ impl Strings {
         let clipboard_copy_tag = resolve("clipboard-copy-tag");
         let clipboard_cut_tag = resolve("clipboard-cut-tag");
         let transferring = resolve("transferring");
+        let syncing_device = resolve("syncing-device");
+        let device_synced_safe = resolve("device-synced-safe");
         let prefs_title = resolve("prefs-title");
         let theme_label = resolve("theme-label");
         let lang_label = resolve("lang-label");
@@ -1549,6 +1553,8 @@ impl Strings {
             clipboard_copy_tag,
             clipboard_cut_tag,
             transferring,
+            syncing_device,
+            device_synced_safe,
             prefs_title,
             theme_label,
             lang_label,

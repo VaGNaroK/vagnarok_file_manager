@@ -1,9 +1,11 @@
-use fm_core::{ArchiveJobKind, CopyMode, Strings, TabState, format_bytes};
+use fm_core::{ArchiveJobKind, CopyMode, JobState, Strings, TabState, format_bytes};
 use fm_theme::{FONT_MONO, FONT_UI, Spacing, ThemePalette, styles};
 use iced::Alignment::Center;
 use iced::widget::{Space, button, container, row, space, text};
 use iced::{Color, Element, Length, Padding};
-use lucide_icons::iced::{icon_file_archive, icon_maximize_2, icon_search, icon_x};
+use lucide_icons::iced::{
+    icon_file_archive, icon_hard_drive, icon_maximize_2, icon_search, icon_shield_check, icon_x,
+};
 
 use crate::app::{App, Message};
 use crate::archive_jobs::ArchiveUiMsg;
@@ -266,16 +268,58 @@ pub fn view<'a>(
         right = right.push(dup_pill);
     }
     if let Some(job) = &app.active_transfer {
-        right = right.push(
-            text(format!(
-                "{} {}",
-                strings.transferring,
-                format_transfer_summary(job.bytes_done, job.bytes_total)
-            ))
-            .size(11)
-            .font(FONT_MONO)
-            .color(palette.accent_primary),
-        );
+        if job.state == JobState::Syncing {
+            let amber = Color::from_rgb8(217, 119, 6);
+            let sync_pill = container(
+                row![
+                    icon_hard_drive().size(12).color(amber),
+                    text(strings.syncing_device)
+                        .size(11)
+                        .font(FONT_MONO)
+                        .color(amber),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .padding([2, 8])
+            .style(move |_| {
+                styles::panel_surface(Color { a: 0.12, ..amber }, Color { a: 0.35, ..amber }, 6.0)
+            });
+            right = right.push(sync_pill);
+        } else {
+            right = right.push(
+                text(format!(
+                    "{} {}",
+                    strings.transferring,
+                    format_transfer_summary(job.bytes_done, job.bytes_total)
+                ))
+                .size(11)
+                .font(FONT_MONO)
+                .color(palette.accent_primary),
+            );
+        }
+    } else if let Some(sync_msg) = &app.device_sync_notice {
+        let green = Color::from_rgb8(16, 185, 129);
+        let synced_pill = container(
+            row![
+                icon_shield_check().size(12).color(green),
+                text(sync_msg.as_str())
+                    .size(11)
+                    .font(FONT_MONO)
+                    .color(green),
+                button(icon_x().size(11).color(green))
+                    .padding([1, 4])
+                    .style(styles::ghost_button(palette, 4.0))
+                    .on_press(Message::DismissDeviceSyncNotice(app.device_sync_seq)),
+            ]
+            .spacing(6)
+            .align_y(Center),
+        )
+        .padding([2, 8])
+        .style(move |_| {
+            styles::panel_surface(Color { a: 0.12, ..green }, Color { a: 0.32, ..green }, 6.0)
+        });
+        right = right.push(synced_pill);
     } else if let Some(clip) = &app.clipboard {
         let tag = match clip.mode {
             CopyMode::Copy => strings.clipboard_copy_tag,

@@ -83,6 +83,8 @@ free-of = frei von
 clipboard-copy-tag = Kopiert
 clipboard-cut-tag = Ausgeschnitten
 transferring = Übertrage...
+syncing-device = Gerät wird synchronisiert... Noch nicht entfernen
+device-synced-safe = Gerät synchronisiert (sicher zu entfernen)
 
 # Dateioperationen & Dialoge
 new-folder = Neuer Ordner

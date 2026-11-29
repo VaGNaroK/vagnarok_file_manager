@@ -83,6 +83,8 @@ free-of = libres sur
 clipboard-copy-tag = Copiés
 clipboard-cut-tag = Coupés
 transferring = Transfert en cours...
+syncing-device = Synchronisation du périphérique... Ne pas éjecter
+device-synced-safe = Périphérique synchronisé (éjection sûre)
 
 # Opérations sur fichiers et fenêtres
 new-folder = Nouveau Dossier
