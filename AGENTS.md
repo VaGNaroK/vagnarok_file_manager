@@ -45,6 +45,7 @@ Antes de propor alterações ou escrever código, leia os documentos abaixo na o
 
 ## 4. Fluxo Git Obrigatório
 
+* **Atualização contínua do `CHANGELOG.md`**: Em toda nova funcionalidade, correção ou mudança relevante no aplicativo, atualize a seção `## [Não lançado]` do `CHANGELOG.md` antes de concluir o commit (mantendo o histórico sempre sincronizado entre releases).
 * **Commit após cada mudança**: Sempre que alterações válidas forem concluídas e verificadas, realize o `git commit` correspondente imediatamente (padrão Conventional Commits), exceto se o usuário solicitar explicitamente que fique sem commit.
 * **Aviso ao usuário**: Toda resposta após modificações no repositório deve informar explicitamente o hash curto, a mensagem e os arquivos do(s) commit(s) realizado(s).
 
