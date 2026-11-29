@@ -916,9 +916,14 @@ impl VaultSessionManager {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "vault_item".to_owned());
-        let dir =
-            std::env::temp_dir().join(format!("vagnarok_vault_open_{vid}_{}", std::process::id()));
+        let dir = resolve_vault_staging_base_dir()
+            .join(format!("vagnarok_vault_open_{vid}_{}", std::process::id()));
         std::fs::create_dir_all(&dir).map_err(|e| map_io(&dir, e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
         let staged = dir.join(format!("{}_{}", random_hex_id(), file_name));
         self.export_file_to_host(vault_root, rel_path, &staged, &CancellationToken::new())?;
         if let Ok(mut guard) = self.staged_files.lock() {
@@ -1282,6 +1287,17 @@ fn open_shared_read_file(path: &Path) -> Result<File, FsError> {
     opts.open(path).map_err(|e| map_io(path, e))
 }
 
+fn resolve_vault_staging_base_dir() -> PathBuf {
+    if std::env::var_os("FLATPAK_ID").is_some()
+        && let Some(dirs) = directories::BaseDirs::new()
+    {
+        // Dentro do Flatpak, `/tmp` fica isolado no container; `$XDG_CACHE_HOME`
+        // (~/.var/app/<id>/cache) compartilha o mesmo caminho real com o host (--filesystem=host).
+        return dirs.cache_dir().join("vault-stage");
+    }
+    std::env::temp_dir()
+}
+
 fn wipe_and_remove_file(path: &Path) {
     if let Ok(meta) = std::fs::metadata(path)
         && let Ok(mut f) = OpenOptions::new().write(true).open(path)
@@ -1291,6 +1307,9 @@ fn wipe_and_remove_file(path: &Path) {
         let _ = f.flush();
     }
     let _ = std::fs::remove_file(path);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::remove_dir(parent);
+    }
 }
 
 fn random_hex_id() -> String {
