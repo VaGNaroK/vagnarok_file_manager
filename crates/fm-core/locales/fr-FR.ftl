@@ -656,6 +656,7 @@ vault-autolock-close = À la fermeture
 vault-create-btn = Créer un coffre protégé
 vault-lock-all-action = Verrouiller tous les coffres
 vault-metadata-hidden = Masqué jusqu'au déverrouillage
+vault-props-locked-notice = La taille, le contenu, les dates et les permissions restent masqués tant que ce coffre est verrouillé.
 vault-ram-session-note = Session isolée en RAM : aucun cache disque (redb) ni historique récent.
 name-exists-dir = Un dossier nommé « {$name} » existe déjà dans ce répertoire.
 name-exists-file = Un fichier nommé « {$name} » existe déjà dans ce répertoire (fichiers et dossiers ne peuvent pas porter exactement le même nom).

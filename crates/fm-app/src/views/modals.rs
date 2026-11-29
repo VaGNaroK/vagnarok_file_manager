@@ -483,6 +483,7 @@ pub fn properties_window_view<'a>(
     let is_dir = entry.kind.is_dir_like();
     let is_multi = props.is_multi();
     let is_archive = props.is_archive();
+    let is_locked_vault = props.is_locked_vault();
     let dirty = props.is_dirty();
 
     // 1. Cabeçalho arrastável da janela flutuante
@@ -585,6 +586,18 @@ pub fn properties_window_view<'a>(
         PropertiesTab::General => {
             properties_general_tab(app, win_id, props, palette, strings, is_dir)
         }
+        PropertiesTab::Security
+        | PropertiesTab::History
+        | PropertiesTab::Metadata
+        | PropertiesTab::Permissions
+            if is_locked_vault =>
+        {
+            let vault_root = props
+                .locked_vault_root
+                .as_deref()
+                .unwrap_or(entry.path.as_path());
+            properties_locked_vault_card(vault_root, palette, strings)
+        }
         PropertiesTab::Security => properties_security_tab(props, palette, strings, is_dir),
         PropertiesTab::History => properties_history_tab(props, palette, strings),
         PropertiesTab::Metadata => properties_metadata_tab(props, palette, strings, is_dir),
@@ -593,7 +606,19 @@ pub fn properties_window_view<'a>(
     };
 
     // 4. Rodapé (Confirmar | Cancelar | Aplicar)
-    let status_hint: Element<'a, Message> = if is_archive {
+    let status_hint: Element<'a, Message> = if is_locked_vault {
+        let amber = Color::from_rgb8(217, 119, 6);
+        row![
+            icon_lock().size(12).color(amber),
+            text(strings.vault_locked_label)
+                .size(11)
+                .font(FONT_UI_SEMIBOLD)
+                .color(amber),
+        ]
+        .spacing(6)
+        .align_y(Center)
+        .into()
+    } else if is_archive {
         text(strings.prop_archive_notice)
             .size(11)
             .font(FONT_UI)
@@ -669,7 +694,14 @@ pub fn properties_window_view<'a>(
     .interaction(mouse::Interaction::ResizingDiagonallyDown)
     .on_press(Message::StartPropertiesResize(win_id));
 
-    let footer_buttons = if is_multi {
+    let close_only_btn = button(text(strings.close).size(12).font(FONT_UI_SEMIBOLD))
+        .padding([7, 16])
+        .style(styles::pill_secondary_button(palette))
+        .on_press(Message::ClosePropertiesWindow(win_id));
+
+    let footer_buttons = if is_locked_vault {
+        row![close_only_btn].spacing(8)
+    } else if is_multi {
         row![confirm_btn].spacing(8)
     } else {
         row![confirm_btn, cancel_btn, apply_btn].spacing(8)
@@ -730,6 +762,63 @@ fn grip_dot<'a>(palette: ThemePalette) -> Element<'a, Message> {
         .into()
 }
 
+fn properties_locked_vault_card<'a>(
+    vault_root: &Path,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    let amber = Color::from_rgb8(217, 119, 6);
+    let unlock_target = vault_root.to_path_buf();
+    container(
+        column![
+            container(icon_lock().size(28).color(amber))
+                .width(Length::Fixed(56.0))
+                .height(Length::Fixed(56.0))
+                .align_x(Center)
+                .align_y(Center)
+                .style(move |_| styles::panel_surface(
+                    Color { a: 0.14, ..amber },
+                    Color { a: 0.38, ..amber },
+                    14.0,
+                )),
+            text(strings.vault_locked_label)
+                .size(15)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.text_primary),
+            text(strings.vault_props_locked_notice)
+                .size(12.5)
+                .font(FONT_UI)
+                .color(palette.text_secondary),
+            text(strings.vault_ram_session_note)
+                .size(11.5)
+                .font(FONT_UI)
+                .color(palette.text_muted),
+            button(
+                row![
+                    icon_lock().size(13),
+                    text(strings.vault_unlock_btn)
+                        .size(12.5)
+                        .font(FONT_UI_SEMIBOLD),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .padding([8, 16])
+            .style(styles::pill_primary_button(palette))
+            .on_press(Message::NavigateTo(unlock_target)),
+        ]
+        .spacing(12)
+        .align_x(Center)
+        .max_width(400),
+    )
+    .width(Length::Fill)
+    .padding(24)
+    .align_x(Center)
+    .align_y(Center)
+    .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 12.0))
+    .into()
+}
+
 fn properties_general_tab<'a>(
     app: &'a App,
     win_id: window::Id,
@@ -742,6 +831,7 @@ fn properties_general_tab<'a>(
     let multi = props.multi.as_ref();
     let is_multi = multi.is_some();
     let is_archive = props.is_archive();
+    let is_locked_vault = props.is_locked_vault();
     let hero_icon: Element<'a, Message> = if let Some(m) = multi {
         if m.file_count == 0 {
             icon_folder().size(28).color(palette.accent_primary).into()
@@ -775,7 +865,7 @@ fn properties_general_tab<'a>(
             .color(palette.text_primary)
             .wrapping(text::Wrapping::None)
             .into()
-    } else if is_archive {
+    } else if is_archive || is_locked_vault {
         text(sanitize_single_line(entry.name.as_str()))
             .size(16)
             .font(FONT_UI_SEMIBOLD)
@@ -841,23 +931,29 @@ fn properties_general_tab<'a>(
         } else {
             strings.format_files_count(m.file_count)
         }
+    } else if is_locked_vault {
+        strings.vault_locked_label.to_owned()
     } else {
         strings.describe_entry_kind(entry)
     };
-    let mime_desc = props
-        .telemetry
-        .as_ref()
-        .and_then(|t| t.mime_type.as_ref())
-        .map(|m| m.to_string())
-        .unwrap_or_else(|| {
-            if is_dir {
-                "inode/directory".to_owned()
-            } else if let Some(ext) = &entry.extension {
-                format!(".{}", ext.to_ascii_lowercase())
-            } else {
-                "application/octet-stream".to_owned()
-            }
-        });
+    let mime_desc = if is_locked_vault {
+        strings.vault_metadata_hidden.to_owned()
+    } else {
+        props
+            .telemetry
+            .as_ref()
+            .and_then(|t| t.mime_type.as_ref())
+            .map(|m| m.to_string())
+            .unwrap_or_else(|| {
+                if is_dir {
+                    "inode/directory".to_owned()
+                } else if let Some(ext) = &entry.extension {
+                    format!(".{}", ext.to_ascii_lowercase())
+                } else {
+                    "application/octet-stream".to_owned()
+                }
+            })
+    };
 
     let parent_path = multi
         .map(|m| m.common_parent.as_path())
@@ -868,7 +964,9 @@ fn properties_general_tab<'a>(
         .unwrap_or_else(|| entry.path.clone());
 
     let uses_recursive_size = is_dir || is_multi;
-    let (size_short, size_exact, size_ratio): (String, String, f32) = if uses_recursive_size {
+    let (size_short, size_exact, size_ratio): (String, String, f32) = if is_locked_vault {
+        (strings.vault_metadata_hidden.to_owned(), String::new(), 0.0)
+    } else if uses_recursive_size {
         if props.size_loading {
             (strings.prop_calculating.to_owned(), String::new(), 0.35)
         } else if let Some(sz) = props.recursive_size {
@@ -1017,7 +1115,9 @@ fn properties_general_tab<'a>(
     .width(Length::FillPortion(1));
 
     let make_contents_and_free = || {
-        let contents_text = if props.size_loading {
+        let contents_text = if is_locked_vault {
+            strings.vault_metadata_hidden.to_owned()
+        } else if props.size_loading {
             strings.prop_calculating.to_owned()
         } else if let Some(sz) = props.recursive_size {
             let prefix = if sz.truncated { ">" } else { "" };
@@ -1129,7 +1229,8 @@ fn properties_general_tab<'a>(
                 .padding([6, 8])
                 .style(styles::pill_secondary_button(palette))
                 .on_press_maybe(
-                    (!is_archive).then(|| Message::PropertiesOpenDefault(entry.path.clone()))
+                    (!is_archive && !is_locked_vault)
+                        .then(|| Message::PropertiesOpenDefault(entry.path.clone())),
                 ),
         ]
         .spacing(10)
@@ -1164,20 +1265,30 @@ fn properties_general_tab<'a>(
     }
 
     // Linha do tempo de timestamps (3 nós verticais)
-    let created_val = entry
-        .created_at
-        .map(|t| strings.format_timestamp_short(t))
-        .unwrap_or_else(|| "—".to_owned());
-    let modified_val = entry
-        .modified_at
-        .map(|t| strings.format_timestamp_short(t))
-        .unwrap_or_else(|| "—".to_owned());
-    let accessed_val = props
-        .extra
-        .as_ref()
-        .and_then(|e| e.accessed_at)
-        .map(|t| strings.format_timestamp_short(t))
-        .unwrap_or_else(|| "—".to_owned());
+    let (created_val, modified_val, accessed_val) = if is_locked_vault {
+        (
+            strings.vault_metadata_hidden.to_owned(),
+            strings.vault_metadata_hidden.to_owned(),
+            strings.vault_metadata_hidden.to_owned(),
+        )
+    } else {
+        (
+            entry
+                .created_at
+                .map(|t| strings.format_timestamp_short(t))
+                .unwrap_or_else(|| "—".to_owned()),
+            entry
+                .modified_at
+                .map(|t| strings.format_timestamp_short(t))
+                .unwrap_or_else(|| "—".to_owned()),
+            props
+                .extra
+                .as_ref()
+                .and_then(|e| e.accessed_at)
+                .map(|t| strings.format_timestamp_short(t))
+                .unwrap_or_else(|| "—".to_owned()),
+        )
+    };
 
     let timeline_node =
         |dot_color: Color, label: &'a str, val: String, connect_top: bool, connect_bottom: bool| {
@@ -1253,44 +1364,84 @@ fn properties_general_tab<'a>(
     .width(Length::Fill)
     .padding([2, 8]);
 
-    // Propriedades Rápidas + Configurações Avançadas
-    let quick_bar = row![
-        text(strings.prop_quick_props)
-            .size(12)
-            .font(FONT_UI)
-            .color(palette.text_muted),
-        quick_toggle_pill(
-            strings.prop_readonly,
-            props.readonly_draft,
-            !is_archive && !props.applying,
-            palette,
-            Message::PropertiesToggleReadonly(win_id),
-        ),
-        quick_toggle_pill(
-            strings.prop_hidden,
-            props.hidden_draft,
-            !is_archive && !props.applying,
-            palette,
-            Message::PropertiesToggleHidden(win_id),
-        ),
-        space::horizontal(),
-        button(
+    // Propriedades Rápidas + Configurações Avançadas (ou aviso de cofre bloqueado)
+    let quick_bar: Element<'a, Message> = if is_locked_vault {
+        let amber = Color::from_rgb8(217, 119, 6);
+        let unlock_target = props
+            .locked_vault_root
+            .clone()
+            .unwrap_or_else(|| entry.path.clone());
+        container(
             row![
-                icon_settings().size(13),
-                text(strings.prop_advanced_settings).size(12),
+                icon_lock().size(14).color(amber),
+                text(strings.vault_props_locked_notice)
+                    .size(11.5)
+                    .font(FONT_UI)
+                    .color(palette.text_primary),
+                space::horizontal(),
+                button(
+                    row![
+                        icon_lock().size(12),
+                        text(strings.vault_unlock_btn)
+                            .size(12)
+                            .font(FONT_UI_SEMIBOLD),
+                    ]
+                    .spacing(6)
+                    .align_y(Center),
+                )
+                .padding([6, 12])
+                .style(styles::pill_primary_button(palette))
+                .on_press(Message::NavigateTo(unlock_target)),
             ]
-            .spacing(6)
+            .spacing(10)
             .align_y(Center),
         )
-        .padding([6, 12])
-        .style(styles::pill_secondary_button(palette))
-        .on_press(Message::PropertiesSelectTab(
-            win_id,
-            PropertiesTab::Permissions
-        )),
-    ]
-    .spacing(10)
-    .align_y(Center);
+        .width(Length::Fill)
+        .padding([8, 10])
+        .style(move |_| {
+            styles::panel_surface(Color { a: 0.10, ..amber }, Color { a: 0.30, ..amber }, 8.0)
+        })
+        .into()
+    } else {
+        row![
+            text(strings.prop_quick_props)
+                .size(12)
+                .font(FONT_UI)
+                .color(palette.text_muted),
+            quick_toggle_pill(
+                strings.prop_readonly,
+                props.readonly_draft,
+                !is_archive && !props.applying,
+                palette,
+                Message::PropertiesToggleReadonly(win_id),
+            ),
+            quick_toggle_pill(
+                strings.prop_hidden,
+                props.hidden_draft,
+                !is_archive && !props.applying,
+                palette,
+                Message::PropertiesToggleHidden(win_id),
+            ),
+            space::horizontal(),
+            button(
+                row![
+                    icon_settings().size(13),
+                    text(strings.prop_advanced_settings).size(12),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .padding([6, 12])
+            .style(styles::pill_secondary_button(palette))
+            .on_press(Message::PropertiesSelectTab(
+                win_id,
+                PropertiesTab::Permissions
+            )),
+        ]
+        .spacing(10)
+        .align_y(Center)
+        .into()
+    };
 
     column![
         hero_box,

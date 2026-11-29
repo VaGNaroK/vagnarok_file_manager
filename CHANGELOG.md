@@ -61,6 +61,10 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Aumento da altura da barra (`NAVBAR_HEIGHT`) e da área clicável dos botões de navegação, Home, segmentos do caminho, setas de submenu (`>`) e `Ctrl+L`.
 
 ### Corrigido
+- **Privacidade de metadados na janela de Propriedades de cofres bloqueados**:
+  - Ao abrir **Propriedades** em uma pasta `.vault` bloqueada, a janela não executa mais varredura de tamanho, leitura de `extra_info`, telemetria ou ACL NTFS e oculta completamente **Tamanho**, **Conteúdo**, **MIME**, datas (**Criado**, **Modificado**, **Acessado**), permissões (`drwxr-xr-x`, dono/grupo, ACL NTFS) e edição de atributos nas abas **Geral**, **Segurança**, **Histórico**, **Metadados** e **Permissões**, exibindo o aviso de cofre bloqueado com ação direta para **Desbloquear Cofre**.
+  - Em cofres **desbloqueados**, a aba **Geral** passa a calcular tamanho lógico e contagem real de itens a partir do índice descriptografado em RAM (`VaultSessionManager::logical_recursive_size`) sem gravar no cache `redb`, e `compute_paths_size_cached` passou a ignorar subpastas `.vault` aninhadas ao calcular pastas pai.
+  - Sincronização em tempo real do ciclo de vida: desbloquear um cofre atualiza automaticamente janelas de Propriedades abertas para aquela raiz, enquanto bloquear (manualmente ou por auto-lock) fecha janelas de itens internos e purga da RAM todos os metadados da raiz `.vault`.
 - **Progresso em tempo real e proteção contra exclusão acidental de cofres `.vault`**:
   - Transferências envolvendo cofres (Host ↔ Cofre e Cofre ↔ Cofre) agora medem o total de bytes antecipadamente e emitem progresso em *streaming* a cada chunk de `64 KiB` criptografado/descriptografado, animando a barra de progresso no topo e a contagem crescente de megabytes antes do estado `Syncing`.
   - Cofres `.vault` **bloqueados** ou que contenham **arquivos criptografados** não podem mais ser excluídos nem enviados para a Lixeira diretamente pelo gerenciador (incluindo tentativas de excluir uma pasta pai que contenha um cofre protegido), retornando `FsError::VaultProtected` com aviso explícito no rodapé.

@@ -656,6 +656,7 @@ vault-autolock-close = On close
 vault-create-btn = Create Encrypted Vault
 vault-lock-all-action = Lock all vaults
 vault-metadata-hidden = Hidden until unlocked
+vault-props-locked-notice = Size, contents, timestamps, and permissions stay hidden while this vault is locked.
 vault-ram-session-note = Isolated RAM session: no disk cache (redb) or recent files trace.
 name-exists-dir = A folder named "{$name}" already exists in this directory.
 name-exists-file = A file named "{$name}" already exists in this directory (files and folders cannot share the exact same name).

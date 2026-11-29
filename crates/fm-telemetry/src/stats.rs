@@ -40,6 +40,9 @@ pub async fn count_direct_children_cached(
             if cancel.is_cancelled() {
                 break;
             }
+            if fm_core::is_inside_vault_path(&dir) {
+                continue;
+            }
             let mtime = mtime_nanos(&dir);
             if let Some(c) = &cache
                 && mtime > 0
@@ -48,7 +51,7 @@ pub async fn count_direct_children_cached(
                 results.push((dir, cached));
                 continue;
             }
-            if cancel.is_cancelled() || fm_core::is_inside_vault_path(&dir) {
+            if cancel.is_cancelled() {
                 continue;
             }
             let Ok(iter) = std::fs::read_dir(&dir) else {
@@ -270,6 +273,9 @@ pub async fn compute_paths_size_cached(
                 if cancel.is_cancelled() {
                     return None;
                 }
+                if fm_core::is_inside_vault_path(&dir) {
+                    continue;
+                }
                 let Ok(iter) = std::fs::read_dir(&dir) else {
                     continue;
                 };
@@ -470,6 +476,35 @@ mod tests {
             ))
             .is_none()
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn compute_paths_size_skips_nested_vault_internals() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!("vagnarok_vault_skip_rsize_{nanos}"));
+        let vault_dir = root.join("Sigiloso.vault");
+        let blobs_dir = vault_dir.join(fm_core::VAULT_BLOBS_DIRNAME);
+        std::fs::create_dir_all(&blobs_dir).expect("create vault dirs");
+        std::fs::write(vault_dir.join(fm_core::VAULT_META_FILENAME), b"meta").expect("write meta");
+        std::fs::write(blobs_dir.join("abcdef.vgn"), vec![9u8; 4096]).expect("write blob");
+        std::fs::write(root.join("publico.txt"), vec![1u8; 75]).expect("write public file");
+
+        let rt = tokio::runtime::Runtime::new().expect("create runtime");
+        // Pasta pai conta o diretório do cofre como 1 entrada, sem varrer `blobs/*.vgn` nem somar seus bytes.
+        let parent_stats = rt
+            .block_on(compute_paths_size_cached(
+                vec![root.clone()],
+                None,
+                CancellationToken::new(),
+            ))
+            .expect("parent stats");
+        assert_eq!(parent_stats.total_bytes, 75);
+        assert_eq!(parent_stats.item_count, 2);
 
         let _ = std::fs::remove_dir_all(&root);
     }

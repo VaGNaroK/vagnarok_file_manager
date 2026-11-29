@@ -159,6 +159,7 @@ pub struct Strings {
     pub vault_create_btn: &'static str,
     pub vault_lock_all_action: &'static str,
     pub vault_metadata_hidden: &'static str,
+    pub vault_props_locked_notice: &'static str,
     pub vault_ram_session_note: &'static str,
     pub searching: &'static str,
     pub computing_hash: &'static str,
@@ -973,6 +974,7 @@ impl Strings {
         let vault_create_btn = resolve("vault-create-btn");
         let vault_lock_all_action = resolve("vault-lock-all-action");
         let vault_metadata_hidden = resolve("vault-metadata-hidden");
+        let vault_props_locked_notice = resolve("vault-props-locked-notice");
         let vault_ram_session_note = resolve("vault-ram-session-note");
         let searching = resolve("searching");
         let computing_hash = resolve("computing-hash");
@@ -1556,6 +1558,7 @@ impl Strings {
             vault_create_btn,
             vault_lock_all_action,
             vault_metadata_hidden,
+            vault_props_locked_notice,
             vault_ram_session_note,
             searching,
             computing_hash,

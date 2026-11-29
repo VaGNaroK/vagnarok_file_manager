@@ -195,6 +195,7 @@ pub struct MultiPropertiesSummary {
 pub struct PropertiesWindowState {
     pub request_id: u64,
     pub entry: FileEntry,
+    pub locked_vault_root: Option<PathBuf>,
     pub multi: Option<MultiPropertiesSummary>,
     pub telemetry: Option<SelectedFileTelemetry>,
     pub recursive_size: Option<RecursiveSize>,
@@ -233,10 +234,19 @@ impl PropertiesWindowState {
         self.multi.is_some()
     }
 
+    pub fn is_locked_vault(&self) -> bool {
+        self.locked_vault_root.is_some()
+    }
+
+    pub fn is_editable(&self) -> bool {
+        !self.is_multi() && !self.is_archive() && !self.is_locked_vault() && !self.applying
+    }
+
     pub fn supports_open_with(&self) -> bool {
         !self.is_multi()
             && !self.entry.kind.is_dir_like()
             && !self.is_archive()
+            && !self.is_locked_vault()
             && !fm_core::is_virtual_trash_path(&self.entry.path)
     }
 
@@ -245,7 +255,7 @@ impl PropertiesWindowState {
     }
 
     pub fn is_dirty(&self) -> bool {
-        if self.is_multi() || self.is_archive() {
+        if self.is_multi() || self.is_archive() || self.is_locked_vault() {
             return false;
         }
         let trimmed = self.draft_name.trim();
@@ -3226,7 +3236,8 @@ impl App {
                     self.vault_unlock_error = None;
                     self.tab_locked_vaults.retain(|_, r| r != &vault_root);
                     self.sync_unlocked_vaults_cache();
-                    self.refresh_visible_panes()
+                    let props_task = self.refresh_properties_for_unlocked_vault(&vault_root);
+                    Task::batch([self.refresh_visible_panes(), props_task])
                 }
                 Err(_) => {
                     self.vault_unlock_error = Some(vault_root);
@@ -3255,6 +3266,7 @@ impl App {
                 let mut tasks = Vec::new();
                 for root in &expired {
                     self.purge_vault_ram_caches(root);
+                    self.purge_properties_for_locked_vault(root);
                     self.mark_vault_tabs_locked(root);
                 }
                 self.sync_unlocked_vaults_cache();
@@ -4564,6 +4576,7 @@ impl App {
             } => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
                     && props.request_id == request_id
+                    && !props.is_locked_vault()
                 {
                     props.recursive_size = size;
                     props.size_loading = false;
@@ -4591,6 +4604,7 @@ impl App {
             } => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
                     && props.entry.path == path
+                    && !props.is_locked_vault()
                 {
                     let mut tel = props
                         .telemetry
@@ -4617,6 +4631,7 @@ impl App {
             } => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
                     && props.entry.path == path
+                    && !props.is_locked_vault()
                 {
                     if props.readonly_draft == props.initial_readonly {
                         props.initial_readonly = extra.is_readonly;
@@ -4644,9 +4659,7 @@ impl App {
             }
             Message::PropertiesNameChanged(window_id, val) => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
-                    && !props.is_multi()
-                    && !props.is_archive()
-                    && !props.applying
+                    && props.is_editable()
                 {
                     props.draft_name = val;
                     if props.posix_mode_draft.is_some() {
@@ -4657,9 +4670,7 @@ impl App {
             }
             Message::PropertiesToggleReadonly(window_id) => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
-                    && !props.is_multi()
-                    && !props.is_archive()
-                    && !props.applying
+                    && props.is_editable()
                 {
                     props.readonly_draft = !props.readonly_draft;
                     if let Some(mode) = &mut props.posix_mode_draft {
@@ -4675,9 +4686,7 @@ impl App {
             }
             Message::PropertiesToggleHidden(window_id) => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
-                    && !props.is_multi()
-                    && !props.is_archive()
-                    && !props.applying
+                    && props.is_editable()
                 {
                     props.hidden_draft = !props.hidden_draft;
                     if props.posix_mode_draft.is_some() {
@@ -4699,9 +4708,7 @@ impl App {
             }
             Message::PropertiesTogglePosixBit(window_id, bit) => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
-                    && !props.is_multi()
-                    && !props.is_archive()
-                    && !props.applying
+                    && props.is_editable()
                     && let Some(mode) = &mut props.posix_mode_draft
                 {
                     *mode = (*mode ^ bit) & 0o7777;
@@ -4712,9 +4719,7 @@ impl App {
             }
             Message::PropertiesSetPosixMode(window_id, next_mode) => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
-                    && !props.is_multi()
-                    && !props.is_archive()
-                    && !props.applying
+                    && props.is_editable()
                     && let Some(mode) = &mut props.posix_mode_draft
                 {
                     let masked = next_mode & 0o7777;
@@ -4726,9 +4731,7 @@ impl App {
             }
             Message::PropertiesPosixOctalChanged(window_id, raw) => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
-                    && !props.is_multi()
-                    && !props.is_archive()
-                    && !props.applying
+                    && props.is_editable()
                     && let Some(mode) = &mut props.posix_mode_draft
                 {
                     let filtered: String = raw
@@ -4746,9 +4749,7 @@ impl App {
             }
             Message::PropertiesTogglePosixRecursive(window_id) => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
-                    && !props.is_multi()
-                    && !props.is_archive()
-                    && !props.applying
+                    && props.is_editable()
                     && props.entry.kind.is_dir_like()
                 {
                     props.posix_recursive_draft = !props.posix_recursive_draft;
@@ -4757,9 +4758,7 @@ impl App {
             }
             Message::PropertiesToggleExecutable(window_id) => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
-                    && !props.is_multi()
-                    && !props.is_archive()
-                    && !props.applying
+                    && props.is_editable()
                     && !props.entry.kind.is_dir_like()
                     && let Some(mode) = &mut props.posix_mode_draft
                 {
@@ -4790,6 +4789,7 @@ impl App {
             } => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
                     && props.entry.path == path
+                    && !props.is_locked_vault()
                 {
                     props.ntfs_acl_loading = false;
                     match result {
@@ -4815,8 +4815,7 @@ impl App {
             }
             Message::PropertiesNtfsToggleEditMode(window_id) => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
-                    && !props.applying
-                    && !props.is_archive()
+                    && props.is_editable()
                 {
                     props.ntfs_edit_mode = !props.ntfs_edit_mode;
                     if !props.ntfs_edit_mode {
@@ -4832,8 +4831,7 @@ impl App {
             } => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
                     && props.ntfs_edit_mode
-                    && !props.applying
-                    && !props.is_archive()
+                    && props.is_editable()
                     && let Some(sid) = props.ntfs_selected_sid.clone()
                     && let Some(acl) = &mut props.ntfs_acl_draft
                 {
@@ -4844,8 +4842,7 @@ impl App {
             Message::PropertiesNtfsToggleInheritance(window_id) => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
                     && props.ntfs_edit_mode
-                    && !props.applying
-                    && !props.is_archive()
+                    && props.is_editable()
                     && let Some(acl) = &mut props.ntfs_acl_draft
                 {
                     acl.inheritance_enabled = !acl.inheritance_enabled;
@@ -4860,7 +4857,7 @@ impl App {
             Message::PropertiesNtfsOpenAddPrincipal(window_id) => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
                     && props.ntfs_edit_mode
-                    && !props.applying
+                    && props.is_editable()
                 {
                     props.ntfs_add_input = if props.ntfs_add_input.is_some() {
                         None
@@ -4916,7 +4913,7 @@ impl App {
             Message::PropertiesNtfsRemovePrincipal(window_id) => {
                 if let Some(props) = self.properties_windows.get_mut(&window_id)
                     && props.ntfs_edit_mode
-                    && !props.applying
+                    && props.is_editable()
                     && let Some(sid) = props.ntfs_selected_sid.clone()
                     && let Some(acl) = &mut props.ntfs_acl_draft
                 {
@@ -5153,7 +5150,16 @@ impl App {
                     Task::none()
                 }
             },
-            Message::PropertiesOpenDefault(path) => self.open_file_respecting_preference(path),
+            Message::PropertiesOpenDefault(path) => {
+                let is_locked = self
+                    .properties_windows
+                    .values()
+                    .any(|p| p.entry.path == path && p.is_locked_vault());
+                if is_locked {
+                    return self.update(Message::NavigateTo(path));
+                }
+                self.open_file_respecting_preference(path)
+            }
             Message::PropertiesOpenWithLoaded {
                 window_id,
                 path,
@@ -6598,7 +6604,17 @@ impl App {
             ));
         }
 
-        let (recursive_size, size_loading) = if is_archive {
+        let calc_paths: Vec<PathBuf> = entries
+            .iter()
+            .filter(|e| !(e.is_vault && !self.is_vault_unlocked(&e.path)))
+            .map(|e| e.path.clone())
+            .collect();
+        let all_locked_vaults = calc_paths.is_empty();
+        let locked_vault_root = all_locked_vaults.then(|| first.path.clone());
+
+        let (recursive_size, size_loading) = if all_locked_vaults {
+            (None, false)
+        } else if is_archive {
             let total_bytes: u64 = entries
                 .iter()
                 .filter(|e| !e.kind.is_dir_like())
@@ -6616,7 +6632,6 @@ impl App {
             )
         } else {
             let cancel = win_cancel.clone();
-            let calc_paths = paths.clone();
             let meta_cache = self.metadata_cache.clone();
             tasks.push(Task::perform(
                 async move {
@@ -6636,6 +6651,7 @@ impl App {
             PropertiesWindowState {
                 request_id,
                 entry: first,
+                locked_vault_root,
                 multi: Some(MultiPropertiesSummary {
                     paths,
                     dir_count,
@@ -6700,13 +6716,37 @@ impl App {
                 .cloned()
         });
         let is_archive = fm_fs::archive::is_inside_archive_path(&entry.path);
+        let is_locked_vault = entry.is_vault && !self.is_vault_unlocked(&entry.path);
+        let locked_vault_root = is_locked_vault.then(|| entry.path.clone());
+        let unlocked_vault_subpath: Option<(PathBuf, PathBuf)> = if is_locked_vault {
+            None
+        } else {
+            self.active_vault_root_for_path(&entry.path).map(|root| {
+                let rel = entry
+                    .path
+                    .strip_prefix(root)
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_default();
+                (root.to_path_buf(), rel)
+            })
+        };
+        let is_virtual_vault_child = unlocked_vault_subpath
+            .as_ref()
+            .is_some_and(|(_, rel)| !rel.as_os_str().is_empty());
+
         let needs_file_telemetry = !entry.kind.is_dir_like()
             && !is_archive
+            && !is_locked_vault
+            && !is_virtual_vault_child
             && existing_telemetry
                 .as_ref()
                 .is_none_or(|tel| tel.mime_type.is_none() || tel.sha256_full.is_none());
-        let telemetry = Some(existing_telemetry.unwrap_or_else(|| basic_file_telemetry(&entry)));
-        let size_loading = entry.kind.is_dir_like() && !is_archive;
+        let telemetry = if is_locked_vault {
+            None
+        } else {
+            Some(existing_telemetry.unwrap_or_else(|| basic_file_telemetry(&entry)))
+        };
+        let size_loading = entry.kind.is_dir_like() && !is_archive && !is_locked_vault;
 
         let initial_volume_space = self.current_tab().and_then(|t| {
             (t.current_path == entry.path)
@@ -6734,20 +6774,39 @@ impl App {
         }
 
         if size_loading {
-            let cancel = win_cancel.clone();
-            let size_dir = entry.path.clone();
-            let meta_cache = self.metadata_cache.clone();
-            tasks.push(Task::perform(
-                async move {
-                    fm_telemetry::compute_paths_size_cached(vec![size_dir], meta_cache, cancel)
+            if let Some((v_root, v_rel)) = unlocked_vault_subpath.clone() {
+                let vaults = self.vfs.vaults();
+                tasks.push(Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            vaults.logical_recursive_size(&v_root, &v_rel).ok()
+                        })
                         .await
-                },
-                move |size| Message::PropertiesFolderSizeReady {
-                    window_id: win_id,
-                    request_id,
-                    size,
-                },
-            ));
+                        .ok()
+                        .flatten()
+                    },
+                    move |size| Message::PropertiesFolderSizeReady {
+                        window_id: win_id,
+                        request_id,
+                        size,
+                    },
+                ));
+            } else {
+                let cancel = win_cancel.clone();
+                let size_dir = entry.path.clone();
+                let meta_cache = self.metadata_cache.clone();
+                tasks.push(Task::perform(
+                    async move {
+                        fm_telemetry::compute_paths_size_cached(vec![size_dir], meta_cache, cancel)
+                            .await
+                    },
+                    move |size| Message::PropertiesFolderSizeReady {
+                        window_id: win_id,
+                        request_id,
+                        size,
+                    },
+                ));
+            }
         } else if needs_file_telemetry {
             let tel_path = entry.path.clone();
             let cancel_mime = win_cancel.clone();
@@ -6808,7 +6867,7 @@ impl App {
             ));
         }
 
-        if !is_archive {
+        if !is_archive && !is_locked_vault && !is_virtual_vault_child {
             let extra_path = entry.path.clone();
             tasks.push(Task::perform(
                 async move {
@@ -6823,21 +6882,26 @@ impl App {
             ));
         }
 
-        let (initial_posix_mode, initial_readonly) = match entry.permissions {
-            PermissionsMeta::PosixMode(mode) => {
-                let perms = mode & 0o7777;
-                (Some(perms), (perms & 0o222) == 0)
+        let (initial_posix_mode, initial_readonly) = if is_locked_vault {
+            (None, false)
+        } else {
+            match entry.permissions {
+                PermissionsMeta::PosixMode(mode) => {
+                    let perms = mode & 0o7777;
+                    (Some(perms), (perms & 0o222) == 0)
+                }
+                PermissionsMeta::WinAttributes(attrs) => (None, (attrs & 0x1) != 0),
             }
-            PermissionsMeta::WinAttributes(attrs) => (None, (attrs & 0x1) != 0),
         };
         let initial_posix_octal = initial_posix_mode
             .map(|m| format!("{m:04o}"))
             .unwrap_or_default();
         let draft_name = entry.name.to_string();
-        let initial_hidden = entry.is_hidden;
+        let initial_hidden = !is_locked_vault && entry.is_hidden;
 
         let can_open_with = !entry.kind.is_dir_like()
             && !is_archive
+            && !is_locked_vault
             && !fm_core::is_virtual_trash_path(&entry.path);
         let active_tab = if initial_tab == PropertiesTab::OpenWith && !can_open_with {
             PropertiesTab::General
@@ -6850,6 +6914,7 @@ impl App {
             PropertiesWindowState {
                 request_id,
                 entry,
+                locked_vault_root,
                 multi: None,
                 telemetry,
                 recursive_size: None,
@@ -6898,6 +6963,7 @@ impl App {
         };
         if props.is_multi()
             || props.is_archive()
+            || props.is_locked_vault()
             || props.posix_mode_draft.is_some()
             || props.ntfs_acl_loading
             || props.ntfs_acl_draft.is_some()
@@ -7322,8 +7388,140 @@ impl App {
     fn lock_and_purge_vault(&mut self, vault_root: &std::path::Path) {
         self.vfs.vaults().lock_vault(vault_root);
         self.purge_vault_ram_caches(vault_root);
+        self.purge_properties_for_locked_vault(vault_root);
         self.mark_vault_tabs_locked(vault_root);
         self.sync_unlocked_vaults_cache();
+    }
+
+    /// Ao bloquear um cofre, fecha janelas de Propriedades de itens internos e purga da RAM
+    /// qualquer metadado carregado para a raiz do cofre.
+    fn purge_properties_for_locked_vault(&mut self, vault_root: &std::path::Path) {
+        let mut to_close = Vec::new();
+        let mut to_lock_root = Vec::new();
+        for (&win_id, props) in &self.properties_windows {
+            if let Some(multi) = &props.multi {
+                if multi.paths.iter().any(|p| p.starts_with(vault_root)) {
+                    to_close.push(win_id);
+                }
+            } else if props.entry.path == vault_root {
+                to_lock_root.push(win_id);
+            } else if props.entry.path.starts_with(vault_root) {
+                to_close.push(win_id);
+            }
+        }
+        for win_id in to_close {
+            self.close_properties_window_state(win_id);
+        }
+        for win_id in to_lock_root {
+            if let Some(props) = self.properties_windows.get_mut(&win_id) {
+                if let Some(cancel) = props.cancel.take() {
+                    cancel.cancel();
+                }
+                props.locked_vault_root = Some(vault_root.to_path_buf());
+                props.telemetry = None;
+                props.recursive_size = None;
+                props.size_loading = false;
+                props.extra = None;
+                props.draft_name = props.entry.name.to_string();
+                props.readonly_draft = false;
+                props.initial_readonly = false;
+                props.hidden_draft = false;
+                props.initial_hidden = false;
+                props.posix_mode_draft = None;
+                props.initial_posix_mode = None;
+                props.posix_octal_draft.clear();
+                props.posix_recursive_draft = false;
+                props.ntfs_acl_loading = false;
+                props.ntfs_acl_initial = None;
+                props.ntfs_acl_draft = None;
+                props.ntfs_selected_sid = None;
+                props.ntfs_edit_mode = false;
+                props.ntfs_add_input = None;
+            }
+        }
+    }
+
+    /// Ao desbloquear um cofre, reativa automaticamente qualquer janela de Propriedades aberta
+    /// para aquela raiz `.vault` e carrega estatísticas lógicas em RAM + metadados.
+    fn refresh_properties_for_unlocked_vault(
+        &mut self,
+        vault_root: &std::path::Path,
+    ) -> Task<Message> {
+        let matching_ids: Vec<window::Id> = self
+            .properties_windows
+            .iter()
+            .filter(|(_, props)| {
+                !props.is_multi() && props.locked_vault_root.as_deref() == Some(vault_root)
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        let mut tasks = Vec::new();
+        for win_id in matching_ids {
+            let next_req = self.next_properties_req_id();
+            let mut needs_ntfs = false;
+            let mut extra_path = None;
+            if let Some(props) = self.properties_windows.get_mut(&win_id) {
+                props.request_id = next_req;
+                props.locked_vault_root = None;
+                props.telemetry = Some(basic_file_telemetry(&props.entry));
+                props.size_loading = true;
+                props.recursive_size = None;
+                props.cancel = Some(CancellationToken::new());
+                let (posix_mode, readonly) = match props.entry.permissions {
+                    PermissionsMeta::PosixMode(mode) => {
+                        let perms = mode & 0o7777;
+                        (Some(perms), (perms & 0o222) == 0)
+                    }
+                    PermissionsMeta::WinAttributes(attrs) => (None, (attrs & 0x1) != 0),
+                };
+                props.initial_posix_mode = posix_mode;
+                props.posix_mode_draft = posix_mode;
+                props.posix_octal_draft =
+                    posix_mode.map(|m| format!("{m:04o}")).unwrap_or_default();
+                props.initial_readonly = readonly;
+                props.readonly_draft = readonly;
+                props.initial_hidden = props.entry.is_hidden;
+                props.hidden_draft = props.entry.is_hidden;
+                needs_ntfs = props.active_tab == PropertiesTab::Permissions;
+                extra_path = Some(props.entry.path.clone());
+            }
+            let vaults = self.vfs.vaults();
+            let v_root = vault_root.to_path_buf();
+            tasks.push(Task::perform(
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        vaults
+                            .logical_recursive_size(&v_root, std::path::Path::new(""))
+                            .ok()
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                },
+                move |size| Message::PropertiesFolderSizeReady {
+                    window_id: win_id,
+                    request_id: next_req,
+                    size,
+                },
+            ));
+            if let Some(ep) = extra_path {
+                tasks.push(Task::perform(
+                    async move {
+                        let extra = fm_fs::read_entry_extra_info(ep.clone()).await;
+                        (ep, extra)
+                    },
+                    move |(path, extra)| Message::PropertiesExtraInfoReady {
+                        window_id: win_id,
+                        path,
+                        extra,
+                    },
+                ));
+            }
+            if needs_ntfs {
+                tasks.push(self.maybe_load_ntfs_acl(win_id));
+            }
+        }
+        Task::batch(tasks)
     }
 
     fn handle_vault_modal_msg(&mut self, msg: VaultModalMsg) -> Task<Message> {
@@ -10970,5 +11168,74 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn locked_vault_properties_state_blocks_editing_and_dirty_flags() {
+        use fm_core::{EntryId, EntryKind, FileEntry, PermissionsMeta};
+        use std::path::PathBuf;
+
+        let vault_path = PathBuf::from("/tmp/Sigiloso.vault");
+        let entry = FileEntry {
+            id: EntryId(7),
+            name: "Sigiloso.vault".into(),
+            path: vault_path.clone(),
+            extension: Some("vault".into()),
+            kind: EntryKind::Directory,
+            size_bytes: 0,
+            created_at: None,
+            modified_at: None,
+            is_hidden: false,
+            is_vault: true,
+            permissions: PermissionsMeta::PosixMode(0o755),
+            child_count: Some(3),
+            mime_badge: None,
+        };
+        let mut props = super::PropertiesWindowState {
+            request_id: 1,
+            entry,
+            locked_vault_root: Some(vault_path),
+            multi: None,
+            telemetry: None,
+            recursive_size: None,
+            volume_space: None,
+            size_loading: false,
+            extra: None,
+            active_tab: super::PropertiesTab::General,
+            draft_name: "OutroNome.vault".to_owned(),
+            readonly_draft: true,
+            initial_readonly: false,
+            hidden_draft: false,
+            initial_hidden: false,
+            posix_mode_draft: None,
+            initial_posix_mode: None,
+            posix_octal_draft: String::new(),
+            posix_recursive_draft: false,
+            ntfs_acl_loading: false,
+            ntfs_acl_initial: None,
+            ntfs_acl_draft: None,
+            ntfs_selected_sid: None,
+            ntfs_edit_mode: false,
+            ntfs_add_input: None,
+            applying: false,
+            open_with_loading: false,
+            open_with_catalog: None,
+            open_with_selected_id: None,
+            open_with_custom_command: String::new(),
+            exec_picker: None,
+            modal_size: (super::PROPERTIES_DEFAULT_W, super::PROPERTIES_DEFAULT_H),
+            modal_offset: None,
+            cancel: None,
+        };
+
+        assert!(props.is_locked_vault());
+        assert!(!props.is_editable());
+        assert!(!props.is_dirty());
+        assert!(!props.supports_open_with());
+
+        props.locked_vault_root = None;
+        assert!(!props.is_locked_vault());
+        assert!(props.is_editable());
+        assert!(props.is_dirty());
     }
 }

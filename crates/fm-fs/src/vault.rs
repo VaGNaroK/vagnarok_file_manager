@@ -973,6 +973,34 @@ impl VaultSessionManager {
         Ok(out)
     }
 
+    /// Calcula tamanho lógico total, contagem de itens e ocultos a partir do índice em RAM.
+    ///
+    /// Retorna `VaultLocked` se o cofre não estiver autenticado, nunca tocando no cache em disco.
+    pub fn logical_recursive_size(
+        &self,
+        vault_root: &Path,
+        rel_prefix: &Path,
+    ) -> Result<fm_core::RecursiveSize, FsError> {
+        let items = self.list_rel_subtree(vault_root, rel_prefix)?;
+        let mut total_bytes = 0u64;
+        let mut hidden_count = 0u64;
+        for (rel, is_dir, size_bytes) in &items {
+            if !*is_dir {
+                total_bytes = total_bytes.saturating_add(*size_bytes);
+            }
+            let file_name = rel.rsplit('/').next().unwrap_or(rel.as_str());
+            if file_name.starts_with('.') {
+                hidden_count = hidden_count.saturating_add(1);
+            }
+        }
+        Ok(fm_core::RecursiveSize {
+            total_bytes,
+            item_count: items.len() as u64,
+            hidden_count,
+            truncated: false,
+        })
+    }
+
     /// Resolve um caminho relativo livre dentro de `rel_dir`, aplicando sufixo ` (1)`, ` (2)` em caso de colisão.
     pub fn next_available_rel_path(
         &self,
@@ -1658,6 +1686,19 @@ mod tests {
         assert!(!src_dir.exists());
         assert!(vault_root.join(VAULT_META_FILENAME).is_file());
 
+        // Estatísticas lógicas em RAM refletem os arquivos reais do índice descriptografado.
+        let root_stats = mgr
+            .logical_recursive_size(&vault_root, Path::new(""))
+            .expect("logical root stats");
+        assert_eq!(root_stats.item_count, 4);
+        assert_eq!(root_stats.hidden_count, 1);
+        assert_eq!(root_stats.total_bytes, (13 + 190 * 1024) as u64);
+        let sub_stats = mgr
+            .logical_recursive_size(&vault_root, Path::new("sub"))
+            .expect("logical sub stats");
+        assert_eq!(sub_stats.item_count, 1);
+        assert_eq!(sub_stats.total_bytes, (190 * 1024) as u64);
+
         // Staging temporário externo é apagado quando o cofre é bloqueado.
         let staged = mgr
             .stage_temp_file_for_external_open(&vault_root, Path::new(".oculto"))
@@ -1669,6 +1710,10 @@ mod tests {
         );
         mgr.lock_vault(&vault_root);
         assert!(!staged.exists());
+        assert!(matches!(
+            mgr.logical_recursive_size(&vault_root, Path::new("")),
+            Err(FsError::VaultLocked(_))
+        ));
 
         // Adulteração de um blob é detectada pela tag Poly1305.
         mgr.unlock_vault(&vault_root, "Chave@123", None)

@@ -1179,7 +1179,7 @@ fn stat_entry_blocking(entry_path: &Path) -> Result<FileEntry, FsError> {
     let modified_at = effective_meta.modified().ok();
     let created_at = effective_meta.created().ok();
     let (permissions, is_hidden) = platform::extract_permissions_and_hidden(&name, &effective_meta);
-    Ok(make_file_entry(
+    let mut entry = make_file_entry(
         name,
         entry_path.to_path_buf(),
         kind,
@@ -1188,7 +1188,9 @@ fn stat_entry_blocking(entry_path: &Path) -> Result<FileEntry, FsError> {
         created_at,
         permissions,
         is_hidden,
-    ))
+    );
+    entry.is_vault = kind.is_dir_like() && is_vault_root_dir(entry_path);
+    Ok(entry)
 }
 
 /// Resolve em background o caminho real apontado por um link simbólico ou atalho (`.lnk`).

@@ -656,6 +656,7 @@ vault-autolock-close = Al cerrar
 vault-create-btn = Crear bóveda protegida
 vault-lock-all-action = Bloquear todas las bóvedas
 vault-metadata-hidden = Oculto hasta autenticar
+vault-props-locked-notice = El tamaño, contenido, fechas y permisos permanecen ocultos mientras la bóveda esté bloqueada.
 vault-ram-session-note = Sesión aislada en RAM: sin caché en disco (redb) ni historial reciente.
 name-exists-dir = Ya existe una carpeta llamada "{$name}" en este directorio.
 name-exists-file = Ya existe un archivo llamado "{$name}" en este directorio (archivos y carpetas no pueden compartir el mismo nombre exacto).
