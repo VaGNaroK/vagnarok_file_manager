@@ -42,6 +42,9 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 ## [Não lançado]
 
 ### Adicionado
+- **Sincronização de dispositivo e status de ejeção segura no rodapé**:
+  - `CopyEngine` passou a emitir o estado `JobState::Syncing` e descarregar explicitamente os buffers pendentes do sistema operacional para o hardware de destino ao concluir transferências (`rustix::fs::syncfs` no sistema de arquivos de destino no Linux; `sync_all` / `FlushFileBuffers` nos arquivos gravados no Windows).
+  - A barra de informações inferior (rodapé) passa a exibir um aviso âmbar **`Sincronizando dispositivo... Não remova ainda`** durante o *flush* e, ao terminar (em transferências ou operações de arquivo compactado), exibe um badge verde esmeralda **`<Dispositivo> • Dispositivo sincronizado (seguro para ejetar)`** com dispensa automática após 15s (ou manual via `×`), traduzido nos 6 idiomas.
 - **Cofres Criptografados Integrados (100% Rust, Linux e Windows)**:
   - Pastas protegidas por senha com derivação **Argon2id**, cifra autenticada **XChaCha20-Poly1305** em chunks de 64 KiB, blobs ofuscados (`blobs/<id>.vgn`), índice cifrado (`index.vgn`) e limpeza de chaves em RAM com `Zeroizing`.
   - Tela de autenticação integrada diretamente no canvas ao abrir um cofre bloqueado, banner superior com contador de auto-bloqueio (`5 min`, `15 min`, `Ao fechar`) e botão **`Bloquear agora`**, atalho global **`Ctrl+Shift+L`**, criação de novos cofres, conversão de pastas existentes (**Criptografar em Cofre...**) e troca de senha.
