@@ -660,3 +660,5 @@ vault-ram-session-note = Sessão isolada: sem cache em disco (redb) ou históric
 name-exists-dir = Já existe uma pasta com o nome "{$name}" neste diretório.
 name-exists-file = Já existe um arquivo com o nome "{$name}" neste diretório (arquivos e pastas não podem ter o mesmo nome exato).
 name-exists-generic = Já existe um item com o nome "{$name}" neste diretório.
+vault-protected-locked = Cofre "{$name}" está bloqueado e não pode ser excluído.
+vault-protected-nonempty = Cofre "{$name}" contém arquivos criptografados; esvazie-o antes de excluir.

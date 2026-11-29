@@ -20,6 +20,8 @@ pub enum FsError {
     InvalidPassword(PathBuf),
     #[error("cofre criptografado bloqueado: {0}")]
     VaultLocked(PathBuf),
+    #[error("{}", format_vault_protected_error(.path, *.locked))]
+    VaultProtected { path: PathBuf, locked: bool },
     #[error("cofre corrompido ou formato inválido em {path}: {message}")]
     VaultCorrupted { path: PathBuf, message: String },
     #[error("{}", format_already_exists_error(.path, *.existing_is_dir))]
@@ -29,6 +31,15 @@ pub enum FsError {
     },
     #[error("falha de I/O em {path}: {message}")]
     Io { path: PathBuf, message: String },
+}
+
+fn format_vault_protected_error(path: &Path, locked: bool) -> String {
+    let reason = if locked {
+        "cofre bloqueado não pode ser excluído sem desbloqueio"
+    } else {
+        "cofre contém arquivos criptografados; esvazie-o após desbloquear antes de excluir"
+    };
+    format!("{reason}: {}", path.display())
 }
 
 fn format_already_exists_error(path: &Path, existing_is_dir: Option<bool>) -> String {

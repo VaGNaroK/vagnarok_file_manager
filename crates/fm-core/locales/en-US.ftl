@@ -660,3 +660,5 @@ vault-ram-session-note = Isolated RAM session: no disk cache (redb) or recent fi
 name-exists-dir = A folder named "{$name}" already exists in this directory.
 name-exists-file = A file named "{$name}" already exists in this directory (files and folders cannot share the exact same name).
 name-exists-generic = An item named "{$name}" already exists in this directory.
+vault-protected-locked = Vault "{$name}" is locked and cannot be deleted.
+vault-protected-nonempty = Vault "{$name}" still contains encrypted files; empty it before deleting.

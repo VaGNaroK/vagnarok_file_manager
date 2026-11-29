@@ -558,20 +558,7 @@ impl VfsProvider for LocalFs {
         }
         let vaults = Arc::clone(&self.vaults);
         tokio::task::spawn_blocking(move || {
-            let mut host_targets = Vec::new();
-            for p in targets {
-                if let Some((vault_root, rel)) = resolve_vault_subpath(&p)
-                    && !rel.as_os_str().is_empty()
-                {
-                    // Itens dentro de cofres são excluídos do cofre em vez de ir para Lixeira em claro.
-                    vaults.delete_rel(&vault_root, &[rel])?;
-                } else {
-                    if is_vault_root_dir(&p) && vaults.is_unlocked(&p) {
-                        vaults.lock_vault(&p);
-                    }
-                    host_targets.push(p);
-                }
-            }
+            let host_targets = partition_vault_deletions(targets, &vaults)?;
             if host_targets.is_empty() {
                 Ok(())
             } else {
@@ -617,19 +604,7 @@ impl VfsProvider for LocalFs {
         let targets = paths.to_vec();
         let vaults = Arc::clone(&self.vaults);
         tokio::task::spawn_blocking(move || {
-            let mut host_targets = Vec::new();
-            for p in targets {
-                if let Some((vault_root, rel)) = resolve_vault_subpath(&p)
-                    && !rel.as_os_str().is_empty()
-                {
-                    vaults.delete_rel(&vault_root, &[rel])?;
-                } else {
-                    if is_vault_root_dir(&p) && vaults.is_unlocked(&p) {
-                        vaults.lock_vault(&p);
-                    }
-                    host_targets.push(p);
-                }
-            }
+            let host_targets = partition_vault_deletions(targets, &vaults)?;
             if host_targets.is_empty() {
                 return Ok(());
             }
@@ -906,6 +881,60 @@ pub(crate) fn default_permissions_meta() -> PermissionsMeta {
     {
         PermissionsMeta::PosixMode(0)
     }
+}
+
+fn partition_vault_deletions(
+    targets: Vec<PathBuf>,
+    vaults: &VaultSessionManager,
+) -> Result<Vec<PathBuf>, FsError> {
+    let mut empty_unlocked_vaults = Vec::new();
+    let mut inner_vault_items = Vec::new();
+    let mut host_targets = Vec::new();
+    for p in targets {
+        if let Some((vault_root, rel)) = resolve_vault_subpath(&p)
+            && !rel.as_os_str().is_empty()
+        {
+            inner_vault_items.push((vault_root, rel));
+        } else {
+            ensure_no_protected_vaults(&p, vaults, &mut empty_unlocked_vaults)?;
+            host_targets.push(p);
+        }
+    }
+    for (vault_root, rel) in inner_vault_items {
+        // Itens dentro de cofres desbloqueados são removidos diretamente sem ir à Lixeira em claro.
+        vaults.delete_rel(&vault_root, &[rel])?;
+    }
+    for empty_vault in empty_unlocked_vaults {
+        vaults.lock_vault(&empty_vault);
+    }
+    Ok(host_targets)
+}
+
+fn ensure_no_protected_vaults(
+    root: &Path,
+    vaults: &VaultSessionManager,
+    empty_unlocked_vaults: &mut Vec<PathBuf>,
+) -> Result<(), FsError> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(meta) = std::fs::symlink_metadata(&cur) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        if is_vault_root_dir(&cur) {
+            vaults.check_vault_deletable(&cur)?;
+            empty_unlocked_vaults.push(cur);
+            continue;
+        }
+        if let Ok(rd) = std::fs::read_dir(&cur) {
+            for entry in rd.flatten() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn map_io_err(path: &Path, err: std::io::Error) -> FsError {
@@ -1522,6 +1551,74 @@ mod tests {
                 assert_eq!(created[0].extension().and_then(|e| e.to_str()), Some("lnk"));
                 assert_eq!(created[1].extension().and_then(|e| e.to_str()), Some("lnk"));
             }
+        });
+    }
+
+    #[test]
+    fn blocks_deleting_or_trashing_locked_or_nonempty_vaults_and_parent_folders() {
+        block_on(async {
+            let root = TestDir::new();
+            let fs = LocalFs::new();
+            let parent_dir = root.0.join("PastaPai");
+            std::fs::create_dir_all(&parent_dir).expect("mkdir parent");
+            let vault_root = parent_dir.join("Sigiloso.vault");
+
+            fs.vaults
+                .create_vault(
+                    &vault_root,
+                    "Pass@Vault#99",
+                    fm_core::VaultAutoLock::Minutes5,
+                )
+                .expect("create vault");
+            let sample = root.0.join("segredo.txt");
+            std::fs::write(&sample, b"conteudo confidencial").expect("write sample");
+            fs.vaults
+                .import_host_file(
+                    &vault_root,
+                    "segredo.txt",
+                    &sample,
+                    &CancellationToken::new(),
+                )
+                .expect("import sample");
+
+            // 1) Cofre desbloqueado COM arquivo dentro não pode ser excluído nem enviado à Lixeira.
+            assert!(matches!(
+                fs.delete_permanent(std::slice::from_ref(&vault_root)).await,
+                Err(FsError::VaultProtected { locked: false, .. })
+            ));
+            assert!(matches!(
+                fs.move_to_trash(std::slice::from_ref(&vault_root)).await,
+                Err(FsError::VaultProtected { locked: false, .. })
+            ));
+            // Pasta pai contendo um cofre protegido também é bloqueada.
+            assert!(matches!(
+                fs.delete_permanent(std::slice::from_ref(&parent_dir)).await,
+                Err(FsError::VaultProtected { locked: false, .. })
+            ));
+            assert!(vault_root.exists());
+
+            // 2) Cofre bloqueado não pode ser excluído mesmo sem saber o conteúdo.
+            fs.vaults.lock_vault(&vault_root);
+            assert!(matches!(
+                fs.delete_permanent(std::slice::from_ref(&vault_root)).await,
+                Err(FsError::VaultProtected { locked: true, .. })
+            ));
+            assert!(matches!(
+                fs.move_to_trash(std::slice::from_ref(&parent_dir)).await,
+                Err(FsError::VaultProtected { locked: true, .. })
+            ));
+
+            // 3) Após desbloquear, excluir o arquivo interno é permitido e, vazio, pode remover a casca do cofre.
+            fs.vaults
+                .unlock_vault(&vault_root, "Pass@Vault#99", None)
+                .expect("unlock vault");
+            fs.delete_permanent(&[vault_root.join("segredo.txt")])
+                .await
+                .expect("delete inner file while unlocked");
+            fs.delete_permanent(std::slice::from_ref(&vault_root))
+                .await
+                .expect("delete empty unlocked vault");
+            assert!(!vault_root.exists());
         });
     }
 }

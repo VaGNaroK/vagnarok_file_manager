@@ -660,3 +660,5 @@ vault-ram-session-note = Sessione RAM isolata: nessuna cache su disco (redb) o c
 name-exists-dir = Esiste già una cartella chiamata "{$name}" in questa directory.
 name-exists-file = Esiste già un file chiamato "{$name}" in questa directory (file e cartelle non possono avere lo stesso identico nome).
 name-exists-generic = Esiste già un elemento chiamato "{$name}" in questa directory.
+vault-protected-locked = La cassaforte "{$name}" è bloccata e non può essere eliminata.
+vault-protected-nonempty = La cassaforte "{$name}" contiene file cifrati; svuotala prima di eliminarla.

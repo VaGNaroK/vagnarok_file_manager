@@ -660,3 +660,5 @@ vault-ram-session-note = Isolierte RAM-Sitzung: kein Festplatten-Cache (redb) od
 name-exists-dir = Ein Ordner namens „{$name}“ existiert bereits in diesem Verzeichnis.
 name-exists-file = Eine Datei namens „{$name}“ existiert bereits in diesem Verzeichnis (Dateien und Ordner können nicht denselben exakten Namen tragen).
 name-exists-generic = Ein Element namens „{$name}“ existiert bereits in diesem Verzeichnis.
+vault-protected-locked = Tresor „{$name}“ ist gesperrt und kann nicht gelöscht werden.
+vault-protected-nonempty = Tresor „{$name}“ enthält verschlüsselte Dateien; vor dem Löschen leeren.

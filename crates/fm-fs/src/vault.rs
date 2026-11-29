@@ -733,6 +733,38 @@ impl VaultSessionManager {
         Ok(out)
     }
 
+    /// Verifica se o cofre na raiz `vault_root` pode ser excluído (exige estar desbloqueado e vazio).
+    pub fn check_vault_deletable(&self, vault_root: &Path) -> Result<(), FsError> {
+        let guard = self.sessions.read().map_err(|_| FsError::Io {
+            path: vault_root.to_path_buf(),
+            message: "lock de sessão indisponível".to_owned(),
+        })?;
+        let Some(sess) = guard.get(vault_root) else {
+            return Err(FsError::VaultProtected {
+                path: vault_root.to_path_buf(),
+                locked: true,
+            });
+        };
+        if !sess.index.entries.is_empty() {
+            return Err(FsError::VaultProtected {
+                path: vault_root.to_path_buf(),
+                locked: false,
+            });
+        }
+        let blobs_dir = vault_root.join(VAULT_BLOBS_DIRNAME);
+        if let Ok(rd) = std::fs::read_dir(&blobs_dir) {
+            for entry in rd.flatten() {
+                if entry.path().extension().and_then(|e| e.to_str()) == Some("vgn") {
+                    return Err(FsError::VaultProtected {
+                        path: vault_root.to_path_buf(),
+                        locked: false,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Importa um arquivo do host para dentro do cofre criptografado em chunks de 64 KiB.
     pub fn import_host_file(
         &self,
@@ -740,6 +772,18 @@ impl VaultSessionManager {
         rel_path: &str,
         host_src: &Path,
         cancel: &CancellationToken,
+    ) -> Result<u64, FsError> {
+        self.import_host_file_with_progress(vault_root, rel_path, host_src, cancel, &mut |_| {})
+    }
+
+    /// Versão com callback por chunk de 64 KiB para animar progresso em tempo real.
+    pub fn import_host_file_with_progress(
+        &self,
+        vault_root: &Path,
+        rel_path: &str,
+        host_src: &Path,
+        cancel: &CancellationToken,
+        on_chunk: &mut dyn FnMut(u64),
     ) -> Result<u64, FsError> {
         self.touch(vault_root);
         let rel = normalize_rel_str(rel_path);
@@ -760,7 +804,13 @@ impl VaultSessionManager {
             .join(VAULT_BLOBS_DIRNAME)
             .join(format!("{blob_id}.vgn"));
         let mut reader = open_shared_read_file(host_src)?;
-        let written = encrypt_reader_to_blob(&mut reader, &blob_path, &master_key, cancel)?;
+        let written = encrypt_reader_to_blob_with_progress(
+            &mut reader,
+            &blob_path,
+            &master_key,
+            cancel,
+            on_chunk,
+        )?;
 
         let modified_unix = meta
             .modified()
@@ -812,6 +862,18 @@ impl VaultSessionManager {
         host_dst: &Path,
         cancel: &CancellationToken,
     ) -> Result<u64, FsError> {
+        self.export_file_to_host_with_progress(vault_root, rel_path, host_dst, cancel, &mut |_| {})
+    }
+
+    /// Exporta um arquivo decifrado do cofre notificando o progresso por chunk.
+    pub fn export_file_to_host_with_progress(
+        &self,
+        vault_root: &Path,
+        rel_path: &Path,
+        host_dst: &Path,
+        cancel: &CancellationToken,
+        on_chunk: &mut dyn FnMut(u64),
+    ) -> Result<u64, FsError> {
         self.touch(vault_root);
         let key = normalize_rel(rel_path);
         let (master_key, blob_id) = {
@@ -847,7 +909,14 @@ impl VaultSessionManager {
         let blob_path = vault_root
             .join(VAULT_BLOBS_DIRNAME)
             .join(format!("{blob_id}.vgn"));
-        decrypt_blob_to_writer(&blob_path, &master_key, &mut out, None, cancel)
+        decrypt_blob_to_writer_with_progress(
+            &blob_path,
+            &master_key,
+            &mut out,
+            None,
+            cancel,
+            on_chunk,
+        )
     }
 
     /// Verifica se uma entrada dentro do cofre existe e se é diretório ou arquivo.
@@ -1146,6 +1215,16 @@ fn encrypt_reader_to_blob(
     master_key: &Zeroizing<[u8; 32]>,
     cancel: &CancellationToken,
 ) -> Result<u64, FsError> {
+    encrypt_reader_to_blob_with_progress(reader, blob_path, master_key, cancel, &mut |_| {})
+}
+
+fn encrypt_reader_to_blob_with_progress(
+    reader: &mut dyn Read,
+    blob_path: &Path,
+    master_key: &Zeroizing<[u8; 32]>,
+    cancel: &CancellationToken,
+    on_chunk: &mut dyn FnMut(u64),
+) -> Result<u64, FsError> {
     let mut out = File::create(blob_path).map_err(|e| map_io(blob_path, e))?;
     let mut file_id = [0u8; 16];
     rand::rng().fill_bytes(&mut file_id);
@@ -1186,6 +1265,9 @@ fn encrypt_reader_to_blob(
         out.write_all(&ct).map_err(|e| map_io(blob_path, e))?;
 
         total_plain = total_plain.saturating_add(read_len as u64);
+        if read_len > 0 {
+            on_chunk(read_len as u64);
+        }
         chunk_idx = chunk_idx.saturating_add(1);
         if is_final {
             break;
@@ -1201,6 +1283,24 @@ fn decrypt_blob_to_writer(
     writer: &mut dyn Write,
     max_plain_bytes: Option<usize>,
     cancel: &CancellationToken,
+) -> Result<u64, FsError> {
+    decrypt_blob_to_writer_with_progress(
+        blob_path,
+        master_key,
+        writer,
+        max_plain_bytes,
+        cancel,
+        &mut |_| {},
+    )
+}
+
+fn decrypt_blob_to_writer_with_progress(
+    blob_path: &Path,
+    master_key: &Zeroizing<[u8; 32]>,
+    writer: &mut dyn Write,
+    max_plain_bytes: Option<usize>,
+    cancel: &CancellationToken,
+    on_chunk: &mut dyn FnMut(u64),
 ) -> Result<u64, FsError> {
     let mut file = open_shared_read_file(blob_path)?;
     let mut header = [0u8; 24];
@@ -1283,6 +1383,7 @@ fn decrypt_blob_to_writer(
                 .write_all(&pt[..to_write])
                 .map_err(|e| map_io(blob_path, e))?;
             written_total = written_total.saturating_add(to_write as u64);
+            on_chunk(to_write as u64);
         }
         if let Some(cap) = max_plain_bytes
             && written_total as usize >= cap

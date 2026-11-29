@@ -61,6 +61,9 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Aumento da altura da barra (`NAVBAR_HEIGHT`) e da área clicável dos botões de navegação, Home, segmentos do caminho, setas de submenu (`>`) e `Ctrl+L`.
 
 ### Corrigido
+- **Progresso em tempo real e proteção contra exclusão acidental de cofres `.vault`**:
+  - Transferências envolvendo cofres (Host ↔ Cofre e Cofre ↔ Cofre) agora medem o total de bytes antecipadamente e emitem progresso em *streaming* a cada chunk de `64 KiB` criptografado/descriptografado, animando a barra de progresso no topo e a contagem crescente de megabytes antes do estado `Syncing`.
+  - Cofres `.vault` **bloqueados** ou que contenham **arquivos criptografados** não podem mais ser excluídos nem enviados para a Lixeira diretamente pelo gerenciador (incluindo tentativas de excluir uma pasta pai que contenha um cofre protegido), retornando `FsError::VaultProtected` com aviso explícito no rodapé.
 - **Feedback visual e tratamento de colisões de nome ao criar ou renomear itens (incluindo cofres)**:
   - Adicionado o erro estruturado `FsError::AlreadyExists` em `fm-core`/`fm-fs`, diferenciando corretamente no cofre e no sistema comum se o conflito é com uma pasta ou um arquivo com o mesmo nome exato (e impedindo sobrescrita silenciosa ao renomear arquivo no POSIX).
   - Os modais de **Nova Pasta / Novo Arquivo** e **Renomear** agora permanecem abertos em caso de nome inválido ou colisão, exibindo um banner de erro embutido e mantendo o foco no campo de texto.

@@ -10142,17 +10142,19 @@ fn validate_dialog_item_name(
 
 /// Formata erro de VFS de forma concisa para exibição em modais e no rodapé da janela.
 fn format_fs_error_for_ui(err: &FsError, strings: Strings) -> String {
+    let extract_name = |path: &std::path::Path| {
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned())
+    };
     match err {
         FsError::AlreadyExists {
             path,
             existing_is_dir,
-        } => {
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| path.to_string_lossy().into_owned());
-            strings.format_name_exists_error(&name, *existing_is_dir)
+        } => strings.format_name_exists_error(&extract_name(path), *existing_is_dir),
+        FsError::VaultProtected { path, locked } => {
+            strings.format_vault_protected_error(&extract_name(path), *locked)
         }
         _ => err.to_string(),
     }

@@ -114,13 +114,14 @@ fn transfer_with_vaults_blocking(
     progress_tx: &UnboundedSender<JobProgress>,
     vaults: &VaultSessionManager,
 ) -> Result<(), FsError> {
+    let (bytes_total, items_total) = measure_mixed_sources(sources, vaults, cancel)?;
     let mut ctx = TransferContext {
         job_id,
         mode,
         bytes_done: 0,
-        bytes_total: 0,
+        bytes_total,
         items_done: 0,
-        items_total: sources.len(),
+        items_total,
         last_emit: None,
         cancel,
         progress_tx,
@@ -149,7 +150,7 @@ fn transfer_with_vaults_blocking(
                 } else {
                     format!("{}/{file_name}", dst_rel.to_string_lossy())
                 };
-                import_host_tree_into_vault(src, &dst_root, &target_rel, vaults, &mut ctx)?;
+                import_host_tree_into_vault(src, &dst_root, &target_rel, vaults, cancel, &mut ctx)?;
                 if mode == CopyMode::Move {
                     if src.is_dir() {
                         std::fs::remove_dir_all(src).map_err(|e| map_io_err(src, e))?;
@@ -170,7 +171,15 @@ fn transfer_with_vaults_blocking(
                 else {
                     continue;
                 };
-                export_vault_tree_to_host(&src_root, &src_rel, &host_target, vaults, &mut ctx)?;
+                export_vault_tree_to_host(
+                    &src_root,
+                    &src_rel,
+                    &host_target,
+                    vaults,
+                    cancel,
+                    true,
+                    &mut ctx,
+                )?;
                 if mode == CopyMode::Move {
                     vaults.delete_rel(&src_root, &[src_rel])?;
                 }
@@ -210,6 +219,8 @@ fn transfer_with_vaults_blocking(
                             &src_rel,
                             &stage_item,
                             vaults,
+                            cancel,
+                            false,
                             &mut ctx,
                         )?;
                         import_host_tree_into_vault(
@@ -217,6 +228,7 @@ fn transfer_with_vaults_blocking(
                             &dst_root,
                             &target_rel,
                             vaults,
+                            cancel,
                             &mut ctx,
                         )?;
                         if mode == CopyMode::Move {
@@ -246,9 +258,10 @@ fn import_host_tree_into_vault(
     vault_root: &Path,
     rel_target: &str,
     vaults: &VaultSessionManager,
+    cancel: &CancellationToken,
     ctx: &mut TransferContext<'_>,
 ) -> Result<(), FsError> {
-    if ctx.cancel.is_cancelled() {
+    if cancel.is_cancelled() {
         return Err(FsError::Cancelled);
     }
     let meta = std::fs::symlink_metadata(host_path).map_err(|e| map_io_err(host_path, e))?;
@@ -261,12 +274,27 @@ fn import_host_tree_into_vault(
             let entry = entry_res.map_err(|e| map_io_err(host_path, e))?;
             let child_name = entry.file_name().to_string_lossy().into_owned();
             let child_rel = format!("{rel_target}/{child_name}");
-            import_host_tree_into_vault(&entry.path(), vault_root, &child_rel, vaults, ctx)?;
+            import_host_tree_into_vault(
+                &entry.path(),
+                vault_root,
+                &child_rel,
+                vaults,
+                cancel,
+                ctx,
+            )?;
         }
         Ok(())
     } else {
-        let written = vaults.import_host_file(vault_root, rel_target, host_path, ctx.cancel)?;
-        ctx.bytes_done = ctx.bytes_done.saturating_add(written);
+        vaults.import_host_file_with_progress(
+            vault_root,
+            rel_target,
+            host_path,
+            cancel,
+            &mut |chunk| {
+                ctx.bytes_done = ctx.bytes_done.saturating_add(chunk);
+                ctx.emit(host_path, JobState::Running);
+            },
+        )?;
         ctx.items_done += 1;
         ctx.emit(host_path, JobState::Running);
         Ok(())
@@ -278,19 +306,23 @@ fn export_vault_tree_to_host(
     rel_src: &Path,
     host_target: &Path,
     vaults: &VaultSessionManager,
+    cancel: &CancellationToken,
+    track_progress: bool,
     ctx: &mut TransferContext<'_>,
 ) -> Result<(), FsError> {
-    if ctx.cancel.is_cancelled() {
+    if cancel.is_cancelled() {
         return Err(FsError::Cancelled);
     }
     let (is_dir, _) = vaults.inspect_rel_entry(vault_root, rel_src)?;
     if is_dir {
         std::fs::create_dir_all(host_target).map_err(|e| map_io_err(host_target, e))?;
-        ctx.items_done += 1;
-        ctx.emit(host_target, JobState::Running);
+        if track_progress {
+            ctx.items_done += 1;
+            ctx.emit(host_target, JobState::Running);
+        }
         let items = vaults.list_rel_subtree(vault_root, rel_src)?;
         for (sub_rel, sub_is_dir, _) in items {
-            if ctx.cancel.is_cancelled() {
+            if cancel.is_cancelled() {
                 return Err(FsError::Cancelled);
             }
             let sub_host = host_target.join(&sub_rel);
@@ -298,23 +330,84 @@ fn export_vault_tree_to_host(
             if sub_is_dir {
                 std::fs::create_dir_all(&sub_host).map_err(|e| map_io_err(&sub_host, e))?;
             } else {
-                let written =
-                    vaults.export_file_to_host(vault_root, &full_rel, &sub_host, ctx.cancel)?;
-                ctx.bytes_done = ctx.bytes_done.saturating_add(written);
+                if track_progress {
+                    vaults.export_file_to_host_with_progress(
+                        vault_root,
+                        &full_rel,
+                        &sub_host,
+                        cancel,
+                        &mut |chunk| {
+                            ctx.bytes_done = ctx.bytes_done.saturating_add(chunk);
+                            ctx.emit(&sub_host, JobState::Running);
+                        },
+                    )?;
+                } else {
+                    vaults.export_file_to_host(vault_root, &full_rel, &sub_host, cancel)?;
+                }
                 ctx.record_written_file(&sub_host);
             }
-            ctx.items_done += 1;
-            ctx.emit(&sub_host, JobState::Running);
+            if track_progress {
+                ctx.items_done += 1;
+                ctx.emit(&sub_host, JobState::Running);
+            }
         }
         Ok(())
     } else {
-        let written = vaults.export_file_to_host(vault_root, rel_src, host_target, ctx.cancel)?;
-        ctx.bytes_done = ctx.bytes_done.saturating_add(written);
+        if track_progress {
+            vaults.export_file_to_host_with_progress(
+                vault_root,
+                rel_src,
+                host_target,
+                cancel,
+                &mut |chunk| {
+                    ctx.bytes_done = ctx.bytes_done.saturating_add(chunk);
+                    ctx.emit(host_target, JobState::Running);
+                },
+            )?;
+            ctx.items_done += 1;
+            ctx.emit(host_target, JobState::Running);
+        } else {
+            vaults.export_file_to_host(vault_root, rel_src, host_target, cancel)?;
+        }
         ctx.record_written_file(host_target);
-        ctx.items_done += 1;
-        ctx.emit(host_target, JobState::Running);
         Ok(())
     }
+}
+
+fn measure_mixed_sources(
+    sources: &[PathBuf],
+    vaults: &VaultSessionManager,
+    cancel: &CancellationToken,
+) -> Result<(u64, usize), FsError> {
+    let mut total_bytes = 0u64;
+    let mut total_items = 0usize;
+    for src in sources {
+        if cancel.is_cancelled() {
+            return Err(FsError::Cancelled);
+        }
+        if let Some((vault_root, rel)) =
+            resolve_vault_subpath(src).filter(|(_, rel)| !rel.as_os_str().is_empty())
+        {
+            let (is_dir, size_bytes) = vaults.inspect_rel_entry(&vault_root, &rel)?;
+            if is_dir {
+                total_items += 1;
+                for (_, sub_is_dir, sub_size) in vaults.list_rel_subtree(&vault_root, &rel)? {
+                    total_items += 1;
+                    if !sub_is_dir {
+                        total_bytes = total_bytes.saturating_add(sub_size);
+                    }
+                }
+            } else {
+                total_items += 1;
+                total_bytes = total_bytes.saturating_add(size_bytes);
+            }
+        } else {
+            let (b, i) = measure_single_tree(src, cancel)?;
+            total_bytes = total_bytes.saturating_add(b);
+            total_items += i;
+        }
+    }
+    Ok((total_bytes, total_items))
 }
 
 struct TransferContext<'a> {
@@ -920,12 +1013,14 @@ mod tests {
                 .create_rel_dir(&vault_root, "Sub")
                 .expect("create sub");
 
-            // 1) Host -> Subpasta do cofre
-            let (tx1, _rx1) = tokio::sync::mpsc::unbounded_channel();
+            // 1) Host -> Subpasta do cofre (verifica emissão de bytes_total > 0 e progresso real)
+            let big_payload: Vec<u8> = (0..(150 * 1024)).map(|i| (i % 241) as u8).collect();
+            std::fs::write(host_dir.join("grande.bin"), &big_payload).expect("write big file");
+            let (tx1, mut rx1) = tokio::sync::mpsc::unbounded_channel();
             run_transfer_job_with_vaults(
                 10,
                 CopyMode::Copy,
-                vec![host_dir.join("contrato.txt")],
+                vec![host_dir.join("contrato.txt"), host_dir.join("grande.bin")],
                 vault_root.join("Sub"),
                 ConflictPolicy::RenameAuto,
                 CancellationToken::new(),
@@ -934,6 +1029,15 @@ mod tests {
             )
             .await
             .expect("host -> vault copy");
+            let expected_total = 6 + big_payload.len() as u64;
+            let mut max_seen_done = 0u64;
+            let mut saw_total = 0u64;
+            while let Ok(p) = rx1.try_recv() {
+                saw_total = p.bytes_total;
+                max_seen_done = max_seen_done.max(p.bytes_done);
+            }
+            assert_eq!(saw_total, expected_total);
+            assert_eq!(max_seen_done, expected_total);
 
             // 2) Cópia na mesma subpasta dentro do cofre (Ctrl+C -> Ctrl+V) deve gerar `contrato (1).txt`.
             let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
@@ -987,8 +1091,10 @@ mod tests {
             let snap_after = vaults
                 .list_rel_dir(&vault_root, Path::new("Sub"), 2)
                 .expect("list sub after move");
-            assert_eq!(snap_after.entries.len(), 1);
-            assert_eq!(snap_after.entries[0].name, "contrato.txt");
+            let names_after: Vec<_> = snap_after.entries.iter().map(|e| e.name.as_str()).collect();
+            assert_eq!(names_after.len(), 2);
+            assert!(names_after.contains(&"contrato.txt"));
+            assert!(names_after.contains(&"grande.bin"));
 
             let _ = std::fs::remove_dir_all(&root);
         });

@@ -723,6 +723,18 @@ impl Strings {
         self.format_msg(key, Some(&args))
     }
 
+    /// Formata mensagem de proteção ao tentar excluir/enviar à Lixeira um cofre protegido.
+    pub fn format_vault_protected_error(self, name: &str, locked: bool) -> String {
+        let mut args = FluentArgs::new();
+        args.set("name", name);
+        let key = if locked {
+            "vault-protected-locked"
+        } else {
+            "vault-protected-nonempty"
+        };
+        self.format_msg(key, Some(&args))
+    }
+
     /// Formata resumo de seleção múltipla no rodapé (`"3 itens (12.4 KB)"`).
     pub fn format_selected_multi(self, count: usize, size_label: &str) -> String {
         let mut args = FluentArgs::new();

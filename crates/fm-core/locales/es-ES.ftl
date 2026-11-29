@@ -660,3 +660,5 @@ vault-ram-session-note = Sesión aislada en RAM: sin caché en disco (redb) ni h
 name-exists-dir = Ya existe una carpeta llamada "{$name}" en este directorio.
 name-exists-file = Ya existe un archivo llamado "{$name}" en este directorio (archivos y carpetas no pueden compartir el mismo nombre exacto).
 name-exists-generic = Ya existe un elemento llamado "{$name}" en este directorio.
+vault-protected-locked = La bóveda "{$name}" está bloqueada y no se puede eliminar.
+vault-protected-nonempty = La bóveda "{$name}" contiene archivos cifrados; vacíala antes de eliminarla.

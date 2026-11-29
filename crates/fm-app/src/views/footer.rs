@@ -334,7 +334,7 @@ pub fn view<'a>(
     }
     if let Some(notice) = &app.status_notice {
         let single_line = sanitize_single_line(notice);
-        let concise = truncate_footer_notice(&single_line, 68);
+        let concise = truncate_footer_notice(&single_line, 88);
         let notice_pill = container(
             row![
                 text(concise)
