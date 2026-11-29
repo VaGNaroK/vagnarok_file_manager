@@ -48,6 +48,11 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Modo **CSD Integrado** agora suporta arraste nativo da janela pela barra superior (`window::drag`), duplo clique para maximizar, menu nativo do sistema via clique direito (`window::show_system_menu`) e alças perimetrais invisíveis de redimensionamento nas 4 bordas e 4 cantos (`window::drag_resize`) em Wayland, Xorg e Windows.
   - Adicionada detecção de sessão gráfica em runtime (`fm_fs::DisplayServerKind`: Wayland / X11 / Windows) registrada no log de inicialização, evitando `window::move_to` redundante sob Wayland (preservando centralização no Xorg/Windows) e atualizando `open_as_root` (`pkexec`) para encaminhar `WAYLAND_DISPLAY` + `XDG_RUNTIME_DIR` junto ao fallback `DISPLAY` + `XAUTHORITY` em sessões Wayland híbridas ou Xorg.
 
+### Corrigido
+- **Versão exibida no Flatpak / Warehouse (AppStream Metainfo) e fallback Inno Setup**:
+  - Atualizado `packaging/linux/dev.vagnarok.FileManager.metainfo.xml` com os marcos `0.1.0-alpha.10` a `0.1.0-alpha.13` no topo de `<releases>` (corrigindo o exibidor de versão em gerenciadores Flatpak como Warehouse, GNOME Software e Discover, que ainda exibiam `0.1.0-alpha.9`).
+  - Atualizado o fallback `AppVersion` em `packaging/windows/vagnarok.iss` para `0.1.0-alpha.13` e adicionada checagem automática de `metainfo.xml` em `scripts/cut-release.sh` e no checklist de release do `AGENTS.md`.
+
 ---
 
 ## [0.1.0-alpha.13] — 2026-11-29

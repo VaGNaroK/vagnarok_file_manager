@@ -39,6 +39,12 @@ if [[ ! -f "CHANGELOG.md" ]] || ! grep -Eq "^## \[${VERSION}\]" "CHANGELOG.md"; 
   exit 1
 fi
 
+METAINFO="packaging/linux/dev.vagnarok.FileManager.metainfo.xml"
+if [[ ! -f "${METAINFO}" ]] || ! grep -Fq "<release version=\"${VERSION}\"" "${METAINFO}"; then
+  echo "Erro: adicione '<release version=\"${VERSION}\" date=\"YYYY-MM-DD\">' no topo de ${METAINFO} antes de cortar a release." >&2
+  exit 1
+fi
+
 echo "==> Atualizando [workspace.package].version em Cargo.toml para ${VERSION}..."
 python3 - "${VERSION}" << 'PY'
 import re
