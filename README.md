@@ -87,7 +87,7 @@ O **Vagnarok File Manager** (`dev.vagnarok.FileManager`) combina interface reati
 | `Alt+←` / `Alt+→` / `Alt+↑` / `Backspace` | Voltar / Avançar / Diretório pai |
 | `Setas` / `Enter` | Navegar na grade ou lista / Abrir item focado |
 | `Ctrl+A` / `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Selecionar tudo / Copiar / Recortar / Colar |
-| `Ctrl+Shift+N` / `F2` / `Delete` | Nova pasta / Renomear / Lixeira (`Shift+Delete` exclui permanente) |
+| `Ctrl+Shift+N` / `Ctrl+N` / `F2` / `Delete` | Nova pasta / Novo arquivo / Renomear / Lixeira (`Shift+Delete` exclui permanente) |
 | `Ctrl+B` / `Alt+I` / `Ctrl+H` | Alternar barra lateral / Inspetor / Arquivos ocultos |
 | `Ctrl++` / `Ctrl+-` / `Ctrl+0` / `Ctrl+Scroll` | Aumentar / Diminuir / Resetar zoom do Grid |
 | `PageUp` / `PageDown` | Rolagem rápida da lista ou grade |

@@ -8920,6 +8920,11 @@ impl App {
             keyboard::Key::Character("n") if modifiers.control() && modifiers.shift() => {
                 self.update(Message::OpenCreateDialog(true))
             }
+            keyboard::Key::Character("n")
+                if modifiers.control() && !modifiers.shift() && !modifiers.alt() =>
+            {
+                self.update(Message::OpenCreateDialog(false))
+            }
             keyboard::Key::Character("b") if modifiers.control() => {
                 self.update(Message::ToggleSidebar)
             }

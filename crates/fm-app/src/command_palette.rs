@@ -225,7 +225,7 @@ pub fn build_catalog(app: &App, strings: Strings) -> Vec<CommandEntry> {
             category: strings.cmd_cat_files,
             title: strings.new_file,
             keywords: "novo arquivo touch file",
-            shortcut: "",
+            shortcut: "Ctrl+N",
             enabled: true,
             message: Message::OpenCreateDialog(false),
         },
