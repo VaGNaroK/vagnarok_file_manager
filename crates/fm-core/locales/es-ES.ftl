@@ -657,3 +657,6 @@ vault-create-btn = Crear bóveda protegida
 vault-lock-all-action = Bloquear todas las bóvedas
 vault-metadata-hidden = Oculto hasta autenticar
 vault-ram-session-note = Sesión aislada en RAM: sin caché en disco (redb) ni historial reciente.
+name-exists-dir = Ya existe una carpeta llamada "{$name}" en este directorio.
+name-exists-file = Ya existe un archivo llamado "{$name}" en este directorio (archivos y carpetas no pueden compartir el mismo nombre exacto).
+name-exists-generic = Ya existe un elemento llamado "{$name}" en este directorio.

@@ -657,3 +657,6 @@ vault-create-btn = Geschützten Tresor erstellen
 vault-lock-all-action = Alle Tresore sperren
 vault-metadata-hidden = Bis zur Entsperrung verborgen
 vault-ram-session-note = Isolierte RAM-Sitzung: kein Festplatten-Cache (redb) oder Verlauf.
+name-exists-dir = Ein Ordner namens „{$name}“ existiert bereits in diesem Verzeichnis.
+name-exists-file = Eine Datei namens „{$name}“ existiert bereits in diesem Verzeichnis (Dateien und Ordner können nicht denselben exakten Namen tragen).
+name-exists-generic = Ein Element namens „{$name}“ existiert bereits in diesem Verzeichnis.

@@ -525,6 +525,17 @@ impl VfsProvider for LocalFs {
             if is_vault_root_dir(&src) && vaults.is_unlocked(&src) {
                 vaults.lock_vault(&src);
             }
+            if let Ok(meta) = std::fs::symlink_metadata(&dst)
+                && (cfg!(not(windows))
+                    || !src
+                        .to_string_lossy()
+                        .eq_ignore_ascii_case(&dst.to_string_lossy()))
+            {
+                return Err(FsError::AlreadyExists {
+                    path: dst,
+                    existing_is_dir: Some(meta.is_dir()),
+                });
+            }
             std::fs::rename(&src, &dst).map_err(|e| map_io_err(&src, e))
         })
         .await
@@ -901,6 +912,10 @@ fn map_io_err(path: &Path, err: std::io::Error) -> FsError {
     match err.kind() {
         ErrorKind::NotFound => FsError::NotFound(path.to_path_buf()),
         ErrorKind::PermissionDenied => FsError::PermissionDenied(path.to_path_buf()),
+        ErrorKind::AlreadyExists => FsError::AlreadyExists {
+            path: path.to_path_buf(),
+            existing_is_dir: std::fs::symlink_metadata(path).ok().map(|m| m.is_dir()),
+        },
         _ => FsError::Io {
             path: path.to_path_buf(),
             message: err.to_string(),

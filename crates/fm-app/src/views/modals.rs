@@ -38,6 +38,42 @@ use crate::views::{
     with_tooltip, wrap_text_input_context_menu,
 };
 
+fn dialog_error_banner<'a>(
+    error: Option<&'a str>,
+    palette: ThemePalette,
+) -> Option<Element<'a, Message>> {
+    let msg = error?;
+    Some(
+        container(
+            row![
+                icon_shield_alert().size(13).color(palette.status_error),
+                text(msg)
+                    .size(12)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.status_error),
+            ]
+            .spacing(8)
+            .align_y(Center),
+        )
+        .width(Length::Fill)
+        .padding([8, 10])
+        .style(move |_| {
+            styles::panel_surface(
+                Color {
+                    a: 0.12,
+                    ..palette.status_error
+                },
+                Color {
+                    a: 0.35,
+                    ..palette.status_error
+                },
+                8.0,
+            )
+        })
+        .into(),
+    )
+}
+
 pub fn dialog_modal<'a>(
     dialog: &'a ActiveDialog,
     window_id: window::Id,
@@ -45,7 +81,11 @@ pub fn dialog_modal<'a>(
     strings: Strings,
 ) -> Element<'a, Message> {
     let body: Element<'a, Message> = match dialog {
-        ActiveDialog::CreateItem { is_dir, name } => {
+        ActiveDialog::CreateItem {
+            is_dir,
+            name,
+            error,
+        } => {
             let folder_pill = button(
                 row![
                     icon_folder_plus().size(13),
@@ -97,7 +137,7 @@ pub fn dialog_modal<'a>(
             .spacing(8)
             .align_y(Center);
 
-            column![
+            let mut col = column![
                 row![
                     text(if *is_dir {
                         strings.new_folder
@@ -116,12 +156,18 @@ pub fn dialog_modal<'a>(
                 .align_y(Center),
                 row![folder_pill, file_pill].spacing(8),
                 input,
-                actions,
             ]
-            .spacing(14)
-            .into()
+            .spacing(14);
+            if let Some(err_box) = dialog_error_banner(error.as_deref(), palette) {
+                col = col.push(err_box);
+            }
+            col.push(actions).into()
         }
-        ActiveDialog::Rename { src: _, name } => {
+        ActiveDialog::Rename {
+            src: _,
+            name,
+            error,
+        } => {
             let input = container(wrap_text_input_context_menu(
                 text_input(strings.name_label, name)
                     .id(dialog_input_id())
@@ -152,7 +198,7 @@ pub fn dialog_modal<'a>(
             .spacing(8)
             .align_y(Center);
 
-            column![
+            let mut col = column![
                 row![
                     icon_pencil().size(15).color(palette.accent_primary),
                     text(strings.rename)
@@ -168,10 +214,12 @@ pub fn dialog_modal<'a>(
                 .spacing(8)
                 .align_y(Center),
                 input,
-                actions,
             ]
-            .spacing(14)
-            .into()
+            .spacing(14);
+            if let Some(err_box) = dialog_error_banner(error.as_deref(), palette) {
+                col = col.push(err_box);
+            }
+            col.push(actions).into()
         }
         ActiveDialog::ConfirmDelete { paths, permanent } => {
             let title = if *permanent {

@@ -525,10 +525,10 @@ impl VaultSessionManager {
         let Some(sess) = guard.get_mut(vault_root) else {
             return Err(FsError::VaultLocked(vault_root.to_path_buf()));
         };
-        if sess.index.entries.contains_key(&rel) {
-            return Err(FsError::Io {
+        if let Some(existing) = sess.index.entries.get(&rel) {
+            return Err(FsError::AlreadyExists {
                 path: vault_root.join(&rel),
-                message: "pasta já existe no cofre".to_owned(),
+                existing_is_dir: Some(existing.is_dir),
             });
         }
         let now = now_unix_secs();
@@ -558,10 +558,10 @@ impl VaultSessionManager {
         let Some(sess) = guard.get_mut(vault_root) else {
             return Err(FsError::VaultLocked(vault_root.to_path_buf()));
         };
-        if sess.index.entries.contains_key(&rel) {
-            return Err(FsError::Io {
+        if let Some(existing) = sess.index.entries.get(&rel) {
+            return Err(FsError::AlreadyExists {
                 path: vault_root.join(&rel),
-                message: "arquivo já existe no cofre".to_owned(),
+                existing_is_dir: Some(existing.is_dir),
             });
         }
         let blob_id = random_hex_id();
@@ -610,10 +610,10 @@ impl VaultSessionManager {
         let Some(existing) = sess.index.entries.get(&old_key).cloned() else {
             return Err(FsError::NotFound(vault_root.join(old_rel)));
         };
-        if sess.index.entries.contains_key(&new_key) {
-            return Err(FsError::Io {
+        if let Some(conflict) = sess.index.entries.get(&new_key) {
+            return Err(FsError::AlreadyExists {
                 path: vault_root.join(new_rel),
-                message: "destino já existe no cofre".to_owned(),
+                existing_is_dir: Some(conflict.is_dir),
             });
         }
 
@@ -1432,6 +1432,30 @@ mod tests {
 
         // Cria pasta e importa arquivo > 2 chunks (150 KiB) para validar stream/chunks.
         mgr.create_rel_dir(&vault_root, "Docs").expect("mkdir");
+        assert!(matches!(
+            mgr.create_rel_dir(&vault_root, "Docs"),
+            Err(FsError::AlreadyExists {
+                existing_is_dir: Some(true),
+                ..
+            })
+        ));
+        assert!(matches!(
+            mgr.create_rel_file(&vault_root, "Docs"),
+            Err(FsError::AlreadyExists {
+                existing_is_dir: Some(true),
+                ..
+            })
+        ));
+        mgr.create_rel_file(&vault_root, "nota").expect("mkfile");
+        assert!(matches!(
+            mgr.create_rel_dir(&vault_root, "nota"),
+            Err(FsError::AlreadyExists {
+                existing_is_dir: Some(false),
+                ..
+            })
+        ));
+        mgr.delete_rel(&vault_root, &[PathBuf::from("nota")])
+            .expect("delete test file");
         let payload: Vec<u8> = (0..(150 * 1024)).map(|i| (i % 251) as u8).collect();
         let host_src = base.join("grande.bin");
         std::fs::write(&host_src, &payload).expect("write src");

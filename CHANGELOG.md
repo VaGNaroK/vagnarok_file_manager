@@ -61,6 +61,10 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Aumento da altura da barra (`NAVBAR_HEIGHT`) e da área clicável dos botões de navegação, Home, segmentos do caminho, setas de submenu (`>`) e `Ctrl+L`.
 
 ### Corrigido
+- **Feedback visual e tratamento de colisões de nome ao criar ou renomear itens (incluindo cofres)**:
+  - Adicionado o erro estruturado `FsError::AlreadyExists` em `fm-core`/`fm-fs`, diferenciando corretamente no cofre e no sistema comum se o conflito é com uma pasta ou um arquivo com o mesmo nome exato (e impedindo sobrescrita silenciosa ao renomear arquivo no POSIX).
+  - Os modais de **Nova Pasta / Novo Arquivo** e **Renomear** agora permanecem abertos em caso de nome inválido ou colisão, exibindo um banner de erro embutido e mantendo o foco no campo de texto.
+  - Avisos/erros de status no rodapé (`status_notice`) passaram a ser exibidos em pílula compacta de linha única com truncamento seguro e botão de fechar (`×`), evitando corte em barras estreitas.
 - **Colisões de cópia, bloqueio ao mover e sincronização em cofres criptografados**:
   - Cópia de arquivos na mesma pasta dentro de um cofre (`Ctrl+C` → `Ctrl+V`) ou colisões com política `RenameAuto` passam a gerar sufixos incrementais (`arquivo (1).ext`) em vez de sobrescrever o item ou falhar em nomes já usados por pastas.
   - Mover uma pasta `.vault` desbloqueada bloqueia automaticamente sua sessão na origem para evitar sessões órfãs após a movimentação.

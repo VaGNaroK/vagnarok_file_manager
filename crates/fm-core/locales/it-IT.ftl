@@ -657,3 +657,6 @@ vault-create-btn = Crea cassaforte protetta
 vault-lock-all-action = Blocca tutte le casseforti
 vault-metadata-hidden = Nascosto fino allo sblocco
 vault-ram-session-note = Sessione RAM isolata: nessuna cache su disco (redb) o cronologia.
+name-exists-dir = Esiste già una cartella chiamata "{$name}" in questa directory.
+name-exists-file = Esiste già un file chiamato "{$name}" in questa directory (file e cartelle non possono avere lo stesso identico nome).
+name-exists-generic = Esiste già un elemento chiamato "{$name}" in questa directory.

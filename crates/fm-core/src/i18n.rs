@@ -711,6 +711,18 @@ impl Strings {
         self.format_msg("undo-restored-count", Some(&args))
     }
 
+    /// Formata mensagem de colisão quando já existe pasta/arquivo com o mesmo nome.
+    pub fn format_name_exists_error(self, name: &str, existing_is_dir: Option<bool>) -> String {
+        let mut args = FluentArgs::new();
+        args.set("name", name);
+        let key = match existing_is_dir {
+            Some(true) => "name-exists-dir",
+            Some(false) => "name-exists-file",
+            None => "name-exists-generic",
+        };
+        self.format_msg(key, Some(&args))
+    }
+
     /// Formata resumo de seleção múltipla no rodapé (`"3 itens (12.4 KB)"`).
     pub fn format_selected_multi(self, count: usize, size_label: &str) -> String {
         let mut args = FluentArgs::new();

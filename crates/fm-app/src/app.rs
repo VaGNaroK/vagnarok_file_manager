@@ -287,10 +287,12 @@ pub enum ActiveDialog {
     CreateItem {
         is_dir: bool,
         name: String,
+        error: Option<String>,
     },
     Rename {
         src: PathBuf,
         name: String,
+        error: Option<String>,
     },
     ConfirmDelete {
         paths: Vec<PathBuf>,
@@ -718,6 +720,7 @@ pub enum Message {
     CancelTransfer,
     TransferProgress(JobProgress),
     DismissDeviceSyncNotice(u64),
+    DismissStatusNotice,
     FileOpFinished {
         result: Result<(), FsError>,
         select_after: Option<PathBuf>,
@@ -3796,6 +3799,7 @@ impl App {
                 self.active_dialog = Some(ActiveDialog::CreateItem {
                     is_dir,
                     name: String::new(),
+                    error: None,
                 });
                 operation::focus(dialog_input_id())
             }
@@ -3813,7 +3817,11 @@ impl App {
                     .and_then(|t| t.selection.single_selected(&t.visible_entries))
                     .map(|e| (e.path.clone(), e.name.to_string()));
                 if let Some((src, name)) = target {
-                    self.active_dialog = Some(ActiveDialog::Rename { src, name });
+                    self.active_dialog = Some(ActiveDialog::Rename {
+                        src,
+                        name,
+                        error: None,
+                    });
                     return operation::focus(dialog_input_id());
                 }
                 Task::none()
@@ -3852,16 +3860,22 @@ impl App {
                 Task::none()
             }
             Message::DialogSetCreateIsDir(is_dir) => {
-                if let Some(ActiveDialog::CreateItem { is_dir: cur, .. }) = &mut self.active_dialog
+                if let Some(ActiveDialog::CreateItem {
+                    is_dir: cur, error, ..
+                }) = &mut self.active_dialog
                 {
                     *cur = is_dir;
+                    *error = None;
                 }
                 operation::focus(dialog_input_id())
             }
             Message::DialogInputChanged(val) => {
                 match &mut self.active_dialog {
-                    Some(ActiveDialog::CreateItem { name, .. })
-                    | Some(ActiveDialog::Rename { name, .. }) => *name = val,
+                    Some(ActiveDialog::CreateItem { name, error, .. })
+                    | Some(ActiveDialog::Rename { name, error, .. }) => {
+                        *name = val;
+                        *error = None;
+                    }
                     _ => {}
                 }
                 Task::none()
@@ -3969,6 +3983,10 @@ impl App {
                 }
                 Task::none()
             }
+            Message::DismissStatusNotice => {
+                self.status_notice = None;
+                Task::none()
+            }
             Message::FileOpFinished {
                 result,
                 select_after,
@@ -3981,7 +3999,7 @@ impl App {
                     self.refresh_visible_panes()
                 }
                 Err(err) => {
-                    self.status_notice = Some(err.to_string());
+                    self.status_notice = Some(format_fs_error_for_ui(&err, self.strings()));
                     Task::none()
                 }
             },
@@ -4001,7 +4019,7 @@ impl App {
                     Task::batch([active, trash_tab])
                 }
                 Err(err) => {
-                    self.status_notice = Some(err.to_string());
+                    self.status_notice = Some(format_fs_error_for_ui(&err, self.strings()));
                     Task::none()
                 }
             },
@@ -4032,7 +4050,7 @@ impl App {
                     Task::batch([relocate_task, self.refresh_visible_panes()])
                 }
                 Err(err) => {
-                    self.status_notice = Some(err.to_string());
+                    self.status_notice = Some(format_fs_error_for_ui(&err, self.strings()));
                     Task::none()
                 }
             },
@@ -4103,7 +4121,7 @@ impl App {
                     Task::batch(tasks)
                 }
                 Err(err) => {
-                    self.status_notice = Some(err.to_string());
+                    self.status_notice = Some(format_fs_error_for_ui(&err, self.strings()));
                     Task::none()
                 }
             },
@@ -4121,7 +4139,7 @@ impl App {
                     }
                 }
                 Err(err) => {
-                    self.status_notice = Some(err.to_string());
+                    self.status_notice = Some(format_fs_error_for_ui(&err, self.strings()));
                     Task::none()
                 }
             },
@@ -4511,7 +4529,7 @@ impl App {
                     self.reload_matching_dir_tabs(&dest_dir)
                 }
                 Err(err) => {
-                    self.status_notice = Some(err.to_string());
+                    self.status_notice = Some(format_fs_error_for_ui(&err, self.strings()));
                     Task::none()
                 }
             },
@@ -4535,7 +4553,7 @@ impl App {
             Message::PropertiesEntryStatLoaded { result, tab } => match result {
                 Ok(entry) => self.open_properties_window(entry, tab),
                 Err(err) => {
-                    self.status_notice = Some(err.to_string());
+                    self.status_notice = Some(format_fs_error_for_ui(&err, self.strings()));
                     Task::none()
                 }
             },
@@ -4959,7 +4977,7 @@ impl App {
                     Task::none()
                 }
                 Err(err) => {
-                    self.status_notice = Some(err.to_string());
+                    self.status_notice = Some(format_fs_error_for_ui(&err, self.strings()));
                     Task::none()
                 }
             },
@@ -7490,53 +7508,80 @@ impl App {
         };
         let vfs = Arc::clone(&self.vfs);
         match dialog {
-            ActiveDialog::CreateItem { is_dir, name } => {
-                let trimmed = name.trim();
-                if trimmed.is_empty() || trimmed.contains(['/', '\\']) {
-                    self.status_notice = Some(self.strings().invalid_name.to_owned());
-                    return Task::none();
+            ActiveDialog::CreateItem {
+                is_dir,
+                name,
+                error: _,
+            } => {
+                let strings = self.strings();
+                match validate_dialog_item_name(self.current_tab(), &name, None, strings) {
+                    Ok(trimmed) => {
+                        let Some(dir) = self.current_tab().map(|t| t.current_path.clone()) else {
+                            return Task::none();
+                        };
+                        self.status_notice = None;
+                        let target = dir.join(&trimmed);
+                        let select_target = target.clone();
+                        Task::perform(
+                            async move {
+                                if is_dir {
+                                    vfs.create_dir(&target).await
+                                } else {
+                                    vfs.create_file(&target).await
+                                }
+                            },
+                            move |result| Message::FileOpFinished {
+                                result,
+                                select_after: Some(select_target),
+                            },
+                        )
+                    }
+                    Err(msg) => {
+                        self.active_dialog = Some(ActiveDialog::CreateItem {
+                            is_dir,
+                            name,
+                            error: Some(msg),
+                        });
+                        operation::focus(dialog_input_id())
+                    }
                 }
-                let Some(dir) = self.current_tab().map(|t| t.current_path.clone()) else {
-                    return Task::none();
-                };
-                let target = dir.join(trimmed);
-                let select_target = target.clone();
-                Task::perform(
-                    async move {
-                        if is_dir {
-                            vfs.create_dir(&target).await
-                        } else {
-                            vfs.create_file(&target).await
-                        }
-                    },
-                    move |result| Message::FileOpFinished {
-                        result,
-                        select_after: Some(select_target),
-                    },
-                )
             }
-            ActiveDialog::Rename { src, name } => {
-                let trimmed = name.trim();
-                if trimmed.is_empty() || trimmed.contains(['/', '\\']) {
-                    self.status_notice = Some(self.strings().invalid_name.to_owned());
-                    return Task::none();
-                }
+            ActiveDialog::Rename {
+                src,
+                name,
+                error: _,
+            } => {
                 let Some(parent) = src.parent() else {
                     return Task::none();
                 };
-                let dst = parent.join(trimmed);
-                if src == dst {
+                let strings = self.strings();
+                let trimmed = name.trim();
+                if !trimmed.is_empty() && parent.join(trimmed) == src {
                     return Task::none();
                 }
-                let from_undo = src.clone();
-                let to_undo = dst.clone();
-                Task::perform(async move { vfs.rename(&src, &dst).await }, move |result| {
-                    Message::RenameOpFinished {
-                        from: from_undo,
-                        to: to_undo,
-                        result,
+                match validate_dialog_item_name(self.current_tab(), &name, Some(&src), strings) {
+                    Ok(trimmed) => {
+                        self.status_notice = None;
+                        let dst = parent.join(trimmed);
+                        let from_undo = src.clone();
+                        let to_undo = dst.clone();
+                        Task::perform(async move { vfs.rename(&src, &dst).await }, move |result| {
+                            Message::RenameOpFinished {
+                                from: from_undo,
+                                to: to_undo,
+                                result,
+                            }
+                        })
                     }
-                })
+                    Err(msg) => {
+                        self.active_dialog = Some(ActiveDialog::Rename {
+                            src,
+                            name,
+                            error: Some(msg),
+                        });
+                        operation::focus(dialog_input_id())
+                    }
+                }
             }
             ActiveDialog::ConfirmDelete { paths, permanent } => {
                 if permanent {
@@ -10063,6 +10108,56 @@ pub(crate) fn apply_text_input_paste(
     (out, start + pasted_len)
 }
 
+/// Valida nome de criação/renomeação e detecta colisão imediata com pasta ou arquivo no diretório ativo.
+fn validate_dialog_item_name(
+    tab: Option<&TabState>,
+    raw_name: &str,
+    ignore_path: Option<&std::path::Path>,
+    strings: Strings,
+) -> Result<String, String> {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains(['/', '\\']) {
+        return Err(strings.invalid_name.to_owned());
+    }
+    if let Some(tab) = tab {
+        let is_vault = fm_core::resolve_vault_subpath(&tab.current_path).is_some();
+        let conflict = tab.raw_entries.iter().find(|entry| {
+            if ignore_path.is_some_and(|p| p == entry.path.as_path()) {
+                return false;
+            }
+            if cfg!(windows) && !is_vault {
+                entry.name.eq_ignore_ascii_case(trimmed)
+            } else {
+                entry.name.as_str() == trimmed
+            }
+        });
+        if let Some(existing) = conflict {
+            return Err(
+                strings.format_name_exists_error(trimmed, Some(existing.kind.is_dir_like()))
+            );
+        }
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Formata erro de VFS de forma concisa para exibição em modais e no rodapé da janela.
+fn format_fs_error_for_ui(err: &FsError, strings: Strings) -> String {
+    match err {
+        FsError::AlreadyExists {
+            path,
+            existing_is_dir,
+        } => {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            strings.format_name_exists_error(&name, *existing_is_dir)
+        }
+        _ => err.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -10795,5 +10890,83 @@ mod tests {
         let second_narrow =
             super::initial_floating_properties_offset(&centered_first, size, narrow_vp);
         assert_eq!(second_narrow, (292.0, 118.0));
+    }
+
+    #[test]
+    fn validate_dialog_item_name_detects_folder_and_file_collisions() {
+        use fm_core::{
+            EntryId, EntryKind, FileEntry, Language, PermissionsMeta, Strings, TabId, TabState,
+        };
+        use std::path::PathBuf;
+        use std::time::SystemTime;
+
+        let strings = Strings::for_language(Language::PtBr);
+        let mut tab = TabState::new(TabId(1), PathBuf::from("/tmp/cofre.vault"));
+        tab.raw_entries = vec![
+            FileEntry {
+                id: EntryId(1),
+                name: "Documentos".into(),
+                path: PathBuf::from("/tmp/cofre.vault/Documentos"),
+                extension: None,
+                kind: EntryKind::Directory,
+                size_bytes: 0,
+                created_at: None,
+                modified_at: Some(SystemTime::UNIX_EPOCH),
+                is_hidden: false,
+                is_vault: false,
+                permissions: PermissionsMeta::PosixMode(0o755),
+                child_count: Some(0),
+                mime_badge: None,
+            },
+            FileEntry {
+                id: EntryId(2),
+                name: "notas".into(),
+                path: PathBuf::from("/tmp/cofre.vault/notas"),
+                extension: None,
+                kind: EntryKind::File,
+                size_bytes: 42,
+                created_at: None,
+                modified_at: Some(SystemTime::UNIX_EPOCH),
+                is_hidden: false,
+                is_vault: false,
+                permissions: PermissionsMeta::PosixMode(0o644),
+                child_count: None,
+                mime_badge: None,
+            },
+        ];
+
+        assert!(
+            super::validate_dialog_item_name(Some(&tab), "   ", None, strings).is_err(),
+            "nome vazio deve falhar"
+        );
+        assert!(
+            super::validate_dialog_item_name(Some(&tab), "a/b", None, strings).is_err(),
+            "separador de caminho deve falhar"
+        );
+
+        let dir_err = super::validate_dialog_item_name(Some(&tab), "Documentos", None, strings)
+            .expect_err("pasta duplicada deve acusar erro");
+        assert!(dir_err.contains("pasta") && dir_err.contains("Documentos"));
+
+        let file_err = super::validate_dialog_item_name(Some(&tab), "notas", None, strings)
+            .expect_err("pasta com mesmo nome de arquivo deve acusar erro");
+        assert!(file_err.contains("arquivo") && file_err.contains("notas"));
+
+        // Extensão diferente ("notas.txt") ou pasta nova ("Fotos") deve ser permitida.
+        assert_eq!(
+            super::validate_dialog_item_name(Some(&tab), "Fotos", None, strings).as_deref(),
+            Ok("Fotos")
+        );
+
+        // Em Rename, ignorar o próprio caminho permite confirmar mantendo/ajustando outro alvo válido.
+        assert!(
+            super::validate_dialog_item_name(
+                Some(&tab),
+                "notas",
+                Some(std::path::Path::new("/tmp/cofre.vault/notas")),
+                strings,
+            )
+            .is_ok()
+        );
     }
 }

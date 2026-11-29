@@ -657,3 +657,6 @@ vault-create-btn = Criar Cofre Protegido
 vault-lock-all-action = Bloquear todos os cofres
 vault-metadata-hidden = Ocultos até autenticação
 vault-ram-session-note = Sessão isolada: sem cache em disco (redb) ou histórico recente.
+name-exists-dir = Já existe uma pasta com o nome "{$name}" neste diretório.
+name-exists-file = Já existe um arquivo com o nome "{$name}" neste diretório (arquivos e pastas não podem ter o mesmo nome exato).
+name-exists-generic = Já existe um item com o nome "{$name}" neste diretório.

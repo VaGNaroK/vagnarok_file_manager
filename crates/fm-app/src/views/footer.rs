@@ -333,12 +333,37 @@ pub fn view<'a>(
         );
     }
     if let Some(notice) = &app.status_notice {
-        right = right.push(
-            text(notice.as_str())
-                .size(11)
-                .font(FONT_MONO)
-                .color(palette.status_error),
-        );
+        let single_line = sanitize_single_line(notice);
+        let concise = truncate_footer_notice(&single_line, 68);
+        let notice_pill = container(
+            row![
+                text(concise)
+                    .size(11)
+                    .font(FONT_MONO)
+                    .color(palette.status_error),
+                button(icon_x().size(11).color(palette.status_error))
+                    .padding([1, 4])
+                    .style(styles::ghost_button(palette, 4.0))
+                    .on_press(Message::DismissStatusNotice),
+            ]
+            .spacing(6)
+            .align_y(Center),
+        )
+        .padding([2, 8])
+        .style(move |_| {
+            styles::panel_surface(
+                Color {
+                    a: 0.12,
+                    ..palette.status_error
+                },
+                Color {
+                    a: 0.32,
+                    ..palette.status_error
+                },
+                6.0,
+            )
+        });
+        right = right.push(notice_pill);
     }
     if !sha_label.is_empty() {
         right = right.push(
@@ -363,4 +388,15 @@ pub fn view<'a>(
         .padding(Padding::from([0, 14]))
         .style(styles::footer_container(palette))
         .into()
+}
+
+fn truncate_footer_notice(input: &str, max_chars: usize) -> String {
+    let count = input.chars().count();
+    if count <= max_chars {
+        return input.to_owned();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let mut out: String = input.chars().take(keep).collect();
+    out.push('…');
+    out
 }

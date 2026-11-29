@@ -22,8 +22,24 @@ pub enum FsError {
     VaultLocked(PathBuf),
     #[error("cofre corrompido ou formato inválido em {path}: {message}")]
     VaultCorrupted { path: PathBuf, message: String },
+    #[error("{}", format_already_exists_error(.path, *.existing_is_dir))]
+    AlreadyExists {
+        path: PathBuf,
+        existing_is_dir: Option<bool>,
+    },
     #[error("falha de I/O em {path}: {message}")]
     Io { path: PathBuf, message: String },
+}
+
+fn format_already_exists_error(path: &Path, existing_is_dir: Option<bool>) -> String {
+    let reason = match existing_is_dir {
+        Some(true) => "já existe uma pasta com esse nome",
+        Some(false) => {
+            "já existe um arquivo com esse nome (não é possível usar o mesmo nome para pasta e arquivo)"
+        }
+        None => "já existe um item com esse nome neste diretório",
+    };
+    format!("{reason}: {}", path.display())
 }
 
 /// Abstração assíncrona de sistema de arquivos (LocalFs hoje; ArchiveVfs / SftpVfs no futuro).
