@@ -128,7 +128,10 @@ pub enum TelegramDriveMsg {
     PickLocalFileForUpload,
     LocalFilesPicked(Vec<PathBuf>),
     UploadLocalPaths(Vec<PathBuf>),
-    UploadFinished(Result<UploadOutcome, String>),
+    UploadFinished {
+        flushed_remote: bool,
+        result: Result<UploadOutcome, String>,
+    },
     DownloadEntry(String),
     OpenEntry(String),
     EntryDownloaded {
@@ -263,6 +266,8 @@ pub struct TelegramDriveState {
     pub active_transfer: Option<TelegramTransferProgress>,
     pub transfer_cancel: Option<CancellationToken>,
     pub upload_queue: Vec<PathBuf>,
+    pub upload_batch_unsaved: usize,
+    pub upload_batch_sent_in_run: usize,
 
     // Cache GPU de thumbnails (chaveado por `message_id`)
     pub thumbnails: HashMap<i32, image::Handle>,
@@ -326,6 +331,8 @@ impl Default for TelegramDriveState {
             active_transfer: None,
             transfer_cancel: None,
             upload_queue: Vec::new(),
+            upload_batch_unsaved: 0,
+            upload_batch_sent_in_run: 0,
             thumbnails: HashMap::new(),
             thumbnails_requested: HashSet::new(),
         }
@@ -1055,31 +1062,53 @@ impl TelegramDriveState {
                 }
                 self.enqueue_uploads(only_files)
             }
-            TelegramDriveMsg::UploadFinished(res) => {
+            TelegramDriveMsg::UploadFinished {
+                flushed_remote,
+                result,
+            } => {
                 self.active_transfer = None;
                 self.transfer_cancel = None;
                 self.progress_poll_gen = self.progress_poll_gen.wrapping_add(1);
-                match res {
+                match result {
                     Ok(outcome) => {
                         self.catalog = outcome.catalog;
                         self.sync_status = TelegramSyncStatus::Idle;
+                        self.upload_batch_sent_in_run =
+                            self.upload_batch_sent_in_run.saturating_add(1);
+                        if flushed_remote {
+                            self.upload_batch_unsaved = 0;
+                        } else {
+                            self.upload_batch_unsaved = self.upload_batch_unsaved.saturating_add(1);
+                        }
+                        let remaining = self.upload_queue.len();
                         self.notice = Some(if outcome.deduplicated {
                             format!(
                                 "Deduplicado instantaneamente (0 bytes reenviados): {}",
+                                outcome.entry.name
+                            )
+                        } else if remaining > 0 {
+                            format!(
+                                "Enviado ({remaining} restantes na fila): {}",
                                 outcome.entry.name
                             )
                         } else {
                             format!("Enviado para Vagnarok Drive: {}", outcome.entry.name)
                         });
                         self.error_banner = None;
+                        if remaining == 0 {
+                            self.upload_batch_sent_in_run = 0;
+                        }
+                        let next_upload = self.start_next_queued_upload();
+                        Task::batch([next_upload, self.queue_missing_thumbnails()])
                     }
                     Err(err) => {
                         self.sync_status = TelegramSyncStatus::Idle;
                         self.error_banner = Some(err);
+                        self.upload_queue.clear();
+                        self.upload_batch_sent_in_run = 0;
+                        self.flush_unsaved_upload_batch_if_needed()
                     }
                 }
-                let next_upload = self.start_next_queued_upload();
-                Task::batch([next_upload, self.queue_missing_thumbnails()])
             }
             TelegramDriveMsg::DownloadEntry(entry_id) => {
                 self.start_download(entry_id, default_download_dir, false)
@@ -1282,7 +1311,8 @@ impl TelegramDriveState {
                     cancel.cancel();
                 }
                 self.upload_queue.clear();
-                Task::none()
+                self.upload_batch_sent_in_run = 0;
+                self.flush_unsaved_upload_batch_if_needed()
             }
             TelegramDriveMsg::DismissNotice => {
                 self.notice = None;
@@ -1692,6 +1722,9 @@ impl TelegramDriveState {
     }
 
     fn start_next_queued_upload(&mut self) -> Task<TelegramDriveMsg> {
+        const UPLOAD_QUEUE_MANIFEST_FLUSH_EVERY: usize = 20;
+        const UPLOAD_QUEUE_PACING_MS: u64 = 400;
+
         if self.upload_queue.is_empty() {
             return Task::none();
         }
@@ -1719,6 +1752,14 @@ impl TelegramDriveState {
             flood_wait_secs: None,
         });
         self.sync_status = TelegramSyncStatus::Saving;
+        let is_last_in_queue = self.upload_queue.is_empty();
+        let flushed_remote = is_last_in_queue
+            || self.upload_batch_unsaved.saturating_add(1) >= UPLOAD_QUEUE_MANIFEST_FLUSH_EVERY;
+        let pace_before_ms = if self.upload_batch_sent_in_run > 0 {
+            UPLOAD_QUEUE_PACING_MS
+        } else {
+            0
+        };
         let poll_task = self.start_progress_polling();
 
         Task::batch([
@@ -1726,13 +1767,42 @@ impl TelegramDriveState {
             Task::perform(
                 async move {
                     service
-                        .upload_file(&next_path, &dest_folder, cancel, None)
+                        .upload_file_batched(
+                            &next_path,
+                            &dest_folder,
+                            cancel,
+                            None,
+                            flushed_remote,
+                            pace_before_ms,
+                        )
                         .await
                         .map_err(format_tg_error)
                 },
-                TelegramDriveMsg::UploadFinished,
+                move |result| TelegramDriveMsg::UploadFinished {
+                    flushed_remote,
+                    result,
+                },
             ),
         ])
+    }
+
+    fn flush_unsaved_upload_batch_if_needed(&mut self) -> Task<TelegramDriveMsg> {
+        if self.upload_batch_unsaved == 0 {
+            return Task::none();
+        }
+        self.upload_batch_unsaved = 0;
+        let Some(service) = self.service.clone() else {
+            return Task::none();
+        };
+        Task::perform(
+            async move {
+                service
+                    .flush_pending_catalog(CancellationToken::new())
+                    .await
+                    .map_err(format_tg_error)
+            },
+            TelegramDriveMsg::CatalogUpdated,
+        )
     }
 
     fn start_download(

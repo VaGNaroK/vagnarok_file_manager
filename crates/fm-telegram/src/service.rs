@@ -524,8 +524,8 @@ impl TelegramDriveService {
         let mut skipped_files = 0usize;
         let mut pruned_versions = 0usize;
         let mut unsaved_uploads = 0usize;
-        const BACKUP_MANIFEST_FLUSH_EVERY: usize = 15;
-        const BACKUP_UPLOAD_PACING_MS: u64 = 450;
+        const BACKUP_MANIFEST_FLUSH_EVERY: usize = 20;
+        const BACKUP_UPLOAD_PACING_MS: u64 = 400;
 
         for local_file in files {
             if cancel.is_cancelled() {
@@ -965,8 +965,119 @@ impl TelegramDriveService {
         cancel: CancellationToken,
         on_progress: Option<ProgressCallback>,
     ) -> Result<UploadOutcome, TelegramError> {
-        self.upload_file_inner(local_path, dest_folder, cancel, on_progress, true)
+        self.upload_file_batched(local_path, dest_folder, cancel, on_progress, true, 0)
             .await
+    }
+
+    /// Variante em lote para filas multi-arquivo (Drag & Drop / `Ctrl+V` com dezenas de arquivos):
+    /// atualiza catálogo em memória + cache local imediatamente, aplica pacing opcional antes do envio,
+    /// aguarda `FLOOD_WAIT` com contagem regressiva cancelável e sincroniza o manifesto remoto apenas
+    /// quando `flush_remote_now == true`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upload_file_batched(
+        &self,
+        local_path: &Path,
+        dest_folder: &str,
+        cancel: CancellationToken,
+        on_progress: Option<ProgressCallback>,
+        flush_remote_now: bool,
+        pace_before_ms: u64,
+    ) -> Result<UploadOutcome, TelegramError> {
+        if pace_before_ms > 0
+            && !sleep_backup_cancellable(std::time::Duration::from_millis(pace_before_ms), &cancel)
+                .await
+        {
+            return Err(TelegramError::Cancelled);
+        }
+
+        let display_name = local_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "arquivo".to_owned());
+
+        let mut outcome = {
+            let mut attempt = 0u8;
+            loop {
+                attempt += 1;
+                match self
+                    .upload_file_inner(
+                        local_path,
+                        dest_folder,
+                        cancel.clone(),
+                        on_progress.clone(),
+                        false,
+                    )
+                    .await
+                {
+                    Ok(out) => break out,
+                    Err(TelegramError::FloodWait { seconds }) if attempt <= 6 => {
+                        self.wait_transfer_flood_limit(&display_name, seconds, &cancel)
+                            .await?;
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+        };
+
+        if flush_remote_now {
+            outcome.catalog = self.flush_pending_catalog(cancel).await?;
+        }
+        Ok(outcome)
+    }
+
+    /// Persiste no canal remoto o catálogo pendente acumulado por uma fila de uploads em lote,
+    /// com espera cancelável e retentativa automática em caso de `FLOOD_WAIT`.
+    pub async fn flush_pending_catalog(
+        &self,
+        cancel: CancellationToken,
+    ) -> Result<CloudCatalog, TelegramError> {
+        let mut attempt = 0u8;
+        loop {
+            attempt += 1;
+            match self.flush_remote_catalog().await {
+                Ok(catalog) => {
+                    self.set_live_progress(None);
+                    return Ok(catalog);
+                }
+                Err(TelegramError::FloodWait { seconds }) if attempt <= 6 => {
+                    self.wait_transfer_flood_limit("Sincronizando manifesto...", seconds, &cancel)
+                        .await?;
+                }
+                Err(err) => {
+                    self.set_live_progress(None);
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    async fn wait_transfer_flood_limit(
+        &self,
+        label: &str,
+        seconds: u32,
+        cancel: &CancellationToken,
+    ) -> Result<(), TelegramError> {
+        let total_wait = seconds.saturating_add(1);
+        let id = self.next_transfer_id();
+        for rem in (1..=total_wait).rev() {
+            self.set_live_progress(Some(TelegramTransferProgress {
+                id,
+                name: label.to_owned(),
+                is_upload: true,
+                transferred_bytes: 0,
+                total_bytes: 1,
+                speed_bps: 0.0,
+                segment_index: 0,
+                segment_total: 1,
+                flood_wait_secs: Some(rem),
+            }));
+            if !sleep_backup_cancellable(std::time::Duration::from_secs(1), cancel).await {
+                self.set_live_progress(None);
+                return Err(TelegramError::Cancelled);
+            }
+        }
+        self.set_live_progress(None);
+        Ok(())
     }
 
     async fn upload_file_inner(

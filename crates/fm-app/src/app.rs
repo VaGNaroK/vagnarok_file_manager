@@ -10773,7 +10773,7 @@ fn is_user_interaction_telegram_msg(msg: &TelegramDriveMsg) -> bool {
             | TelegramDriveMsg::RemoteSyncTick(_)
             | TelegramDriveMsg::RemoteSyncFinished { .. }
             | TelegramDriveMsg::LocalFilesPicked(_)
-            | TelegramDriveMsg::UploadFinished(_)
+            | TelegramDriveMsg::UploadFinished { .. }
             | TelegramDriveMsg::EntryDownloaded { .. }
             | TelegramDriveMsg::E2eeUnlocked(_)
             | TelegramDriveMsg::E2eeLocked
