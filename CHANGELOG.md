@@ -43,6 +43,9 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 ## [Não lançado]
 
 ### Adicionado
+- **Opção "Definir como plano de fundo" no menu de contexto de imagens (Linux e Windows)**:
+  - Novo módulo `fm-fs::wallpaper` (100% Rust nativo, sem dependências externas novas) suportando imagens `.png`, `.jpg`, `.jpeg`, `.bmp` e `.webp` no **Windows** (via Win32 `SystemParametersInfoW` + conversão automática de `.webp` para PNG local) e no **Linux** (GNOME claro/escuro via `gsettings`, KDE Plasma 5/6 Wayland/X11 via `plasma-apply-wallpaperimage`/`qdbus`, Cinnamon, MATE, XFCE, LXQt/LXDE, `swww`/`feh`/`nitrogen` e XDG Desktop Portal em Flatpak).
+  - Exibida no menu de contexto apenas para seleção única de imagem fora de cofres criptografados, Lixeira e arquivos compactados, com execução assíncrona fora da thread de UI e tradução completa nos 6 idiomas.
 - **Compactação e extração com divisão em volumes (`.001`, `.002`, ...) em `Compactar como...`**:
   - Novo seletor **Dividir em volumes** na janela **Compactar como...** com presets rápidos (`Não dividir`, `100 MB`, `700 MB (CD)`, `1,5 GB`, `1,9 GB (Telegram)`, `4 GB (FAT32)`) e opção **Personalizado...** com suporte a decimais (`,` ou `.`) em `MB` ou `GB` (mínimo `1 MB`), com pré-visualização imediata dos nomes de saída e internacionalização completa nos 6 idiomas.
   - Novo escritor streaming `SplitVolumeWriter` (`Write + Seek`) em 100% Rust puro (`fm-fs`) que grava diretamente nos volumes sequenciais `.7z.001`, `.zip.001`, `.tar.001` e `.tar.gz.001` sem criar cópia temporária duplicada em disco (mantendo arquivo único sem `.001` quando todo o pacote couber em 1 parte e removendo todos os temporários em caso de cancelamento).

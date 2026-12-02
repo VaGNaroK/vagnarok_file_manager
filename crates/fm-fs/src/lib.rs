@@ -12,6 +12,7 @@ pub mod open_with;
 pub mod recent;
 mod trash_bin;
 pub mod vault;
+pub mod wallpaper;
 
 pub use archive::is_archive_file;
 pub use archive_ops::{run_compress_job, run_extract_entries_job, run_extract_job};
@@ -24,6 +25,7 @@ pub use open_with::{
     save_open_with_system_default,
 };
 pub use vault::{UnlockedVaultSummary, VaultSessionManager};
+pub use wallpaper::{is_supported_wallpaper_image, set_desktop_wallpaper};
 
 #[cfg(target_os = "linux")]
 mod linux;

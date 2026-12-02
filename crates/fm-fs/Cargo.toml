@@ -47,4 +47,5 @@ chrono.workspace = true
 rustix.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
+image.workspace = true
 windows.workspace = true

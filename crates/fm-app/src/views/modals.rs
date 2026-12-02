@@ -18,7 +18,7 @@ use lucide_icons::iced::{
     icon_arrow_left, icon_arrow_up_from_line, icon_check, icon_check_square, icon_chevron_right,
     icon_clipboard_copy, icon_clipboard_paste, icon_copy, icon_disc_3, icon_external_link,
     icon_eye, icon_file_archive, icon_file_plus, icon_file_text, icon_filter, icon_folder,
-    icon_folder_plus, icon_hard_drive, icon_info, icon_link_2, icon_lock, icon_monitor,
+    icon_folder_plus, icon_hard_drive, icon_image, icon_info, icon_link_2, icon_lock, icon_monitor,
     icon_pencil, icon_plug, icon_plus, icon_power, icon_rotate_ccw, icon_scissors, icon_search,
     icon_send, icon_settings, icon_shield_alert, icon_shield_check, icon_sliders_horizontal,
     icon_star_off, icon_terminal, icon_trash_2, icon_x,
@@ -4227,6 +4227,25 @@ pub fn context_menu_overlay<'a>(
                     ));
                     offset_y += ROW_STEP;
                 }
+                if sel_count_preview <= 1
+                    && !app.is_current_tab_trash()
+                    && !app.is_current_tab_vault()
+                    && !app.is_path_inside_unlocked_vault(path)
+                    && !fm_core::is_virtual_trash_path(path)
+                    && !fm_fs::archive::is_inside_archive_path(path)
+                    && fm_fs::is_supported_wallpaper_image(path)
+                {
+                    max_label_chars = max_label_chars.max(strings.set_as_wallpaper.chars().count());
+                    items = items.push(ctx_entry_item(
+                        icon_image().size(14).color(palette.accent_primary).into(),
+                        strings.set_as_wallpaper,
+                        palette.text_primary,
+                        Message::SetAsWallpaper(path.clone()),
+                        palette,
+                        close_sub_on_hover,
+                    ));
+                    offset_y += ROW_STEP;
+                }
                 if !fm_core::is_virtual_trash_path(path)
                     && !fm_fs::archive::is_inside_archive_path(path)
                 {
@@ -5074,6 +5093,15 @@ pub fn context_menu_overlay<'a>(
                 } else {
                     0.0
                 };
+                let wallpaper_extra = if !app.is_current_tab_vault()
+                    && !app.is_path_inside_unlocked_vault(path)
+                    && !fm_fs::archive::is_inside_archive_path(path)
+                    && fm_fs::is_supported_wallpaper_image(path)
+                {
+                    30.0
+                } else {
+                    0.0
+                };
                 let perm_extra = if posix_mode.is_some() { 59.0 } else { 0.0 };
                 let open_tab_extra = app
                     .current_tab()
@@ -5093,6 +5121,7 @@ pub fn context_menu_overlay<'a>(
                     })
                     .unwrap_or(0.0);
                 416.0
+                    + wallpaper_extra
                     + archive_extra
                     + disk_image_extra
                     + perm_extra

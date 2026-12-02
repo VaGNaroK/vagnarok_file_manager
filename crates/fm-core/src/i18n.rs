@@ -359,6 +359,8 @@ pub struct Strings {
     pub refresh_drives: &'static str,
     pub tip_expand_home: &'static str,
     pub open_as_root: &'static str,
+    pub set_as_wallpaper: &'static str,
+    pub wallpaper_applied: &'static str,
     pub root_mode_badge: &'static str,
     pub grid_center_label: &'static str,
     pub grid_align_left: &'static str,
@@ -1229,6 +1231,8 @@ impl Strings {
         let refresh_drives = resolve("refresh-drives");
         let tip_expand_home = resolve("tip-expand-home");
         let open_as_root = resolve("open-as-root");
+        let set_as_wallpaper = resolve("set-as-wallpaper");
+        let wallpaper_applied = resolve("wallpaper-applied");
         let root_mode_badge = resolve("root-mode-badge");
         let grid_center_label = resolve("grid-center-label");
         let grid_align_left = resolve("grid-align-left");
@@ -1868,6 +1872,8 @@ impl Strings {
             refresh_drives,
             tip_expand_home,
             open_as_root,
+            set_as_wallpaper,
+            wallpaper_applied,
             root_mode_badge,
             grid_center_label,
             grid_align_left,

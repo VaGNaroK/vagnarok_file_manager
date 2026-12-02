@@ -459,6 +459,8 @@ pub enum Message {
         image_path: PathBuf,
         result: Result<PathBuf, FsError>,
     },
+    SetAsWallpaper(PathBuf),
+    WallpaperApplied(Result<(), FsError>),
     UnmountDrive {
         device_path: Option<PathBuf>,
         mount_path: Option<PathBuf>,
@@ -2001,6 +2003,24 @@ impl App {
                         result,
                     }
                 })
+            }
+            Message::SetAsWallpaper(image_path) => {
+                self.context_menu = None;
+                Task::perform(
+                    fm_fs::set_desktop_wallpaper(image_path),
+                    Message::WallpaperApplied,
+                )
+            }
+            Message::WallpaperApplied(result) => {
+                match result {
+                    Ok(()) => {
+                        self.status_notice = Some(self.strings().wallpaper_applied.to_owned());
+                    }
+                    Err(err) => {
+                        self.status_notice = Some(format_fs_error_for_ui(&err, self.strings()));
+                    }
+                }
+                Task::none()
             }
             Message::DiskImageMounted { image_path, result } => {
                 let refresh_task = self.update(Message::RefreshDrives);

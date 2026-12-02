@@ -1956,6 +1956,7 @@ dependencies = [
  "flate2",
  "fm-core",
  "fm-index",
+ "image",
  "open",
  "rand 0.9.5",
  "rustix 1.1.6",
