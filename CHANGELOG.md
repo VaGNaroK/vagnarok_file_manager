@@ -62,6 +62,9 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Adicionada detecção de sessão gráfica em runtime (`fm_fs::DisplayServerKind`: Wayland / X11 / Windows) registrada no log de inicialização, evitando `window::move_to` redundante sob Wayland (preservando centralização no Xorg/Windows) e atualizando `open_as_root` (`pkexec`) para encaminhar `WAYLAND_DISPLAY` + `XDG_RUNTIME_DIR` junto ao fallback `DISPLAY` + `XAUTHORITY` em sessões Wayland híbridas ou Xorg.
 
 ### Corrigido
+- **Login por QR Code com 2FA (`SESSION_PASSWORD_NEEDED`) e estabilidade do token QR no Vagnarok Telegram Drive**:
+  - Corrigida a precedência no mapeamento de erros RPC em `fm-telegram` para tratar `SESSION_PASSWORD_NEEDED` (código HTTP/RPC `401`) como `PasswordRequired` antes do fallback de sessão não autorizada (`NotAuthorized`), evitando o falso erro *"sessão não autorizada — faça login novamente"* ao escanear o QR Code em contas com verificação em duas etapas (2FA).
+  - Adicionado consumidor dedicado de `pool.updates` para detectar `Update::LoginToken` instantaneamente, mantendo o QR Code estável até a confirmação ou expiração (~27s), desconectando o DC antigo na migração (`LoginToken::MigrateTo`), unificando o 2FA via `Client::check_password` e salvando o peer próprio/estado de updates na sessão cifrada.
 - **Versão exibida no Flatpak / Warehouse (AppStream Metainfo) e fallback Inno Setup**:
   - Atualizado `packaging/linux/dev.vagnarok.FileManager.metainfo.xml` com os marcos `0.1.0-alpha.10` a `0.1.0-alpha.13` no topo de `<releases>` (corrigindo o exibidor de versão em gerenciadores Flatpak como Warehouse, GNOME Software e Discover, que ainda exibiam `0.1.0-alpha.9`).
   - Atualizado o fallback `AppVersion` em `packaging/windows/vagnarok.iss` para `0.1.0-alpha.13` e adicionada checagem automática de `metainfo.xml` em `scripts/cut-release.sh` e no checklist de release do `AGENTS.md`.

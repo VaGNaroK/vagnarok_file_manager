@@ -66,13 +66,6 @@ impl TelegramError {
                     let seconds = rpc.value.unwrap_or(5);
                     return Self::FloodWait { seconds };
                 }
-                if rpc.name == "AUTH_KEY_UNREGISTERED"
-                    || rpc.name == "USER_DEACTIVATED"
-                    || rpc.name == "SESSION_REVOKED"
-                    || rpc.code == 401
-                {
-                    return Self::NotAuthorized;
-                }
                 if rpc.name == "SESSION_PASSWORD_NEEDED" {
                     return Self::PasswordRequired { hint: None };
                 }
@@ -82,12 +75,58 @@ impl TelegramError {
                 if rpc.name == "PHONE_CODE_INVALID" || rpc.name == "PHONE_CODE_EXPIRED" {
                     return Self::InvalidCode;
                 }
-                if rpc.name == "AUTH_TOKEN_EXPIRED" || rpc.name == "AUTH_TOKEN_INVALID" {
+                if rpc.name == "AUTH_TOKEN_EXPIRED"
+                    || rpc.name == "AUTH_TOKEN_INVALID"
+                    || rpc.name == "AUTH_TOKEN_ALREADY_ACCEPTED"
+                {
                     return Self::QrExpired;
+                }
+                if rpc.name == "AUTH_KEY_UNREGISTERED"
+                    || rpc.name == "USER_DEACTIVATED"
+                    || rpc.name == "USER_DEACTIVATED_BAN"
+                    || rpc.name == "SESSION_REVOKED"
+                    || rpc.name == "SESSION_EXPIRED"
+                {
+                    return Self::NotAuthorized;
                 }
                 Self::Rpc(format!("{} (código {})", rpc.name, rpc.code))
             }
             other => Self::Rpc(other.to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use grammers_mtsender::{InvocationError, RpcError};
+
+    use super::*;
+
+    #[test]
+    fn maps_401_session_password_needed_to_password_required() {
+        let err = InvocationError::Rpc(RpcError {
+            code: 401,
+            name: "SESSION_PASSWORD_NEEDED".to_owned(),
+            value: None,
+            caused_by: None,
+        });
+        assert!(matches!(
+            TelegramError::from_invocation(err),
+            TelegramError::PasswordRequired { .. }
+        ));
+    }
+
+    #[test]
+    fn maps_401_auth_key_unregistered_to_not_authorized() {
+        let err = InvocationError::Rpc(RpcError {
+            code: 401,
+            name: "AUTH_KEY_UNREGISTERED".to_owned(),
+            value: None,
+            caused_by: None,
+        });
+        assert!(matches!(
+            TelegramError::from_invocation(err),
+            TelegramError::NotAuthorized
+        ));
     }
 }

@@ -1,10 +1,14 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use grammers_client::Client;
 use grammers_client::client::{LoginToken, PasswordToken, SignInError};
 use grammers_mtsender::{ConnectionParams, SenderPool, SenderPoolHandle};
 use grammers_session::Session;
+use grammers_session::types::{PeerAuth, PeerInfo, UpdateState, UpdatesState};
+use grammers_session::updates::UpdatesLike;
 use grammers_tl_types as tl;
 use qrcode::QrCode;
 use tokio::task::JoinHandle;
@@ -29,6 +33,9 @@ pub struct TelegramConnection {
     pub paths: TelegramStoragePaths,
     pool_handle: SenderPoolHandle,
     runner_task: JoinHandle<()>,
+    updates_task: JoinHandle<()>,
+    qr_login_notified: Arc<AtomicBool>,
+    active_qr: Option<(QrLoginPayload, Instant)>,
     pending_login_token: Option<LoginToken>,
     pending_password_token: Option<PasswordToken>,
 }
@@ -60,6 +67,19 @@ impl TelegramConnection {
         let client = Client::new(pool.handle);
         let runner_task = tokio::spawn(pool.runner.run());
 
+        // Drena o canal de updates MTProto para capturar `Update::LoginToken` instantaneamente
+        // quando o usuário escaneia o QR Code no celular, sem perder eventos nem bloquear o pool.
+        let qr_login_notified = Arc::new(AtomicBool::new(false));
+        let notified_flag = Arc::clone(&qr_login_notified);
+        let mut updates_rx = pool.updates;
+        let updates_task = tokio::spawn(async move {
+            while let Some(update) = updates_rx.recv().await {
+                if updates_contains_login_token(&update) {
+                    notified_flag.store(true, Ordering::Release);
+                }
+            }
+        });
+
         Ok(Self {
             client,
             session,
@@ -67,6 +87,9 @@ impl TelegramConnection {
             paths,
             pool_handle,
             runner_task,
+            updates_task,
+            qr_login_notified,
+            active_qr: None,
             pending_login_token: None,
             pending_password_token: None,
         })
@@ -146,59 +169,70 @@ impl TelegramConnection {
         &mut self,
         password: &str,
     ) -> Result<TelegramAccountInfo, TelegramError> {
-        if let Some(pw_token) = self.pending_password_token.take() {
-            match self
-                .client
-                .check_password(pw_token, password.as_bytes())
-                .await
-            {
-                Ok(user) => {
-                    self.pending_login_token = None;
-                    self.session.persist()?;
-                    return Ok(user_to_account_info(&user));
-                }
-                Err(SignInError::InvalidPassword(retry_token)) => {
-                    self.pending_password_token = Some(retry_token);
-                    return Err(TelegramError::InvalidPassword);
-                }
-                Err(SignInError::PasswordRequired(next)) => {
-                    let hint = next.hint().map(str::to_owned);
-                    self.pending_password_token = Some(next);
-                    return Err(TelegramError::PasswordRequired { hint });
-                }
-                Err(SignInError::Other(err)) => return Err(TelegramError::from_invocation(err)),
-                Err(_) => return Err(TelegramError::InvalidPassword),
-            }
-        }
+        let pw_token = match self.pending_password_token.take() {
+            Some(tok) => tok,
+            None => self.fetch_password_token().await?,
+        };
 
-        // Fallback para fluxo 2FA originado de QR Code: busca parâmetros `account.getPassword`
-        // e conclui com SRP via `grammers_crypto::two_factor_auth::calculate_2fa` ou `check_password`.
-        let raw_pw = self
+        match self
             .client
-            .invoke(&tl::functions::account::GetPassword {})
+            .check_password(pw_token, password.as_bytes())
             .await
-            .map_err(TelegramError::from_invocation)?;
-        let tl::enums::account::Password::Password(pw) = raw_pw;
-        let check = build_srp_password_check(&pw, password.as_bytes())?;
-        let auth = self
-            .client
-            .invoke(&tl::functions::auth::CheckPassword { password: check })
-            .await
-            .map_err(TelegramError::from_invocation)?;
-        match auth {
-            tl::enums::auth::Authorization::Authorization(a) => {
-                let info = tl_user_to_account_info(&a.user);
+        {
+            Ok(user) => {
+                self.active_qr = None;
+                self.pending_login_token = None;
+                self.pending_password_token = None;
                 self.session.persist()?;
-                Ok(info)
+                Ok(user_to_account_info(&user))
             }
-            tl::enums::auth::Authorization::SignUpRequired(_) => Err(TelegramError::Rpc(
-                "conta não registrada no Telegram".to_owned(),
-            )),
+            Err(SignInError::InvalidPassword(retry_token)) => {
+                self.pending_password_token = Some(retry_token);
+                Err(TelegramError::InvalidPassword)
+            }
+            Err(SignInError::PasswordRequired(next)) => {
+                let hint = next.hint().map(str::to_owned);
+                self.pending_password_token = Some(next);
+                Err(TelegramError::PasswordRequired { hint })
+            }
+            Err(SignInError::Other(err)) => Err(TelegramError::from_invocation(err)),
+            Err(_) => Err(TelegramError::InvalidPassword),
         }
     }
 
-    /// Solicita um novo token QR (`auth.exportLoginToken`) e gera a matriz QR nativa para o Iced.
+    /// Solicita/verifica o login por QR Code (`auth.exportLoginToken` + `Update::LoginToken`).
+    ///
+    /// Mantém o QR estável até receber `Update::LoginToken` do Telegram ou até ~3s antes da
+    /// expiração (~27s), evitando rotação prematura do código enquanto o usuário escaneia.
     pub async fn poll_or_export_qr(
+        &mut self,
+        need_payload: bool,
+    ) -> Result<Result<AuthOutcome, QrLoginPayload>, TelegramError> {
+        let notified = self.qr_login_notified.swap(false, Ordering::AcqRel);
+        if !notified
+            && let Some((payload, refresh_at)) = &self.active_qr
+            && Instant::now() < *refresh_at
+        {
+            return if need_payload {
+                Ok(Err(payload.clone()))
+            } else {
+                Ok(Ok(AuthOutcome::Pending))
+            };
+        }
+
+        self.active_qr = None;
+        match self.export_or_import_qr_once().await {
+            Ok(outcome) => Ok(outcome),
+            Err(TelegramError::QrExpired) => {
+                // Token expirou durante o scan/migração: gera um novo QR limpo imediatamente.
+                self.active_qr = None;
+                self.export_or_import_qr_once().await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn export_or_import_qr_once(
         &mut self,
     ) -> Result<Result<AuthOutcome, QrLoginPayload>, TelegramError> {
         let req = tl::functions::auth::ExportLoginToken {
@@ -211,8 +245,7 @@ impl TelegramConnection {
             Err(err) => {
                 let mapped = TelegramError::from_invocation(err);
                 if matches!(mapped, TelegramError::PasswordRequired { .. }) {
-                    let hint = self.fetch_2fa_hint().await;
-                    return Ok(Ok(AuthOutcome::PasswordRequired { hint }));
+                    return self.prepare_2fa_after_qr().await.map(Ok);
                 }
                 return Err(mapped);
             }
@@ -220,11 +253,19 @@ impl TelegramConnection {
 
         match resp {
             tl::enums::auth::LoginToken::Token(tok) => {
-                let payload = build_qr_payload(&tok.token, i64::from(tok.expires))?;
+                let expires_at = i64::from(tok.expires);
+                let payload = build_qr_payload(&tok.token, expires_at)?;
+                let refresh_at = compute_qr_refresh_instant(expires_at);
+                self.active_qr = Some((payload.clone(), refresh_at));
                 Ok(Err(payload))
             }
             tl::enums::auth::LoginToken::MigrateTo(mig) => {
-                let _ = self.session.set_home_dc_id(mig.dc_id).await;
+                let old_dc_id = self.session.home_dc_id().unwrap_or(2);
+                if old_dc_id != mig.dc_id {
+                    self.pool_handle.disconnect_from_dc(old_dc_id);
+                    let _ = self.session.set_home_dc_id(mig.dc_id).await;
+                    let _ = self.session.persist();
+                }
                 let imported = match self
                     .client
                     .invoke_in_dc(
@@ -237,8 +278,7 @@ impl TelegramConnection {
                     Err(err) => {
                         let mapped = TelegramError::from_invocation(err);
                         if matches!(mapped, TelegramError::PasswordRequired { .. }) {
-                            let hint = self.fetch_2fa_hint().await;
-                            return Ok(Ok(AuthOutcome::PasswordRequired { hint }));
+                            return self.prepare_2fa_after_qr().await.map(Ok);
                         }
                         return Err(mapped);
                     }
@@ -248,7 +288,10 @@ impl TelegramConnection {
                         self.handle_qr_success(succ.authorization).await.map(Ok)
                     }
                     tl::enums::auth::LoginToken::Token(tok) => {
-                        let payload = build_qr_payload(&tok.token, i64::from(tok.expires))?;
+                        let expires_at = i64::from(tok.expires);
+                        let payload = build_qr_payload(&tok.token, expires_at)?;
+                        let refresh_at = compute_qr_refresh_instant(expires_at);
+                        self.active_qr = Some((payload.clone(), refresh_at));
                         Ok(Err(payload))
                     }
                     tl::enums::auth::LoginToken::MigrateTo(_) => Ok(Ok(AuthOutcome::Pending)),
@@ -261,11 +304,41 @@ impl TelegramConnection {
     }
 
     async fn handle_qr_success(
-        &self,
+        &mut self,
         auth: tl::enums::auth::Authorization,
     ) -> Result<AuthOutcome, TelegramError> {
         match auth {
             tl::enums::auth::Authorization::Authorization(a) => {
+                self.active_qr = None;
+                self.pending_login_token = None;
+                self.pending_password_token = None;
+                if let tl::enums::User::User(ref u) = a.user {
+                    let _ = self
+                        .session
+                        .cache_peer(PeerInfo::User {
+                            id: u.id,
+                            auth: u.access_hash.map(PeerAuth::from_hash),
+                            bot: Some(u.bot),
+                            is_self: Some(true),
+                        })
+                        .await;
+                }
+                if let Ok(tl::enums::updates::State::State(state)) = self
+                    .client
+                    .invoke(&tl::functions::updates::GetState {})
+                    .await
+                {
+                    let _ = self
+                        .session
+                        .set_update_state(UpdateState::All(UpdatesState {
+                            pts: state.pts,
+                            qts: state.qts,
+                            date: state.date,
+                            seq: state.seq,
+                            channels: Vec::new(),
+                        }))
+                        .await;
+                }
                 let info = tl_user_to_account_info(&a.user);
                 self.session.persist()?;
                 Ok(AuthOutcome::Authorized(info))
@@ -276,20 +349,34 @@ impl TelegramConnection {
         }
     }
 
-    async fn fetch_2fa_hint(&self) -> Option<String> {
-        let Ok(tl::enums::account::Password::Password(pw)) = self
+    async fn prepare_2fa_after_qr(&mut self) -> Result<AuthOutcome, TelegramError> {
+        self.active_qr = None;
+        let pw_token = self.fetch_password_token().await?;
+        let hint = pw_token.hint().map(str::to_owned);
+        self.pending_password_token = Some(pw_token);
+        Ok(AuthOutcome::PasswordRequired { hint })
+    }
+
+    async fn fetch_password_token(&self) -> Result<PasswordToken, TelegramError> {
+        let raw_pw = self
             .client
             .invoke(&tl::functions::account::GetPassword {})
             .await
-        else {
-            return None;
-        };
-        pw.hint
+            .map_err(TelegramError::from_invocation)?;
+        let tl::enums::account::Password::Password(pw) = raw_pw;
+        if pw.srp_id.is_none() || pw.srp_b.is_none() || pw.current_algo.is_none() {
+            return Err(TelegramError::Crypto(
+                "parâmetros 2FA ausentes na resposta do Telegram".to_owned(),
+            ));
+        }
+        Ok(PasswordToken::new(pw))
     }
 
     /// Encerra a sessão no Telegram e limpa o arquivo local de sessão.
     pub async fn sign_out(&mut self) -> Result<(), TelegramError> {
         let _ = self.client.sign_out().await;
+        self.active_qr = None;
+        self.qr_login_notified.store(false, Ordering::Release);
         self.pending_login_token = None;
         self.pending_password_token = None;
         self.session.reset()?;
@@ -300,6 +387,7 @@ impl TelegramConnection {
     pub fn shutdown(self) {
         self.pool_handle.quit();
         self.runner_task.abort();
+        self.updates_task.abort();
     }
 }
 
@@ -307,7 +395,43 @@ impl Drop for TelegramConnection {
     fn drop(&mut self) {
         self.pool_handle.quit();
         self.runner_task.abort();
+        self.updates_task.abort();
     }
+}
+
+fn updates_contains_login_token(update: &UpdatesLike) -> bool {
+    let UpdatesLike::Updates(updates) = update else {
+        return false;
+    };
+    match updates {
+        tl::enums::Updates::UpdateShort(short) => {
+            matches!(short.update, tl::enums::Update::LoginToken)
+        }
+        tl::enums::Updates::Updates(batch) => batch
+            .updates
+            .iter()
+            .any(|u| matches!(u, tl::enums::Update::LoginToken)),
+        tl::enums::Updates::Combined(batch) => batch
+            .updates
+            .iter()
+            .any(|u| matches!(u, tl::enums::Update::LoginToken)),
+        _ => false,
+    }
+}
+
+fn compute_qr_refresh_instant(expires_at: i64) -> Instant {
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let remaining = expires_at.saturating_sub(now_unix);
+    let wait_secs = if (10..=60).contains(&remaining) {
+        (remaining - 3).max(5) as u64
+    } else {
+        // Proteção contra relógio local dessincronizado: renova a cada 25s.
+        25
+    };
+    Instant::now() + Duration::from_secs(wait_secs)
 }
 
 /// Constrói a matriz QR (`tg://login?token=...`) em 100% Rust puro.
@@ -328,47 +452,6 @@ pub fn build_qr_payload(token: &[u8], expires_at: i64) -> Result<QrLoginPayload,
         modules,
         expires_at,
     })
-}
-
-fn build_srp_password_check(
-    pw: &tl::types::account::Password,
-    password: &[u8],
-) -> Result<tl::enums::InputCheckPasswordSrp, TelegramError> {
-    let Some(srp_id) = pw.srp_id else {
-        return Err(TelegramError::InvalidPassword);
-    };
-    let Some(ref srp_b) = pw.srp_b else {
-        return Err(TelegramError::InvalidPassword);
-    };
-    let Some(tl::enums::PasswordKdfAlgo::Sha256Sha256Pbkdf2Hmacsha512iter100000Sha256ModPow(
-        ref algo,
-    )) = pw.current_algo
-    else {
-        return Err(TelegramError::Crypto(
-            "algoritmo 2FA não suportado".to_owned(),
-        ));
-    };
-
-    let mut random = [0u8; 256];
-    rand::RngCore::fill_bytes(&mut rand::rng(), &mut random);
-
-    let (m1_bytes, g_a_bytes) = grammers_crypto::two_factor_auth::calculate_2fa(
-        &algo.salt1,
-        &algo.salt2,
-        &algo.p,
-        &algo.g,
-        srp_b.clone(),
-        random.to_vec(),
-        password,
-    );
-
-    Ok(tl::enums::InputCheckPasswordSrp::Srp(
-        tl::types::InputCheckPasswordSrp {
-            srp_id,
-            a: g_a_bytes.to_vec(),
-            m1: m1_bytes.to_vec(),
-        },
-    ))
 }
 
 fn user_to_account_info(user: &grammers_client::peer::User) -> TelegramAccountInfo {
@@ -417,5 +500,26 @@ mod tests {
         assert!(payload.url.starts_with("tg://login?token="));
         assert!(payload.width >= 21);
         assert_eq!(payload.modules.len(), payload.width * payload.width);
+    }
+
+    #[test]
+    fn detects_update_login_token_in_short_and_batch_updates() {
+        let short = UpdatesLike::Updates(tl::enums::Updates::UpdateShort(tl::types::UpdateShort {
+            update: tl::enums::Update::LoginToken,
+            date: 1_700_000_000,
+        }));
+        assert!(updates_contains_login_token(&short));
+
+        let batch = UpdatesLike::Updates(tl::enums::Updates::Updates(tl::types::Updates {
+            updates: vec![tl::enums::Update::LoginToken],
+            users: vec![],
+            chats: vec![],
+            date: 1_700_000_000,
+            seq: 0,
+        }));
+        assert!(updates_contains_login_token(&batch));
+
+        let empty = UpdatesLike::Updates(tl::enums::Updates::TooLong);
+        assert!(!updates_contains_login_token(&empty));
     }
 }

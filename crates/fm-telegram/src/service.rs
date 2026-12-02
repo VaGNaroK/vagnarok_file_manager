@@ -738,6 +738,7 @@ impl TelegramDriveService {
 
     pub async fn poll_or_export_qr(
         &self,
+        need_payload: bool,
     ) -> Result<Result<AuthOutcome, QrLoginPayload>, TelegramError> {
         let mut guard = self.inner.lock().await;
         Self::ensure_connected_locked(&mut guard)?;
@@ -745,7 +746,7 @@ impl TelegramDriveService {
             .conn
             .as_mut()
             .ok_or(TelegramError::MissingCredentials)?;
-        let res = conn.poll_or_export_qr().await?;
+        let res = conn.poll_or_export_qr(need_payload).await?;
         if let Ok(AuthOutcome::Authorized(ref acc)) = res {
             guard.account = Some(acc.clone());
         }

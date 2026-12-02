@@ -598,9 +598,13 @@ impl TelegramDriveState {
                 let Some(service) = self.service.clone() else {
                     return Task::none();
                 };
+                let need_payload = self.qr_payload.is_none();
                 Task::perform(
                     async move {
-                        let result = service.poll_or_export_qr().await.map_err(|e| e.to_string());
+                        let result = service
+                            .poll_or_export_qr(need_payload)
+                            .await
+                            .map_err(|e| e.to_string());
                         (generation, result)
                     },
                     |(generation, result)| TelegramDriveMsg::QrPollFinished { generation, result },
@@ -618,19 +622,20 @@ impl TelegramDriveState {
                     }
                     Ok(Ok(AuthOutcome::PasswordRequired { hint })) => {
                         self.qr_payload = None;
+                        self.password_input.clear();
                         self.phone_step = PhoneLoginStep::Password { hint };
                         self.auth_error = None;
                         Task::none()
                     }
-                    Ok(Ok(AuthOutcome::Pending)) => self.schedule_next_qr_tick(generation, 2),
+                    Ok(Ok(AuthOutcome::Pending)) => self.schedule_next_qr_tick(generation, 1),
                     Ok(Err(payload)) => {
                         self.qr_payload = Some(payload);
                         self.auth_error = None;
-                        self.schedule_next_qr_tick(generation, 2)
+                        self.schedule_next_qr_tick(generation, 1)
                     }
                     Err(err) => {
                         self.auth_error = Some(err);
-                        self.schedule_next_qr_tick(generation, 4)
+                        self.schedule_next_qr_tick(generation, 3)
                     }
                 }
             }
