@@ -7,6 +7,7 @@ use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use serde::{Deserialize, Serialize};
 
+use crate::crypto::CloudE2eeConfig;
 use crate::error::TelegramError;
 use crate::types::{CloudCatalog, CloudEntry};
 
@@ -31,6 +32,9 @@ pub struct CatalogChunkPayload {
     /// IDs das mensagens dos chunks `1..total_chunks` codificados em delta base36 (presente no chunk 0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chunk_ids_b36: Option<String>,
+    /// Metadados públicos de criptografia cliente E2EE (`VGE1`, presente no chunk 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e2ee: Option<CloudE2eeConfig>,
     pub entries: Vec<CloudEntry>,
 }
 
@@ -280,6 +284,11 @@ fn estimate_chunk_encoded_len(
         chunk_index: if is_manifest { 0 } else { 1 },
         total_chunks: 100,
         chunk_ids_b36: placeholder_ids,
+        e2ee: if is_manifest {
+            catalog.e2ee.clone()
+        } else {
+            None
+        },
         entries: entries.to_vec(),
     };
     let json = serde_json::to_vec(&payload)
@@ -324,6 +333,7 @@ pub fn encode_all_chunks(
             chunk_index: idx,
             total_chunks,
             chunk_ids_b36: if idx == 0 { encoded_ids.clone() } else { None },
+            e2ee: if idx == 0 { catalog.e2ee.clone() } else { None },
             entries: entries.clone(),
         };
         messages.push(encode_chunk_message(&payload)?);
@@ -359,6 +369,7 @@ pub fn reassemble_catalog(
         version: manifest.payload.version,
         revision: manifest.payload.revision,
         updated_at: manifest.payload.updated_at,
+        e2ee: manifest.payload.e2ee.clone(),
         entries,
     })
 }
@@ -407,6 +418,7 @@ mod tests {
             version: CATALOG_VERSION,
             revision: 7,
             updated_at: 1_750_001_000,
+            e2ee: None,
             entries: (0..130).map(sample_entry).collect(),
         };
 

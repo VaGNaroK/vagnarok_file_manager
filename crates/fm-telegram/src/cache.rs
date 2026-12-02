@@ -3,12 +3,16 @@ use std::path::PathBuf;
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
+use crate::backup::{BackupFolderConfig, BackupManifest};
 use crate::error::TelegramError;
 use crate::types::{CloudCatalog, UploadCheckpoint};
 
 const SNAPSHOTS_TABLE: TableDefinition<i64, &[u8]> = TableDefinition::new("catalog_snapshots");
 const THUMBNAILS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("thumbnails");
 const CHECKPOINTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("upload_checkpoints");
+const BACKUP_CONFIGS_TABLE: TableDefinition<i64, &[u8]> = TableDefinition::new("backup_configs");
+const BACKUP_MANIFESTS_TABLE: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("backup_manifests");
 
 /// Snapshot salvo localmente em `redb` para renderização instantânea (< 5 ms) no cold boot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +53,12 @@ impl TelegramLocalCache {
                 .map_err(|e| TelegramError::Cache(e.to_string()))?;
             let _ = write_txn
                 .open_table(CHECKPOINTS_TABLE)
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+            let _ = write_txn
+                .open_table(BACKUP_CONFIGS_TABLE)
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+            let _ = write_txn
+                .open_table(BACKUP_MANIFESTS_TABLE)
                 .map_err(|e| TelegramError::Cache(e.to_string()))?;
         }
         write_txn
@@ -215,6 +225,124 @@ impl TelegramLocalCache {
         {
             let mut table = write_txn
                 .open_table(CHECKPOINTS_TABLE)
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+            let _ = table.remove(key.as_str());
+        }
+        write_txn
+            .commit()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn load_backup_configs(
+        &self,
+        user_id: i64,
+    ) -> Result<Vec<BackupFolderConfig>, TelegramError> {
+        let read_txn = self
+            .db
+            .begin_read()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        let table = read_txn
+            .open_table(BACKUP_CONFIGS_TABLE)
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        let Some(value) = table
+            .get(user_id)
+            .map_err(|e| TelegramError::Cache(e.to_string()))?
+        else {
+            return Ok(Vec::new());
+        };
+        serde_json::from_slice(value.value())
+            .map_err(|e| TelegramError::Cache(format!("configurações de backup corrompidas: {e}")))
+    }
+
+    pub fn save_backup_configs(
+        &self,
+        user_id: i64,
+        configs: &[BackupFolderConfig],
+    ) -> Result<(), TelegramError> {
+        let json = serde_json::to_vec(configs)
+            .map_err(|e| TelegramError::Cache(format!("falha serialização backup configs: {e}")))?;
+        let write_txn = self
+            .db
+            .begin_write()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        {
+            let mut table = write_txn
+                .open_table(BACKUP_CONFIGS_TABLE)
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+            table
+                .insert(user_id, json.as_slice())
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        }
+        write_txn
+            .commit()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn load_backup_manifest(
+        &self,
+        user_id: i64,
+        folder_id: &str,
+    ) -> Result<BackupManifest, TelegramError> {
+        let key = format!("{user_id}:{folder_id}");
+        let read_txn = self
+            .db
+            .begin_read()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        let table = read_txn
+            .open_table(BACKUP_MANIFESTS_TABLE)
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        let Some(value) = table
+            .get(key.as_str())
+            .map_err(|e| TelegramError::Cache(e.to_string()))?
+        else {
+            return Ok(BackupManifest::new(folder_id.to_owned()));
+        };
+        serde_json::from_slice(value.value())
+            .map_err(|e| TelegramError::Cache(format!("manifesto de backup corrompido: {e}")))
+    }
+
+    pub fn save_backup_manifest(
+        &self,
+        user_id: i64,
+        manifest: &BackupManifest,
+    ) -> Result<(), TelegramError> {
+        let key = format!("{user_id}:{}", manifest.folder_id);
+        let json = serde_json::to_vec(manifest).map_err(|e| {
+            TelegramError::Cache(format!("falha serialização manifesto backup: {e}"))
+        })?;
+        let write_txn = self
+            .db
+            .begin_write()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        {
+            let mut table = write_txn
+                .open_table(BACKUP_MANIFESTS_TABLE)
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+            table
+                .insert(key.as_str(), json.as_slice())
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        }
+        write_txn
+            .commit()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn delete_backup_manifest(
+        &self,
+        user_id: i64,
+        folder_id: &str,
+    ) -> Result<(), TelegramError> {
+        let key = format!("{user_id}:{folder_id}");
+        let write_txn = self
+            .db
+            .begin_write()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        {
+            let mut table = write_txn
+                .open_table(BACKUP_MANIFESTS_TABLE)
                 .map_err(|e| TelegramError::Cache(e.to_string()))?;
             let _ = table.remove(key.as_str());
         }

@@ -200,6 +200,7 @@ pub async fn load_or_init_remote_catalog(
         chunk_index: 0,
         total_chunks: 1,
         chunk_ids_b36: None,
+        e2ee: None,
         entries: Vec::new(),
     };
     let text = encode_chunk_message(&payload)?;

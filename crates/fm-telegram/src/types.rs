@@ -342,12 +342,16 @@ impl CloudEntry {
     }
 }
 
+use crate::crypto::CloudE2eeConfig;
+
 /// Snapshot completo do catálogo virtual do `Vagnarok Drive`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloudCatalog {
     pub version: u32,
     pub revision: u64,
     pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e2ee: Option<CloudE2eeConfig>,
     pub entries: Vec<CloudEntry>,
 }
 
@@ -357,6 +361,7 @@ impl Default for CloudCatalog {
             version: 1,
             revision: 0,
             updated_at: chrono::Utc::now().timestamp(),
+            e2ee: None,
             entries: Vec::new(),
         }
     }

@@ -2009,6 +2009,7 @@ dependencies = [
 name = "fm-telegram"
 version = "0.1.0-alpha.13"
 dependencies = [
+ "argon2",
  "base64 0.22.1",
  "chacha20poly1305",
  "chrono",
@@ -2023,6 +2024,7 @@ dependencies = [
  "grammers-session",
  "grammers-tl-types",
  "image",
+ "notify",
  "qrcode",
  "rand 0.9.5",
  "redb",

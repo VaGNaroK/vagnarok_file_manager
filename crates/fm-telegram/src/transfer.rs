@@ -187,9 +187,11 @@ impl<R: AsyncRead + Unpin> AsyncRead for ProgressReader<R> {
 /// Parâmetros de contexto para upload v2 (multi-segmento + checkpoints + dedupe + progresso ao vivo).
 pub struct UploadRequest<'a> {
     pub local_path: &'a Path,
+    pub display_name: Option<String>,
     pub dest_folder: &'a str,
     pub is_premium: bool,
     pub transfer_id: u64,
+    pub skip_thumbnail: bool,
     pub precomputed_sha256: Option<String>,
     pub existing_checkpoint: Option<UploadCheckpoint>,
     pub on_checkpoint: Option<CheckpointSaveFn>,
@@ -228,11 +230,12 @@ pub async fn upload_local_file_v2(
         .unwrap_or(0);
     let fingerprint = compute_local_file_fingerprint(req.local_path, size_bytes, mtime_nanos);
 
-    let file_name = req
-        .local_path
-        .file_name()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "arquivo".to_owned());
+    let file_name = req.display_name.unwrap_or_else(|| {
+        req.local_path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "arquivo".to_owned())
+    });
     let mime = infer_mime_from_name(&file_name);
 
     let segment_cap = if req.is_premium {
@@ -243,13 +246,16 @@ pub async fn upload_local_file_v2(
     let slices = plan_upload_segments(size_bytes, segment_cap);
     let total_segments = slices.len();
 
-    // Gera miniatura JPEG em background para imagens antes de enviar.
-    let thumb_path = req.local_path.to_path_buf();
-    let thumb_bytes =
+    // Gera miniatura JPEG em background para imagens antes de enviar (omitida em modo E2EE).
+    let thumb_bytes = if req.skip_thumbnail {
+        None
+    } else {
+        let thumb_path = req.local_path.to_path_buf();
         tokio::task::spawn_blocking(move || generate_upload_thumbnail_blocking(&thumb_path))
             .await
             .ok()
-            .flatten();
+            .flatten()
+    };
 
     if req.cancel.is_cancelled() {
         return Err(TelegramError::Cancelled);

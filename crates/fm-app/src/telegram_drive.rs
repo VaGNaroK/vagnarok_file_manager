@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fm_telegram::{
-    AuthOutcome, BootstrapResult, CloudCatalog, CloudEntry, QrLoginPayload, TelegramAccountInfo,
+    AuthOutcome, BackupFolderConfig, BackupRunProgress, BackupRunSummary, BackupVersion,
+    BootstrapResult, CloudCatalog, CloudEntry, QrLoginPayload, TelegramAccountInfo,
     TelegramCredentials, TelegramDriveService, TelegramError, TelegramProxyConfig, TelegramSection,
     TelegramSizeFilter, TelegramSortField, TelegramSyncStatus, TelegramTimeFilter,
     TelegramTransferProgress, TelegramTypeFilter, UploadOutcome, filter_and_sort_entries,
@@ -149,6 +150,49 @@ pub enum TelegramDriveMsg {
     CancelActiveTransfer,
     DismissNotice,
 
+    // Fase 3: Criptografia Zero-Knowledge (E2EE VGE1)
+    ToggleE2eePanel,
+    E2eePassphraseChanged(String),
+    E2eeConfirmChanged(String),
+    SetupE2ee,
+    UnlockE2ee,
+    E2eeUnlocked(Result<(), String>),
+    LockE2ee,
+    E2eeLocked,
+    ToggleEncryptNewUploads,
+
+    // Fase 3: Backups automáticos e histórico de versões
+    BackupFoldersLoaded(Result<Vec<BackupFolderConfig>, String>),
+    PickBackupFolder,
+    BackupFolderPicked(Option<PathBuf>),
+    BackupManualPathChanged(String),
+    AddBackupFolderManual,
+    RemoveBackupFolder(String),
+    ToggleBackupWatch(String),
+    RunBackupFolder(String),
+    RunAllBackups,
+    BackupPollTick(u64),
+    BackupFinished(Result<(BackupRunSummary, Vec<BackupFolderConfig>, CloudCatalog), String>),
+    CancelActiveBackup,
+    BackupWatchTick(u64),
+    BackupWatchChecked {
+        generation: u64,
+        dirty: bool,
+    },
+    InspectEntryVersions {
+        entry_id: String,
+        entry_name: String,
+    },
+    EntryVersionsLoaded {
+        entry_name: String,
+        versions: Vec<BackupVersion>,
+    },
+    DownloadBackupVersion {
+        entry_name: String,
+        version: BackupVersion,
+    },
+    DismissVersionHistory,
+
     // Miniaturas assíncronas
     ThumbnailLoaded {
         message_id: i32,
@@ -182,6 +226,21 @@ pub struct TelegramDriveState {
     pub sync_generation: u64,
     pub progress_poll_gen: u64,
     pub auth_busy: bool,
+
+    // Fase 3: E2EE e Backups automáticos
+    pub e2ee_unlocked: bool,
+    pub e2ee_panel_open: bool,
+    pub e2ee_passphrase: String,
+    pub e2ee_confirm: String,
+    pub e2ee_busy: bool,
+    pub backup_folders: Vec<BackupFolderConfig>,
+    pub backup_manual_path: String,
+    pub active_backup: Option<BackupRunProgress>,
+    pub backup_cancel: Option<CancellationToken>,
+    pub backup_poll_gen: u64,
+    pub backup_watch_gen: u64,
+    pub backup_queue: Vec<String>,
+    pub version_history: Option<(String, Vec<BackupVersion>)>,
     pub auth_error: Option<String>,
 
     // Estado de navegação/filtros da view Drive
@@ -236,6 +295,19 @@ impl Default for TelegramDriveState {
             sync_generation: 0,
             progress_poll_gen: 0,
             auth_busy: false,
+            e2ee_unlocked: false,
+            e2ee_panel_open: false,
+            e2ee_passphrase: String::new(),
+            e2ee_confirm: String::new(),
+            e2ee_busy: false,
+            backup_folders: Vec::new(),
+            backup_manual_path: String::new(),
+            active_backup: None,
+            backup_cancel: None,
+            backup_poll_gen: 0,
+            backup_watch_gen: 0,
+            backup_queue: Vec::new(),
+            version_history: None,
             auth_error: None,
             section: TelegramSection::MyDrive,
             current_folder: "/".to_owned(),
@@ -346,13 +418,31 @@ impl TelegramDriveState {
                         account, catalog, ..
                     }) => {
                         self.account = Some(account);
-                        self.catalog = catalog;
+                        self.catalog = *catalog;
                         self.phase = TelegramPhase::Ready;
                         self.sync_status = TelegramSyncStatus::Idle;
                         self.qr_payload = None;
                         self.auth_error = None;
                         let sync_task = self.start_remote_sync_polling();
-                        Task::batch([sync_task, self.queue_missing_thumbnails()])
+                        let watch_task = self.start_backup_watch_polling();
+                        let load_backups = self
+                            .service
+                            .clone()
+                            .map(|svc| {
+                                Task::perform(
+                                    async move {
+                                        svc.list_backup_folders().await.map_err(|e| e.to_string())
+                                    },
+                                    TelegramDriveMsg::BackupFoldersLoaded,
+                                )
+                            })
+                            .unwrap_or_else(Task::none);
+                        Task::batch([
+                            sync_task,
+                            watch_task,
+                            load_backups,
+                            self.queue_missing_thumbnails(),
+                        ])
                     }
                     Err(err) => {
                         self.sync_status = TelegramSyncStatus::Error(err.clone());
@@ -784,12 +874,24 @@ impl TelegramDriveState {
             }
             TelegramDriveMsg::CatalogUpdated(res) => match res {
                 Ok(catalog) => {
+                    if self.e2ee_busy && catalog.e2ee.is_some() {
+                        self.e2ee_busy = false;
+                        self.e2ee_unlocked = true;
+                        self.e2ee_panel_open = false;
+                        self.e2ee_passphrase.clear();
+                        self.e2ee_confirm.clear();
+                        self.notice = Some(
+                            "Criptografia Zero-Knowledge E2EE (VGE1) ativada e desbloqueada!"
+                                .to_owned(),
+                        );
+                    }
                     self.catalog = catalog;
                     self.sync_status = TelegramSyncStatus::Idle;
                     self.error_banner = None;
                     self.queue_missing_thumbnails()
                 }
                 Err(err) => {
+                    self.e2ee_busy = false;
                     self.sync_status = TelegramSyncStatus::Error(err.clone());
                     self.error_banner = Some(err);
                     Task::none()
@@ -1175,6 +1277,374 @@ impl TelegramDriveState {
                 self.error_banner = None;
                 Task::none()
             }
+            TelegramDriveMsg::ToggleE2eePanel => {
+                self.e2ee_panel_open = !self.e2ee_panel_open;
+                self.account_menu_open = false;
+                self.proxy_panel_open = false;
+                Task::none()
+            }
+            TelegramDriveMsg::E2eePassphraseChanged(v) => {
+                self.e2ee_passphrase = v;
+                Task::none()
+            }
+            TelegramDriveMsg::E2eeConfirmChanged(v) => {
+                self.e2ee_confirm = v;
+                Task::none()
+            }
+            TelegramDriveMsg::SetupE2ee => {
+                if self.e2ee_passphrase.len() < 6 {
+                    self.error_banner =
+                        Some("A frase-secreta E2EE deve ter pelo menos 6 caracteres.".to_owned());
+                    return Task::none();
+                }
+                if self.e2ee_passphrase != self.e2ee_confirm {
+                    self.error_banner = Some("As frases-secretas E2EE não conferem.".to_owned());
+                    return Task::none();
+                }
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                let pw = self.e2ee_passphrase.clone();
+                self.e2ee_busy = true;
+                self.error_banner = None;
+                Task::perform(
+                    async move {
+                        service
+                            .setup_e2ee(pw, true)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    |res| match res {
+                        Ok(cat) => TelegramDriveMsg::CatalogUpdated(Ok(cat)),
+                        Err(err) => TelegramDriveMsg::E2eeUnlocked(Err(err)),
+                    },
+                )
+            }
+            TelegramDriveMsg::UnlockE2ee => {
+                if self.e2ee_passphrase.is_empty() {
+                    return Task::none();
+                }
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                let pw = self.e2ee_passphrase.clone();
+                self.e2ee_busy = true;
+                self.error_banner = None;
+                Task::perform(
+                    async move { service.unlock_e2ee(pw).await.map_err(|e| e.to_string()) },
+                    TelegramDriveMsg::E2eeUnlocked,
+                )
+            }
+            TelegramDriveMsg::E2eeUnlocked(res) => {
+                self.e2ee_busy = false;
+                self.e2ee_passphrase.clear();
+                self.e2ee_confirm.clear();
+                match res {
+                    Ok(()) => {
+                        self.e2ee_unlocked = true;
+                        self.e2ee_panel_open = false;
+                        self.notice = Some(
+                            "Criptografia E2EE desbloqueada em RAM (Argon2id + XChaCha20-Poly1305)."
+                                .to_owned(),
+                        );
+                        self.error_banner = None;
+                    }
+                    Err(err) => {
+                        self.error_banner = Some(err);
+                    }
+                }
+                Task::none()
+            }
+            TelegramDriveMsg::LockE2ee => {
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                self.e2ee_unlocked = false;
+                self.e2ee_panel_open = false;
+                self.e2ee_passphrase.clear();
+                self.e2ee_confirm.clear();
+                Task::perform(
+                    async move {
+                        service.lock_e2ee().await;
+                    },
+                    |()| TelegramDriveMsg::E2eeLocked,
+                )
+            }
+            TelegramDriveMsg::E2eeLocked => {
+                self.notice = Some("Chave E2EE removida e zerada da memória RAM.".to_owned());
+                Task::none()
+            }
+            TelegramDriveMsg::ToggleEncryptNewUploads => {
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                let next_val = !self
+                    .catalog
+                    .e2ee
+                    .as_ref()
+                    .is_some_and(|c| c.encrypt_new_uploads);
+                self.sync_status = TelegramSyncStatus::Saving;
+                Task::perform(
+                    async move {
+                        service
+                            .set_encrypt_new_uploads(next_val)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    TelegramDriveMsg::CatalogUpdated,
+                )
+            }
+
+            // Backups automáticos & versões
+            TelegramDriveMsg::BackupFoldersLoaded(res) => {
+                match res {
+                    Ok(folders) => self.backup_folders = folders,
+                    Err(err) => self.error_banner = Some(err),
+                }
+                Task::none()
+            }
+            TelegramDriveMsg::PickBackupFolder => {
+                Task::perform(tokio::task::spawn_blocking(pick_folder_native_os), |res| {
+                    TelegramDriveMsg::BackupFolderPicked(res.ok().flatten())
+                })
+            }
+            TelegramDriveMsg::BackupFolderPicked(opt_path) => {
+                let Some(path) = opt_path else {
+                    return Task::none();
+                };
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        service
+                            .add_backup_folder(path)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    TelegramDriveMsg::BackupFoldersLoaded,
+                )
+            }
+            TelegramDriveMsg::BackupManualPathChanged(v) => {
+                self.backup_manual_path = v;
+                Task::none()
+            }
+            TelegramDriveMsg::AddBackupFolderManual => {
+                let raw = self.backup_manual_path.trim();
+                if raw.is_empty() {
+                    return Task::none();
+                }
+                let path = PathBuf::from(raw);
+                self.backup_manual_path.clear();
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        service
+                            .add_backup_folder(path)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    TelegramDriveMsg::BackupFoldersLoaded,
+                )
+            }
+            TelegramDriveMsg::RemoveBackupFolder(folder_id) => {
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        service
+                            .remove_backup_folder(&folder_id)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    TelegramDriveMsg::BackupFoldersLoaded,
+                )
+            }
+            TelegramDriveMsg::ToggleBackupWatch(folder_id) => {
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        service
+                            .toggle_backup_watch(&folder_id)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    TelegramDriveMsg::BackupFoldersLoaded,
+                )
+            }
+            TelegramDriveMsg::RunBackupFolder(folder_id) => {
+                if !self.backup_queue.contains(&folder_id) {
+                    self.backup_queue.push(folder_id);
+                }
+                if self.active_backup.is_some() {
+                    return Task::none();
+                }
+                self.start_next_queued_backup()
+            }
+            TelegramDriveMsg::RunAllBackups => {
+                for f in &self.backup_folders {
+                    if f.enabled && !self.backup_queue.contains(&f.id) {
+                        self.backup_queue.push(f.id.clone());
+                    }
+                }
+                if self.active_backup.is_some() {
+                    return Task::none();
+                }
+                self.start_next_queued_backup()
+            }
+            TelegramDriveMsg::BackupPollTick(generation) => {
+                if generation != self.backup_poll_gen || self.active_backup.is_none() {
+                    return Task::none();
+                }
+                if let Some(svc) = &self.service
+                    && let Some(prog) = svc.latest_backup_progress()
+                {
+                    self.active_backup = Some(prog);
+                }
+                self.schedule_backup_poll(generation)
+            }
+            TelegramDriveMsg::BackupFinished(res) => {
+                self.active_backup = None;
+                self.backup_cancel = None;
+                self.backup_poll_gen = self.backup_poll_gen.wrapping_add(1);
+                match res {
+                    Ok((summary, folders, catalog)) => {
+                        self.backup_folders = folders;
+                        self.catalog = catalog;
+                        self.notice = Some(format!(
+                            "Backup concluído: {} enviados, {} sem alteração ({} versões antigas limpas).",
+                            summary.uploaded_files, summary.skipped_files, summary.pruned_versions
+                        ));
+                        self.error_banner = None;
+                    }
+                    Err(err) => {
+                        self.error_banner = Some(err);
+                    }
+                }
+                let next = self.start_next_queued_backup();
+                Task::batch([next, self.queue_missing_thumbnails()])
+            }
+            TelegramDriveMsg::CancelActiveBackup => {
+                if let Some(cancel) = self.backup_cancel.take() {
+                    cancel.cancel();
+                }
+                self.backup_queue.clear();
+                Task::none()
+            }
+            TelegramDriveMsg::BackupWatchTick(generation) => {
+                if generation != self.backup_watch_gen || self.phase != TelegramPhase::Ready {
+                    return Task::none();
+                }
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        let dirty = service.take_backup_watcher_dirty().await;
+                        (generation, dirty)
+                    },
+                    |(generation, dirty)| TelegramDriveMsg::BackupWatchChecked {
+                        generation,
+                        dirty,
+                    },
+                )
+            }
+            TelegramDriveMsg::BackupWatchChecked { generation, dirty } => {
+                if generation != self.backup_watch_gen || self.phase != TelegramPhase::Ready {
+                    return Task::none();
+                }
+                let next_tick = self.schedule_backup_watch(generation);
+                if dirty && self.active_backup.is_none() && self.active_transfer.is_none() {
+                    let run = self.update(TelegramDriveMsg::RunAllBackups, default_download_dir);
+                    return Task::batch([next_tick, run]);
+                }
+                next_tick
+            }
+            TelegramDriveMsg::InspectEntryVersions {
+                entry_id,
+                entry_name,
+            } => {
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        let versions = service
+                            .list_versions_for_entry(&entry_id)
+                            .await
+                            .unwrap_or_default();
+                        (entry_name, versions)
+                    },
+                    |(entry_name, versions)| TelegramDriveMsg::EntryVersionsLoaded {
+                        entry_name,
+                        versions,
+                    },
+                )
+            }
+            TelegramDriveMsg::EntryVersionsLoaded {
+                entry_name,
+                versions,
+            } => {
+                if versions.is_empty() {
+                    self.notice = Some(format!(
+                        "Sem versões anteriores salvas para \"{entry_name}\"."
+                    ));
+                } else {
+                    self.version_history = Some((entry_name, versions));
+                }
+                Task::none()
+            }
+            TelegramDriveMsg::DownloadBackupVersion {
+                entry_name,
+                version,
+            } => {
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                let cancel = CancellationToken::new();
+                self.transfer_cancel = Some(cancel.clone());
+                self.active_transfer = Some(TelegramTransferProgress {
+                    id: service.next_transfer_id(),
+                    name: entry_name.clone(),
+                    is_upload: false,
+                    transferred_bytes: 0,
+                    total_bytes: version.size_bytes,
+                    speed_bps: 0.0,
+                    segment_index: 0,
+                    segment_total: version.segments.len().max(1),
+                    flood_wait_secs: None,
+                });
+                let poll = self.start_progress_polling();
+                let dest = default_download_dir;
+                let name_cl = entry_name.clone();
+                Task::batch([
+                    poll,
+                    Task::perform(
+                        async move {
+                            let res = service
+                                .download_backup_version(&name_cl, &version, &dest, cancel)
+                                .await
+                                .map_err(format_tg_error);
+                            (name_cl, false, res)
+                        },
+                        |(entry_name, open_after, result)| TelegramDriveMsg::EntryDownloaded {
+                            entry_name,
+                            open_after,
+                            result,
+                        },
+                    ),
+                ])
+            }
+            TelegramDriveMsg::DismissVersionHistory => {
+                self.version_history = None;
+                Task::none()
+            }
+
             TelegramDriveMsg::ThumbnailLoaded { message_id, bytes } => {
                 if let Some(data) = bytes {
                     self.thumbnails
@@ -1342,6 +1812,71 @@ impl TelegramDriveState {
         )
     }
 
+    fn start_backup_watch_polling(&mut self) -> Task<TelegramDriveMsg> {
+        self.backup_watch_gen = self.backup_watch_gen.wrapping_add(1);
+        self.schedule_backup_watch(self.backup_watch_gen)
+    }
+
+    fn schedule_backup_watch(&self, generation: u64) -> Task<TelegramDriveMsg> {
+        Task::perform(
+            async move {
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                generation
+            },
+            TelegramDriveMsg::BackupWatchTick,
+        )
+    }
+
+    fn start_next_queued_backup(&mut self) -> Task<TelegramDriveMsg> {
+        if self.backup_queue.is_empty() {
+            return Task::none();
+        }
+        let folder_id = self.backup_queue.remove(0);
+        let Some(service) = self.service.clone() else {
+            return Task::none();
+        };
+        let folder_name = self
+            .backup_folders
+            .iter()
+            .find(|f| f.id == folder_id)
+            .map(|f| f.local_path.to_string_lossy().into_owned())
+            .unwrap_or_else(|| folder_id.clone());
+        let cancel = CancellationToken::new();
+        self.backup_cancel = Some(cancel.clone());
+        self.active_backup = Some(BackupRunProgress {
+            folder_id: folder_id.clone(),
+            folder_name,
+            scanned_files: 0,
+            uploaded_files: 0,
+            skipped_files: 0,
+            current_file: "Iniciando backup...".to_owned(),
+        });
+        self.backup_poll_gen = self.backup_poll_gen.wrapping_add(1);
+        let poll = self.schedule_backup_poll(self.backup_poll_gen);
+        Task::batch([
+            poll,
+            Task::perform(
+                async move {
+                    service
+                        .run_backup_folder(&folder_id, cancel)
+                        .await
+                        .map_err(format_tg_error)
+                },
+                TelegramDriveMsg::BackupFinished,
+            ),
+        ])
+    }
+
+    fn schedule_backup_poll(&self, generation: u64) -> Task<TelegramDriveMsg> {
+        Task::perform(
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                generation
+            },
+            TelegramDriveMsg::BackupPollTick,
+        )
+    }
+
     fn queue_missing_thumbnails(&mut self) -> Task<TelegramDriveMsg> {
         if self.phase != TelegramPhase::Ready {
             return Task::none();
@@ -1431,4 +1966,56 @@ fn parse_lines_to_paths(stdout: &[u8]) -> Vec<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_file())
         .collect()
+}
+
+/// Abre o seletor nativo de pastas do SO (Linux/Windows) para adicionar pastas de backup automático.
+fn pick_folder_native_os() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = std::process::Command::new("zenity")
+            .args(["--file-selection", "--directory"])
+            .output()
+            && out.status.success()
+        {
+            let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        if let Ok(out) = std::process::Command::new("kdialog")
+            .args(["--getexistingdirectory"])
+            .output()
+            && out.status.success()
+        {
+            let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = "Add-Type -AssemblyName System.Windows.Forms; \
+            $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+            if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }";
+        if let Ok(out) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            && out.status.success()
+        {
+            let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        None
+    }
 }

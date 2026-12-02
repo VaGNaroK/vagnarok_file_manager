@@ -19,9 +19,10 @@ use lucide_icons::iced::{
     icon_archive, icon_arrow_up_down, icon_calendar, icon_check, icon_chevron_right, icon_clock,
     icon_cloud, icon_copy, icon_download, icon_external_link, icon_file, icon_file_text,
     icon_folder, icon_folder_plus, icon_hard_drive, icon_image, icon_info, icon_key_round,
-    icon_layout_grid, icon_list, icon_log_out, icon_music, icon_pencil, icon_plus, icon_qr_code,
-    icon_refresh_cw, icon_rotate_ccw, icon_search, icon_send, icon_shield, icon_smartphone,
-    icon_star, icon_trash_2, icon_upload, icon_video, icon_x,
+    icon_layout_grid, icon_list, icon_lock, icon_lock_open, icon_log_out, icon_music, icon_pencil,
+    icon_play, icon_plus, icon_qr_code, icon_refresh_cw, icon_rotate_ccw, icon_search, icon_send,
+    icon_shield, icon_shield_check, icon_smartphone, icon_star, icon_trash_2, icon_upload,
+    icon_video, icon_x,
 };
 
 use crate::app::{App, Message};
@@ -785,7 +786,7 @@ fn drive_sub_sidebar<'a>(
             TelegramSection::Backups,
             icon_shield().size(15).into(),
             strings.tg_backups,
-            None,
+            (!state.backup_folders.is_empty()).then_some(state.backup_folders.len()),
         ),
     ];
 
@@ -965,10 +966,56 @@ fn drive_main_panel<'a>(
     .style(styles::pill_primary_button(palette))
     .on_press(Message::Telegram(TelegramDriveMsg::ToggleAccountMenu));
 
+    // Botão de status E2EE (Argon2id + XChaCha20-Poly1305) na barra superior
+    let (e2ee_label, e2ee_color, e2ee_icon): (&str, Color, Element<'a, Message>) =
+        match (&state.catalog.e2ee, state.e2ee_unlocked) {
+            (None, _) => (
+                "E2EE",
+                palette.text_muted,
+                icon_shield().size(14).color(palette.text_muted).into(),
+            ),
+            (Some(_), false) => (
+                "E2EE Bloqueado",
+                palette.status_warning,
+                icon_lock().size(14).color(palette.status_warning).into(),
+            ),
+            (Some(cfg), true) => (
+                if cfg.encrypt_new_uploads {
+                    "E2EE Ativo"
+                } else {
+                    "E2EE (somente leitura)"
+                },
+                palette.status_success,
+                icon_shield_check()
+                    .size(14)
+                    .color(palette.status_success)
+                    .into(),
+            ),
+        };
+
+    let e2ee_btn = button(
+        row![
+            e2ee_icon,
+            text(e2ee_label)
+                .size(12)
+                .font(FONT_UI_SEMIBOLD)
+                .color(e2ee_color),
+        ]
+        .spacing(6)
+        .align_y(Center),
+    )
+    .padding([6, 11])
+    .style(filter_chip_style(
+        palette,
+        state.catalog.e2ee.is_some() || state.e2ee_panel_open,
+    ))
+    .on_press(Message::Telegram(TelegramDriveMsg::ToggleE2eePanel));
+
     let mut top_bar = row![
         search_box,
         space::horizontal(),
         sync_pill,
+        e2ee_btn,
         refresh_btn,
         account_btn
     ]
@@ -995,6 +1042,11 @@ fn drive_main_panel<'a>(
     }
 
     let mut content_col = column![top_bar].spacing(12).width(Length::Fill);
+
+    // Painel inline de Criptografia Zero-Knowledge E2EE (`VGE1`)
+    if state.e2ee_panel_open {
+        content_col = content_col.push(e2ee_control_panel(state, palette));
+    }
 
     // Menu de conta compacto quando aberto
     if state.account_menu_open {
@@ -1496,27 +1548,14 @@ fn drive_main_panel<'a>(
         content_col = content_col.push(pill);
     }
 
+    // Painel de histórico de versões retidas (quando inspecionando um arquivo de backup)
+    if let Some((entry_name, versions)) = &state.version_history {
+        content_col = content_col.push(version_history_panel(entry_name, versions, palette));
+    }
+
     // 5. Corpo principal (Backups / Grade de cards / Lista)
     let body: Element<'a, Message> = if state.section == TelegramSection::Backups {
-        container(
-            column![
-                icon_shield().size(40).color(palette.accent_primary),
-                text(strings.tg_backups)
-                    .size(16)
-                    .font(FONT_UI_BOLD)
-                    .color(palette.text_primary),
-                text(strings.tg_backups_soon)
-                    .size(13)
-                    .color(palette.text_secondary),
-            ]
-            .spacing(8)
-            .align_x(Center),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Center)
-        .align_y(Center)
-        .into()
+        backups_section_view(state, palette, strings)
     } else {
         let entries = state.visible_entries();
         if entries.is_empty() {
@@ -1609,6 +1648,450 @@ fn drive_main_panel<'a>(
         .into()
 }
 
+/// Painel de controle da criptografia cliente Zero-Knowledge (Argon2id + XChaCha20-Poly1305).
+fn e2ee_control_panel<'a>(
+    state: &'a TelegramDriveState,
+    palette: ThemePalette,
+) -> Element<'a, Message> {
+    let body: Element<'a, Message> = match (&state.catalog.e2ee, state.e2ee_unlocked) {
+        (None, _) => {
+            let pw = text_input(
+                "Crie uma frase-secreta E2EE (mín. 6 chars)",
+                &state.e2ee_passphrase,
+            )
+            .on_input(|v| Message::Telegram(TelegramDriveMsg::E2eePassphraseChanged(v)))
+            .secure(true)
+            .padding([8, 10])
+            .size(12)
+            .width(Length::FillPortion(1))
+            .style(styles::search_input_style(palette));
+            let confirm = text_input("Confirmar frase-secreta", &state.e2ee_confirm)
+                .on_input(|v| Message::Telegram(TelegramDriveMsg::E2eeConfirmChanged(v)))
+                .on_submit(Message::Telegram(TelegramDriveMsg::SetupE2ee))
+                .secure(true)
+                .padding([8, 10])
+                .size(12)
+                .width(Length::FillPortion(1))
+                .style(styles::search_input_style(palette));
+            let enable_btn = button(
+                row![
+                    icon_lock().size(13).color(palette.on_accent),
+                    text("Ativar E2EE (VGE1)")
+                        .size(12)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.on_accent),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .padding([8, 14])
+            .style(styles::pill_primary_button(palette))
+            .on_press_maybe(
+                (!state.e2ee_busy).then_some(Message::Telegram(TelegramDriveMsg::SetupE2ee)),
+            );
+
+            column![
+                row![
+                    icon_shield().size(15).color(palette.accent_primary),
+                    text("Criptografia Zero-Knowledge (Argon2id + XChaCha20-Poly1305 em blocos de 512 KiB)")
+                        .size(12)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_primary),
+                ]
+                .spacing(6)
+                .align_y(Center),
+                text("A frase-secreta nunca sai do seu dispositivo. Se perdê-la, arquivos criptografados não poderão ser recuperados.")
+                    .size(11)
+                    .color(palette.text_muted),
+                row![pw, confirm, enable_btn].spacing(8).align_y(Center),
+            ]
+            .spacing(8)
+            .into()
+        }
+        (Some(_), false) => {
+            let pw = text_input(
+                "Digite sua frase-secreta E2EE para desbloquear...",
+                &state.e2ee_passphrase,
+            )
+            .on_input(|v| Message::Telegram(TelegramDriveMsg::E2eePassphraseChanged(v)))
+            .on_submit(Message::Telegram(TelegramDriveMsg::UnlockE2ee))
+            .secure(true)
+            .padding([8, 10])
+            .size(12)
+            .width(Length::Fill)
+            .style(styles::search_input_style(palette));
+            let unlock_btn = button(
+                row![
+                    icon_lock_open().size(13).color(palette.on_accent),
+                    text("Desbloquear E2EE")
+                        .size(12)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.on_accent),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .padding([8, 14])
+            .style(styles::pill_primary_button(palette))
+            .on_press_maybe(
+                (!state.e2ee_busy).then_some(Message::Telegram(TelegramDriveMsg::UnlockE2ee)),
+            );
+            row![
+                icon_lock().size(15).color(palette.status_warning),
+                pw,
+                unlock_btn,
+            ]
+            .spacing(8)
+            .align_y(Center)
+            .into()
+        }
+        (Some(cfg), true) => {
+            let enc_on = cfg.encrypt_new_uploads;
+            row![
+                icon_shield_check().size(16).color(palette.status_success),
+                text("E2EE desbloqueada em RAM (VGE1 • Argon2id + XChaCha20-Poly1305)")
+                    .size(12)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_primary),
+                space::horizontal(),
+                button(
+                    row![
+                        icon_check().size(12).color(if enc_on {
+                            palette.status_success
+                        } else {
+                            palette.text_muted
+                        }),
+                        text(if enc_on {
+                            "Cifrar novos uploads: ON"
+                        } else {
+                            "Cifrar novos uploads: OFF"
+                        })
+                        .size(12)
+                        .color(palette.text_primary),
+                    ]
+                    .spacing(5)
+                    .align_y(Center),
+                )
+                .padding([6, 10])
+                .style(filter_chip_style(palette, enc_on))
+                .on_press(Message::Telegram(TelegramDriveMsg::ToggleEncryptNewUploads)),
+                button(
+                    row![
+                        icon_lock().size(13).color(palette.status_warning),
+                        text("Bloquear agora")
+                            .size(12)
+                            .color(palette.status_warning),
+                    ]
+                    .spacing(5)
+                    .align_y(Center),
+                )
+                .padding([6, 10])
+                .style(styles::ghost_button(palette, 8.0))
+                .on_press(Message::Telegram(TelegramDriveMsg::LockE2ee)),
+            ]
+            .spacing(8)
+            .align_y(Center)
+            .into()
+        }
+    };
+
+    container(body)
+        .padding([10, 14])
+        .width(Length::Fill)
+        .style(card_container_style(palette, 12.0))
+        .into()
+}
+
+/// View funcional completa da aba `Backups` (Fase 3: watcher `notify`, manifesto `redb`, retenção de 5 versões).
+fn backups_section_view<'a>(
+    state: &'a TelegramDriveState,
+    palette: ThemePalette,
+    _strings: Strings,
+) -> Element<'a, Message> {
+    let add_folder_btn = button(
+        row![
+            icon_folder_plus().size(14).color(palette.on_accent),
+            text("Adicionar pasta...")
+                .size(12)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.on_accent),
+        ]
+        .spacing(6)
+        .align_y(Center),
+    )
+    .padding([8, 14])
+    .style(styles::pill_primary_button(palette))
+    .on_press(Message::Telegram(TelegramDriveMsg::PickBackupFolder));
+
+    let run_all_btn = button(
+        row![
+            icon_play().size(13).color(palette.accent_primary),
+            text("Executar backups agora")
+                .size(12)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.accent_primary),
+        ]
+        .spacing(6)
+        .align_y(Center),
+    )
+    .padding([8, 14])
+    .style(filter_chip_style(palette, false))
+    .on_press_maybe(
+        (!state.backup_folders.is_empty() && state.active_backup.is_none())
+            .then_some(Message::Telegram(TelegramDriveMsg::RunAllBackups)),
+    );
+
+    let manual_input = text_input(
+        "Ou informe o caminho da pasta local (ex.: /home/user/Documentos)",
+        &state.backup_manual_path,
+    )
+    .on_input(|v| Message::Telegram(TelegramDriveMsg::BackupManualPathChanged(v)))
+    .on_submit(Message::Telegram(TelegramDriveMsg::AddBackupFolderManual))
+    .padding([8, 10])
+    .size(12)
+    .width(Length::Fill)
+    .style(styles::search_input_style(palette));
+
+    let manual_add_btn = button(text("Adicionar").size(12).color(palette.text_primary))
+        .padding([8, 12])
+        .style(filter_chip_style(palette, false))
+        .on_press(Message::Telegram(TelegramDriveMsg::AddBackupFolderManual));
+
+    let mut col = column![
+        row![add_folder_btn, run_all_btn, space::horizontal()]
+            .spacing(8)
+            .align_y(Center),
+        row![manual_input, manual_add_btn]
+            .spacing(8)
+            .align_y(Center),
+    ]
+    .spacing(12)
+    .width(Length::Fill);
+
+    if let Some(prog) = &state.active_backup {
+        let banner = container(
+            row![
+                icon_refresh_cw().size(15).color(palette.accent_primary),
+                column![
+                    text(format!(
+                        "Backup em andamento: {} ({} enviados, {} sem alteração de {} arquivos)",
+                        sanitize_single_line(&prog.folder_name),
+                        prog.uploaded_files,
+                        prog.skipped_files,
+                        prog.scanned_files
+                    ))
+                    .size(12)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_primary),
+                    text(sanitize_single_line(&prog.current_file))
+                        .size(11)
+                        .font(FONT_MONO)
+                        .color(palette.text_muted),
+                ]
+                .spacing(2),
+                space::horizontal(),
+                button(icon_x().size(14).color(palette.status_error))
+                    .padding([5, 7])
+                    .style(styles::ghost_button(palette, 6.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::CancelActiveBackup)),
+            ]
+            .spacing(10)
+            .align_y(Center),
+        )
+        .padding([10, 14])
+        .width(Length::Fill)
+        .style(card_container_style(palette, 12.0));
+        col = col.push(banner);
+    }
+
+    if state.backup_folders.is_empty() {
+        col = col.push(
+            container(
+                column![
+                    icon_shield().size(38).color(palette.accent_primary),
+                    text("Nenhuma pasta de backup configurada")
+                        .size(14)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_primary),
+                    text("Adicione pastas locais para sincronização incremental automática via watcher nativo (notify), manifesto journaled em redb e retenção das últimas 5 versões por arquivo.")
+                        .size(12)
+                        .color(palette.text_muted),
+                ]
+                .spacing(8)
+                .align_x(Center),
+            )
+            .padding(28)
+            .width(Length::Fill)
+            .align_x(Center)
+            .style(card_container_style(palette, 14.0)),
+        );
+    } else {
+        for folder in &state.backup_folders {
+            let fid = folder.id.clone();
+            let last_info = match (&folder.last_run_at, &folder.last_status) {
+                (Some(ts), Some(st)) => format!(
+                    "Último backup: {} • {} ({} arquivos • até {} versões)",
+                    format_short_date(*ts),
+                    st,
+                    folder.last_file_count,
+                    folder.max_versions
+                ),
+                _ => format!(
+                    "Aguardando primeira execução • retém até {} versões por arquivo",
+                    folder.max_versions
+                ),
+            };
+            let card = container(
+                row![
+                    icon_folder().size(22).color(palette.accent_primary),
+                    column![
+                        text(sanitize_single_line(&folder.local_path.to_string_lossy()))
+                            .size(13)
+                            .font(FONT_UI_SEMIBOLD)
+                            .color(palette.text_primary),
+                        text(format!("Destino na nuvem: {}", folder.cloud_root))
+                            .size(11)
+                            .font(FONT_MONO)
+                            .color(palette.accent_primary),
+                        text(last_info).size(11).color(palette.text_muted),
+                    ]
+                    .spacing(3),
+                    space::horizontal(),
+                    button(
+                        row![
+                            icon_check().size(12).color(if folder.watch_changes {
+                                palette.status_success
+                            } else {
+                                palette.text_muted
+                            }),
+                            text(if folder.watch_changes {
+                                "Monitorar: ON"
+                            } else {
+                                "Monitorar: OFF"
+                            })
+                            .size(11)
+                            .color(palette.text_primary),
+                        ]
+                        .spacing(5)
+                        .align_y(Center),
+                    )
+                    .padding([6, 10])
+                    .style(filter_chip_style(palette, folder.watch_changes))
+                    .on_press(Message::Telegram(
+                        TelegramDriveMsg::ToggleBackupWatch(fid.clone(),)
+                    )),
+                    button(
+                        row![
+                            icon_play().size(12).color(palette.on_accent),
+                            text("Backup agora")
+                                .size(11)
+                                .font(FONT_UI_SEMIBOLD)
+                                .color(palette.on_accent),
+                        ]
+                        .spacing(5)
+                        .align_y(Center),
+                    )
+                    .padding([6, 11])
+                    .style(styles::pill_primary_button(palette))
+                    .on_press_maybe(state.active_backup.is_none().then_some(Message::Telegram(
+                        TelegramDriveMsg::RunBackupFolder(fid.clone()),
+                    ))),
+                    button(icon_trash_2().size(14).color(palette.status_error))
+                        .padding([6, 8])
+                        .style(styles::ghost_button(palette, 6.0))
+                        .on_press(Message::Telegram(TelegramDriveMsg::RemoveBackupFolder(fid))),
+                ]
+                .spacing(10)
+                .align_y(Center),
+            )
+            .padding([12, 14])
+            .width(Length::Fill)
+            .style(card_container_style(palette, 12.0));
+            col = col.push(card);
+        }
+    }
+
+    scrollable(col)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// Painel inline exibindo as versões históricas retidas de um arquivo de backup.
+fn version_history_panel<'a>(
+    entry_name: &str,
+    versions: &[fm_telegram::BackupVersion],
+    palette: ThemePalette,
+) -> Element<'a, Message> {
+    let mut rows_col = column![
+        row![
+            icon_clock().size(15).color(palette.accent_primary),
+            text(format!(
+                "Histórico de versões — {} ({} retidas)",
+                sanitize_single_line(entry_name),
+                versions.len()
+            ))
+            .size(12)
+            .font(FONT_UI_SEMIBOLD)
+            .color(palette.text_primary),
+            space::horizontal(),
+            button(icon_x().size(13).color(palette.text_muted))
+                .padding([3, 5])
+                .style(styles::ghost_button(palette, 5.0))
+                .on_press(Message::Telegram(TelegramDriveMsg::DismissVersionHistory)),
+        ]
+        .spacing(8)
+        .align_y(Center),
+    ]
+    .spacing(6);
+
+    for (idx, ver) in versions.iter().enumerate() {
+        let ver_clone = ver.clone();
+        let name_clone = entry_name.to_owned();
+        let tag = if ver.encrypted { " • E2EE" } else { "" };
+        rows_col = rows_col.push(
+            row![
+                text(format!("v{}", versions.len() - idx))
+                    .size(11)
+                    .font(FONT_MONO)
+                    .color(palette.accent_primary),
+                text(format!(
+                    "{} • {}{tag}",
+                    format_short_date(ver.uploaded_at),
+                    format_bytes(ver.size_bytes)
+                ))
+                .size(12)
+                .color(palette.text_secondary),
+                space::horizontal(),
+                button(
+                    row![
+                        icon_download().size(12).color(palette.accent_primary),
+                        text("Baixar versão").size(11).color(palette.accent_primary),
+                    ]
+                    .spacing(5)
+                    .align_y(Center),
+                )
+                .padding([4, 9])
+                .style(filter_chip_style(palette, false))
+                .on_press(Message::Telegram(
+                    TelegramDriveMsg::DownloadBackupVersion {
+                        entry_name: name_clone,
+                        version: ver_clone,
+                    },
+                )),
+            ]
+            .spacing(10)
+            .align_y(Center),
+        );
+    }
+
+    container(rows_col)
+        .padding([10, 14])
+        .width(Length::Fill)
+        .style(card_container_style(palette, 12.0))
+        .into()
+}
+
 fn drive_file_card<'a>(
     entry: &CloudEntry,
     thumb: Option<image::Handle>,
@@ -1635,18 +2118,26 @@ fn drive_file_card<'a>(
         entry_id.clone(),
     )));
 
-    let top_row = row![
+    let mut top_row = row![
         type_icon,
-        text(truncate_label(&entry_name, 19))
+        text(truncate_label(&entry_name, 17))
             .size(12)
             .font(FONT_UI_SEMIBOLD)
             .color(palette.text_primary)
             .wrapping(text::Wrapping::None),
         space::horizontal(),
-        star_btn,
     ]
-    .spacing(6)
+    .spacing(5)
     .align_y(Center);
+    if entry.enc.is_some() {
+        top_row = top_row.push(with_tooltip(
+            icon_lock().size(12).color(palette.status_success),
+            "Criptografado ponta-a-ponta (E2EE VGE1)",
+            tooltip::Position::Top,
+            palette,
+        ));
+    }
+    top_row = top_row.push(star_btn);
 
     let preview_box: Element<'a, Message> = if let Some(handle) = thumb {
         container(
@@ -1740,6 +2231,20 @@ fn drive_file_card<'a>(
                 tooltip::Position::Top,
                 palette,
             ));
+            if entry.folder_path.starts_with("/Backups") {
+                actions = actions.push(with_tooltip(
+                    button(icon_clock().size(12).color(palette.text_muted))
+                        .padding([3, 5])
+                        .style(styles::ghost_button(palette, 5.0))
+                        .on_press(Message::Telegram(TelegramDriveMsg::InspectEntryVersions {
+                            entry_id: entry_id.clone(),
+                            entry_name: entry_name.clone(),
+                        })),
+                    "Versões anteriores",
+                    tooltip::Position::Top,
+                    palette,
+                ));
+            }
         }
         actions = actions
             .push(with_tooltip(
