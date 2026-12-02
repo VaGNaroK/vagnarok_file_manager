@@ -66,6 +66,9 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Adicionada detecção de sessão gráfica em runtime (`fm_fs::DisplayServerKind`: Wayland / X11 / Windows) registrada no log de inicialização, evitando `window::move_to` redundante sob Wayland (preservando centralização no Xorg/Windows) e atualizando `open_as_root` (`pkexec`) para encaminhar `WAYLAND_DISPLAY` + `XDG_RUNTIME_DIR` junto ao fallback `DISPLAY` + `XAUTHORITY` em sessões Wayland híbridas ou Xorg.
 
 ### Corrigido
+- **Seleção completa do caminho com `Ctrl+L` e `Ctrl+A` na barra de endereço**:
+  - Ao acionar `Ctrl+L` (ou o botão de edição de caminho), a barra de endereço agora foca e seleciona todo o caminho automaticamente (`operation::focus` + `operation::select_all`), permitindo apagar ou substituir o diretório de uma só vez.
+  - Habilitado `Ctrl+A` (e re-seleção com `Ctrl+L`) diretamente enquanto a barra de endereço está em edição, funcionando de forma consistente no Linux (Wayland/X11) e Windows mesmo logo após montar o campo de texto ou com Caps Lock ativo.
 - **Exclusão explícita e permanente dentro de cofres criptografados (zero vazamento na Lixeira do sistema)**:
   - Corrigida a interface dentro de cofres desbloqueados (menu de contexto, barra de ferramentas, tecla `Delete` e Command Palette) para exibir e confirmar explicitamente **"Excluir permanentemente"** com aviso dedicado explicando que itens do cofre não passam pela Lixeira do sistema operacional (Linux/Windows) para evitar vazamento em texto claro.
   - Removido o falso aviso *"Movido para a Lixeira (Ctrl+Z para desfazer)"* e impedida a inserção de ações de desfazer inválidas para arquivos removidos de cofres.

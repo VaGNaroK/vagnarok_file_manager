@@ -2541,7 +2541,8 @@ impl App {
                         .current_tab()
                         .map(|t| t.current_path.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    return operation::focus(path_input_id());
+                    return operation::focus(path_input_id())
+                        .chain(operation::select_all(path_input_id()));
                 }
                 Task::none()
             }
@@ -8982,8 +8983,42 @@ impl App {
                     _ => return Task::none(),
                 }
             }
-            if matches!(key.as_ref(), keyboard::Key::Named(Named::Tab)) && self.path_editing {
-                return self.autocomplete_path_draft();
+            let path_edit_only_active = self.path_editing
+                && self.vault_modal.is_none()
+                && self.bulk_rename_modal.is_none()
+                && self.archive_password_modal.is_none()
+                && !compress_modal_visible
+                && !dup_modal_visible
+                && !disk_modal_visible
+                && self.active_dialog.is_none()
+                && !self.prefs_open
+                && !deep_search_modal_visible
+                && !filter_menu_open;
+            if path_edit_only_active {
+                if matches!(key.as_ref(), keyboard::Key::Named(Named::Tab)) {
+                    return self.autocomplete_path_draft();
+                }
+                if modifiers.control()
+                    && !modifiers.alt()
+                    && matches!(
+                        key.as_ref(),
+                        keyboard::Key::Character(c) if c.eq_ignore_ascii_case("a")
+                    )
+                {
+                    return operation::focus(path_input_id())
+                        .chain(operation::select_all(path_input_id()));
+                }
+                if modifiers.control()
+                    && !modifiers.shift()
+                    && !modifiers.alt()
+                    && matches!(
+                        key.as_ref(),
+                        keyboard::Key::Character(c) if c.eq_ignore_ascii_case("l")
+                    )
+                {
+                    return operation::focus(path_input_id())
+                        .chain(operation::select_all(path_input_id()));
+                }
             }
             if matches!(key.as_ref(), keyboard::Key::Named(Named::Enter))
                 && matches!(
@@ -9100,10 +9135,12 @@ impl App {
             keyboard::Key::Character("p") if modifiers.control() && !modifiers.shift() => {
                 self.update(Message::OpenQuickJump)
             }
-            keyboard::Key::Character("l") if modifiers.control() && modifiers.shift() => {
+            keyboard::Key::Character(c)
+                if c.eq_ignore_ascii_case("l") && modifiers.control() && modifiers.shift() =>
+            {
                 self.update(Message::LockAllVaults)
             }
-            keyboard::Key::Character("l") if modifiers.control() => {
+            keyboard::Key::Character(c) if c.eq_ignore_ascii_case("l") && modifiers.control() => {
                 self.update(Message::TogglePathEdit)
             }
             keyboard::Key::Named(Named::ArrowLeft) if modifiers.alt() => {
