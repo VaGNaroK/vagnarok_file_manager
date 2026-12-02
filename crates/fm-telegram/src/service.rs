@@ -14,7 +14,8 @@ use crate::backup::{
 use crate::cache::{CachedDriveSnapshot, TelegramLocalCache};
 use crate::channel::{
     DriveChannelRef, RemoteCatalogState, discover_or_create_drive_channel,
-    fetch_remote_manifest_revision, load_or_init_remote_catalog, save_remote_catalog,
+    fetch_remote_manifest_revision, load_or_init_remote_catalog, reconcile_deleted_channel_entries,
+    save_remote_catalog,
 };
 use crate::crypto::{
     CloudE2eeConfig, E2EE_VERSION, E2eeMasterKey, create_e2ee_config, decrypt_file_streaming,
@@ -865,9 +866,32 @@ impl TelegramDriveService {
         Ok(())
     }
 
+    /// Recarrega o catálogo remoto do canal `Vagnarok Drive` (usado no polling de revisão).
     pub async fn refresh_catalog(&self) -> Result<CloudCatalog, TelegramError> {
+        self.refresh_catalog_inner(false).await.map(|(cat, _)| cat)
+    }
+
+    /// Recarrega o catálogo remoto e reconcilia em lotes de 100 IDs quaisquer mensagens que
+    /// foram apagadas manualmente dentro do app oficial do Telegram, retornando `(catálogo, removidos)`.
+    pub async fn refresh_and_reconcile_catalog(
+        &self,
+    ) -> Result<(CloudCatalog, usize), TelegramError> {
+        self.refresh_catalog_inner(true).await
+    }
+
+    async fn refresh_catalog_inner(
+        &self,
+        reconcile_deleted: bool,
+    ) -> Result<(CloudCatalog, usize), TelegramError> {
         let (client, channel, user_id, _) = self.require_ready_handles().await?;
-        let remote = load_or_init_remote_catalog(&client, channel).await?;
+        let mut remote = load_or_init_remote_catalog(&client, channel).await?;
+        let pruned = if reconcile_deleted {
+            reconcile_deleted_channel_entries(&client, &mut remote)
+                .await
+                .unwrap_or(0)
+        } else {
+            0
+        };
         let catalog = remote.catalog.clone();
 
         let mut guard = self.inner.lock().await;
@@ -883,7 +907,7 @@ impl TelegramDriveService {
             );
         }
         guard.remote = Some(remote);
-        Ok(catalog)
+        Ok((catalog, pruned))
     }
 
     pub async fn poll_remote_changes(&self) -> Result<Option<CloudCatalog>, TelegramError> {

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use grammers_client::Client;
 use grammers_client::message::InputMessage;
 use grammers_session::types::{PeerAuth, PeerId, PeerRef};
@@ -10,7 +12,7 @@ use crate::catalog::{
     reassemble_catalog,
 };
 use crate::error::TelegramError;
-use crate::types::CloudCatalog;
+use crate::types::{CloudCatalog, CloudEntryKind};
 
 /// Referência resolvida para o canal privado exclusivo `Vagnarok Drive`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,6 +303,91 @@ pub async fn save_remote_catalog(
     Ok(())
 }
 
+/// Reconcilia o catálogo contra o canal `Vagnarok Drive` em lotes de 100 IDs (`channels.getMessages`),
+/// removendo do manifesto entradas cujas mensagens foram apagadas manualmente no app oficial do Telegram.
+///
+/// Se ocorrer erro de rede ou `FLOOD_WAIT` durante a checagem, aborta sem mutar o catálogo
+/// para nunca remover arquivos válidos por falha transitória.
+pub async fn reconcile_deleted_channel_entries(
+    client: &Client,
+    state: &mut RemoteCatalogState,
+) -> Result<usize, TelegramError> {
+    let mut all_ids: Vec<i32> = Vec::new();
+    let mut seen: HashSet<i32> = HashSet::new();
+    for entry in &state.catalog.entries {
+        if entry.kind != CloudEntryKind::File {
+            continue;
+        }
+        if !entry.segments.is_empty() {
+            for seg in &entry.segments {
+                if seg.message_id > 0 && seen.insert(seg.message_id) {
+                    all_ids.push(seg.message_id);
+                }
+            }
+        } else if entry.message_id > 0 && seen.insert(entry.message_id) {
+            all_ids.push(entry.message_id);
+        }
+    }
+    if all_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let peer = state.channel.peer_ref();
+    let mut existing_ids: HashSet<i32> = HashSet::new();
+    for chunk in all_ids.chunks(100) {
+        let req = tl::functions::channels::GetMessages {
+            channel: peer.into(),
+            id: chunk
+                .iter()
+                .map(|&id| tl::enums::InputMessage::Id(tl::types::InputMessageId { id }))
+                .collect(),
+        };
+        let resp = match client.invoke(&req).await {
+            Ok(r) => r,
+            Err(err) if is_no_pinned_message_error(&err) => continue,
+            Err(err) => return Err(TelegramError::from_invocation(err)),
+        };
+        let messages = match resp {
+            tl::enums::messages::Messages::Messages(m) => m.messages,
+            tl::enums::messages::Messages::Slice(m) => m.messages,
+            tl::enums::messages::Messages::ChannelMessages(m) => m.messages,
+            tl::enums::messages::Messages::NotModified(_) => Vec::new(),
+        };
+        for msg in messages {
+            if let tl::enums::Message::Message(m) = msg {
+                existing_ids.insert(m.id);
+            }
+        }
+    }
+
+    let pruned = prune_missing_entries_from_catalog(&mut state.catalog, &existing_ids);
+    if pruned > 0 {
+        save_remote_catalog(client, state).await?;
+    }
+    Ok(pruned)
+}
+
+fn prune_missing_entries_from_catalog(
+    catalog: &mut CloudCatalog,
+    existing_ids: &HashSet<i32>,
+) -> usize {
+    let before = catalog.entries.len();
+    catalog.entries.retain(|entry| {
+        if entry.kind != CloudEntryKind::File {
+            return true;
+        }
+        if !entry.segments.is_empty() {
+            entry
+                .segments
+                .iter()
+                .all(|seg| seg.message_id > 0 && existing_ids.contains(&seg.message_id))
+        } else {
+            entry.message_id > 0 && existing_ids.contains(&entry.message_id)
+        }
+    });
+    before.saturating_sub(catalog.entries.len())
+}
+
 async fn get_pinned_message_optional(
     client: &Client,
     peer: PeerRef,
@@ -369,5 +456,54 @@ mod tests {
             caused_by: None,
         });
         assert!(!is_no_pinned_message_error(&other));
+    }
+
+    #[test]
+    fn prunes_only_entries_missing_from_channel_while_keeping_folders_and_valid_files() {
+        use crate::types::{CloudEntry, CloudSegment};
+
+        let make_entry = |id: &str, kind: CloudEntryKind, msg_id: i32, segs: Vec<i32>| CloudEntry {
+            id: id.to_owned(),
+            name: format!("{id}.bin"),
+            folder_path: "/".to_owned(),
+            kind,
+            size_bytes: 100,
+            mime: "application/octet-stream".to_owned(),
+            message_id: msg_id,
+            segments: segs
+                .into_iter()
+                .map(|m| CloudSegment {
+                    message_id: m,
+                    size_bytes: 50,
+                })
+                .collect(),
+            sha256: None,
+            enc: None,
+            uploaded_at: 0,
+            last_opened_at: None,
+            starred: false,
+            archived: false,
+            trashed: false,
+            trashed_at: None,
+        };
+
+        let mut catalog = CloudCatalog {
+            revision: 1,
+            entries: vec![
+                make_entry("pasta", CloudEntryKind::Folder, 0, vec![]),
+                make_entry("vivo", CloudEntryKind::File, 10, vec![]),
+                make_entry("apagado", CloudEntryKind::File, 11, vec![]),
+                make_entry("multi_ok", CloudEntryKind::File, 20, vec![20, 21]),
+                make_entry("multi_quebrado", CloudEntryKind::File, 30, vec![30, 31]),
+            ],
+            ..CloudCatalog::default()
+        };
+
+        let existing: HashSet<i32> = [10, 20, 21, 30].into_iter().collect();
+        let removed = prune_missing_entries_from_catalog(&mut catalog, &existing);
+        assert_eq!(removed, 2);
+
+        let kept: Vec<&str> = catalog.entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(kept, vec!["pasta", "vivo", "multi_ok"]);
     }
 }

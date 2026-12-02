@@ -10766,6 +10766,7 @@ fn is_user_interaction_telegram_msg(msg: &TelegramDriveMsg) -> bool {
             | TelegramDriveMsg::PhoneCodeSubmitted(_)
             | TelegramDriveMsg::PasswordSubmitted(_)
             | TelegramDriveMsg::SignedOut(_)
+            | TelegramDriveMsg::CatalogRefreshed(_)
             | TelegramDriveMsg::CatalogUpdated(_)
             | TelegramDriveMsg::ProxyConfigLoaded(_)
             | TelegramDriveMsg::ProxyConfigSaved(_)

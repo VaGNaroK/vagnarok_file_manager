@@ -104,6 +104,7 @@ pub enum TelegramDriveMsg {
     ToggleNewMenu,
     ToggleAccountMenu,
     RefreshCatalog,
+    CatalogRefreshed(Result<(CloudCatalog, usize), String>),
     CatalogUpdated(Result<CloudCatalog, String>),
 
     // Proxy SOCKS5 opcional (100% Rust puro)
@@ -880,10 +881,38 @@ impl TelegramDriveState {
                 self.sync_status = TelegramSyncStatus::Syncing;
                 self.error_banner = None;
                 Task::perform(
-                    async move { service.refresh_catalog().await.map_err(|e| e.to_string()) },
-                    TelegramDriveMsg::CatalogUpdated,
+                    async move {
+                        service
+                            .refresh_and_reconcile_catalog()
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    TelegramDriveMsg::CatalogRefreshed,
                 )
             }
+            TelegramDriveMsg::CatalogRefreshed(res) => match res {
+                Ok((catalog, pruned)) => {
+                    self.catalog = catalog;
+                    self.sync_status = TelegramSyncStatus::Idle;
+                    self.error_banner = None;
+                    if pruned > 0 {
+                        self.notice = Some(if pruned == 1 {
+                            "Sincronizado: 1 arquivo apagado no Telegram foi removido do catálogo."
+                                .to_owned()
+                        } else {
+                            format!(
+                                "Sincronizado: {pruned} arquivos apagados no Telegram foram removidos do catálogo."
+                            )
+                        });
+                    }
+                    self.queue_missing_thumbnails()
+                }
+                Err(err) => {
+                    self.sync_status = TelegramSyncStatus::Error(err.clone());
+                    self.error_banner = Some(err);
+                    Task::none()
+                }
+            },
             TelegramDriveMsg::CatalogUpdated(res) => match res {
                 Ok(catalog) => {
                     if self.e2ee_busy && catalog.e2ee.is_some() {
