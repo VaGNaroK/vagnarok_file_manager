@@ -6,6 +6,7 @@ members = [
     "crates/fm-index",
     "crates/fm-telemetry",
     "crates/fm-preview",
+    "crates/fm-telegram",
     "crates/fm-theme",
     "crates/fm-app",
 ]
@@ -19,6 +20,7 @@ rust-version = "1.88"
 [workspace.dependencies]
 argon2 = "0.5"
 async-trait = "0.1"
+base64 = "0.22"
 chacha20poly1305 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 compact_str = { version = "0.10", features = ["serde"] }
@@ -29,6 +31,11 @@ flate2 = "1.1"
 fluent-bundle = "0.16"
 fluent-syntax = "0.12"
 gix = { version = "0.90", default-features = false, features = ["sha1", "status"] }
+grammers-client = { version = "0.12", default-features = false, features = ["fs"] }
+grammers-crypto = "0.12"
+grammers-mtsender = "0.12"
+grammers-session = { version = "0.12", default-features = false, features = ["serde"] }
+grammers-tl-types = { version = "0.12", features = ["tl-mtproto"] }
 iced = { version = "0.14", features = ["wgpu", "tokio", "image", "svg", "canvas", "highlighter", "advanced", "linux-theme-detection", "x11", "wayland"] }
 ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
@@ -41,6 +48,7 @@ notify = { version = "8.2", default-features = false }
 notify-debouncer-mini = { version = "0.7", default-features = false }
 nucleo-matcher = "0.3"
 open = "5.4"
+qrcode = { version = "0.14", default-features = false }
 rand = "0.9"
 rayon = "1.12"
 redb = "4.6"
@@ -74,6 +82,7 @@ fm-fs = { path = "crates/fm-fs" }
 fm-index = { path = "crates/fm-index" }
 fm-telemetry = { path = "crates/fm-telemetry" }
 fm-preview = { path = "crates/fm-preview" }
+fm-telegram = { path = "crates/fm-telegram" }
 fm-theme = { path = "crates/fm-theme" }
 
 [profile.dev.package."*"]

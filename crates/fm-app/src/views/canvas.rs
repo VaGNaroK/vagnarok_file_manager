@@ -58,6 +58,9 @@ pub fn view<'a>(
     };
 
     let is_split = app.split_view.is_some();
+    if !is_split && fm_core::is_virtual_telegram_path(&tab.current_path) {
+        return crate::views::telegram_drive::view(app, palette, strings);
+    }
     let mut header_stack = column![action_bar(app, tab, palette, strings)].spacing(14);
     if !app.update_banner_dismissed_session
         && let Some(update) = app.visible_update()
@@ -257,7 +260,12 @@ fn split_pane_panel<'a>(
     });
 
     let header = split_pane_header(pane, tab, is_active, palette, strings);
-    let body = container(pane_body(app, pane, tab, palette, strings))
+    let body_content = if fm_core::is_virtual_telegram_path(&tab.current_path) {
+        crate::views::telegram_drive::view(app, palette, strings)
+    } else {
+        pane_body(app, pane, tab, palette, strings)
+    };
+    let body = container(body_content)
         .width(Length::Fill)
         .height(Length::Fill)
         .padding(Padding::from([6, 8]));

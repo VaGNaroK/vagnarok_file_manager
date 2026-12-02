@@ -41,6 +41,7 @@ pub use crate::bulk_rename::{
 };
 use crate::disk_analyzer::{DiskAnalyzerMsg, DiskAnalyzerState};
 use crate::duplicate_finder::{DuplicateFinderMsg, DuplicateFinderState};
+use crate::telegram_drive::{TelegramDriveMsg, TelegramDriveState};
 use crate::updater::UpdateCheckState;
 use crate::views;
 use crate::views::vault_modal::{
@@ -396,6 +397,7 @@ pub fn thumbnail_key_for_entry(entry: &FileEntry) -> ThumbnailKey {
 pub enum SidebarTarget {
     Home,
     Recent,
+    TelegramDrive,
     Desktop,
     Documents,
     Downloads,
@@ -412,6 +414,7 @@ impl SidebarTarget {
         match self {
             Self::Home => Some(places.home.clone()),
             Self::Recent => Some(PathBuf::from(fm_core::VIRTUAL_RECENT_PATH)),
+            Self::TelegramDrive => Some(PathBuf::from(fm_core::VIRTUAL_TELEGRAM_DRIVE_PATH)),
             Self::Desktop => places.desktop.clone(),
             Self::Documents => places.documents.clone(),
             Self::Downloads => places.downloads.clone(),
@@ -897,6 +900,7 @@ pub enum Message {
     Archive(ArchiveUiMsg),
     DuplicateFinder(DuplicateFinderMsg),
     DiskAnalyzer(DiskAnalyzerMsg),
+    Telegram(TelegramDriveMsg),
     OpenNewMenu,
     OpenFilterMenu,
     SetExtensionFilter(Option<CompactString>),
@@ -1081,6 +1085,7 @@ pub struct App {
     pub archive_jobs: BTreeMap<u64, ArchiveJobRuntime>,
     pub duplicate_finder: Option<DuplicateFinderState>,
     pub disk_analyzer: Option<DiskAnalyzerState>,
+    pub telegram_drive: TelegramDriveState,
     pub prefs_open: bool,
     pub prefs_tab: PreferencesTab,
     pub clipboard: Option<ClipboardTransfer>,
@@ -1315,6 +1320,7 @@ impl App {
             archive_jobs: BTreeMap::new(),
             duplicate_finder: None,
             disk_analyzer: None,
+            telegram_drive: TelegramDriveState::default(),
             prefs_open: false,
             prefs_tab: PreferencesTab::General,
             clipboard: None,
@@ -3866,6 +3872,33 @@ impl App {
                 crate::duplicate_finder::handle_duplicate_finder_msg(self, msg)
             }
             Message::DiskAnalyzer(msg) => crate::disk_analyzer::handle_disk_analyzer_msg(self, msg),
+            Message::Telegram(msg) => {
+                let download_dir = self
+                    .places
+                    .downloads
+                    .clone()
+                    .unwrap_or_else(|| self.places.home.clone());
+                let nav_changed = matches!(
+                    msg,
+                    TelegramDriveMsg::SelectSection(_)
+                        | TelegramDriveMsg::OpenFolder(_)
+                        | TelegramDriveMsg::NavigateParentFolder
+                );
+                let task = self
+                    .telegram_drive
+                    .update(msg, download_dir)
+                    .map(Message::Telegram);
+                if nav_changed {
+                    let next_virtual = self.telegram_drive.current_virtual_path();
+                    if let Some(tab) = self.current_tab_mut()
+                        && fm_core::is_virtual_telegram_path(&tab.current_path)
+                    {
+                        tab.current_path = next_virtual;
+                        tab.title = display_tab_title(&tab.current_path);
+                    }
+                }
+                task
+            }
             Message::RequestDelete(permanent) => {
                 self.context_menu = None;
                 let paths = self.selected_paths();
@@ -7316,6 +7349,31 @@ impl App {
         };
         self.record_last_visited_dir(&path);
         let cancel = self.reset_tab_cancel(tab_id);
+        if fm_core::is_virtual_telegram_path(&path) {
+            let tab_opt = if let Some(split) = self.split_view.as_mut()
+                && split.right_tab.id == tab_id
+            {
+                Some(&mut split.right_tab)
+            } else {
+                self.tabs.iter_mut().find(|t| t.id == tab_id)
+            };
+            if let Some(tab) = tab_opt {
+                tab.is_loading = false;
+                tab.last_error = None;
+                tab.raw_entries.clear();
+                tab.visible_entries.clear();
+            }
+            self.telegram_drive.sync_from_virtual_path(&path);
+            let download_dir = self
+                .places
+                .downloads
+                .clone()
+                .unwrap_or_else(|| self.places.home.clone());
+            return self
+                .telegram_drive
+                .update(TelegramDriveMsg::EnsureBootstrapped, download_dir)
+                .map(Message::Telegram);
+        }
         Task::batch([
             spawn_list_task(Arc::clone(&self.vfs), tab_id, path, request_id, cancel),
             operation::snap_to(scroll_id, RelativeOffset::START),
@@ -7859,6 +7917,14 @@ impl App {
             return Task::none();
         }
         let sources = std::mem::take(&mut self.pending_dropped_paths);
+        if self
+            .current_tab()
+            .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path))
+        {
+            return self.update(Message::Telegram(TelegramDriveMsg::UploadLocalPaths(
+                sources,
+            )));
+        }
         self.start_transfer_with_conflict_check(CopyMode::Copy, sources)
     }
 
@@ -9556,6 +9622,9 @@ fn display_tab_title(path: &std::path::Path) -> CompactString {
     if fm_core::is_virtual_recent_path(path) {
         return CompactString::from("Recent");
     }
+    if fm_core::is_virtual_telegram_path(path) {
+        return CompactString::from("Telegram Drive");
+    }
     let raw = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -9995,7 +10064,10 @@ fn resolve_cli_initial_dir(arg: &std::ffi::OsStr) -> Option<PathBuf> {
 /// Sanitiza um diretório para persistência como última pasta visitada:
 /// ignora caminhos virtuais (`trash://`, `recent://`) e extrai a pasta pai caso o caminho esteja dentro de um arquivo compactado.
 fn sanitize_last_visited_dir(path: &std::path::Path) -> Option<PathBuf> {
-    if path.as_os_str().is_empty() || fm_core::is_virtual_readonly_dir(path) {
+    if path.as_os_str().is_empty()
+        || fm_core::is_virtual_readonly_dir(path)
+        || fm_core::is_virtual_telegram_path(path)
+    {
         return None;
     }
     if let Some((vault_root, _)) = fm_core::resolve_vault_subpath(path) {

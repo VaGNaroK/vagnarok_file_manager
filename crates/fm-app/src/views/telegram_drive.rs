@@ -1,0 +1,1994 @@
+use chrono::{DateTime, Local};
+use fm_core::{Strings, format_bytes};
+use fm_telegram::{
+    CloudEntry, QrLoginPayload, TelegramSection, TelegramSizeFilter, TelegramSortField,
+    TelegramSyncStatus, TelegramTimeFilter, TelegramTypeFilter, classify_entry_type,
+};
+use fm_theme::{FONT_MONO, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD, ThemePalette, styles};
+use iced::Alignment::Center;
+use iced::widget::canvas::{self, Frame, Geometry, Path};
+use iced::widget::{
+    Space, button, column, container, image, mouse_area, responsive, row, scrollable, space, text,
+    text_input, tooltip,
+};
+use iced::{
+    Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle, Shadow,
+    Size, Vector,
+};
+use lucide_icons::iced::{
+    icon_archive, icon_arrow_up_down, icon_calendar, icon_check, icon_chevron_right, icon_clock,
+    icon_cloud, icon_download, icon_external_link, icon_file, icon_file_text, icon_folder,
+    icon_folder_plus, icon_hard_drive, icon_image, icon_key_round, icon_layout_grid, icon_list,
+    icon_log_out, icon_music, icon_pencil, icon_plus, icon_qr_code, icon_refresh_cw,
+    icon_rotate_ccw, icon_search, icon_shield, icon_smartphone, icon_star, icon_trash_2,
+    icon_upload, icon_video, icon_x,
+};
+
+use crate::app::{App, Message};
+use crate::telegram_drive::{
+    PhoneLoginStep, TelegramDriveMsg, TelegramDriveState, TelegramInlineDialog,
+    TelegramLoginMethod, TelegramPhase,
+};
+use crate::views::{sanitize_single_line, with_tooltip};
+
+/// Renderiza a aba completa do Vagnarok Telegram Drive (`telegram://...`).
+pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Element<'a, Message> {
+    let state = &app.telegram_drive;
+    let is_split = app.split_view.is_some();
+
+    let body: Element<'a, Message> = match state.phase {
+        TelegramPhase::Uninitialized | TelegramPhase::Bootstrapping => {
+            loading_view(palette, strings)
+        }
+        TelegramPhase::NeedsCredentials => credentials_setup_view(state, palette, strings),
+        TelegramPhase::NeedsLogin => login_view(state, palette, strings),
+        TelegramPhase::Ready => ready_drive_view(state, is_split, palette, strings),
+    };
+
+    container(body)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(styles::canvas_container(palette))
+        .into()
+}
+
+fn loading_view<'a>(palette: ThemePalette, strings: Strings) -> Element<'a, Message> {
+    let card = container(
+        column![
+            icon_cloud().size(38).color(palette.accent_primary),
+            text(strings.tg_drive_title)
+                .size(18)
+                .font(FONT_UI_BOLD)
+                .color(palette.text_primary),
+            text(strings.loading).size(13).color(palette.text_muted),
+        ]
+        .spacing(10)
+        .align_x(Center),
+    )
+    .padding(32)
+    .style(card_container_style(palette, 16.0));
+
+    container(card)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Center)
+        .align_y(Center)
+        .into()
+}
+
+fn credentials_setup_view<'a>(
+    state: &'a TelegramDriveState,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    let header = column![
+        row![
+            icon_cloud().size(28).color(palette.accent_primary),
+            text(strings.tg_setup_title)
+                .size(19)
+                .font(FONT_UI_BOLD)
+                .color(palette.text_primary),
+        ]
+        .spacing(10)
+        .align_y(Center),
+        text(strings.tg_setup_subtitle)
+            .size(13)
+            .color(palette.text_secondary),
+    ]
+    .spacing(8);
+
+    let open_portal_btn = button(
+        row![
+            icon_external_link().size(14).color(palette.accent_primary),
+            text(strings.tg_open_my_telegram)
+                .size(13)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.accent_primary),
+        ]
+        .spacing(6)
+        .align_y(Center),
+    )
+    .padding([7, 12])
+    .style(styles::ghost_button(palette, 8.0))
+    .on_press(Message::Telegram(TelegramDriveMsg::OpenMyTelegramPortal));
+
+    let api_id_input = text_input("API ID (ex.: 12345678)", &state.api_id_input)
+        .on_input(|v| Message::Telegram(TelegramDriveMsg::ApiIdChanged(v)))
+        .padding([10, 12])
+        .size(13)
+        .style(styles::search_input_style(palette));
+
+    let api_hash_input = text_input("API Hash (32 hex chars)", &state.api_hash_input)
+        .on_input(|v| Message::Telegram(TelegramDriveMsg::ApiHashChanged(v)))
+        .on_submit(Message::Telegram(TelegramDriveMsg::SaveCredentials))
+        .secure(true)
+        .padding([10, 12])
+        .size(13)
+        .style(styles::search_input_style(palette));
+
+    let save_btn = button(
+        row![
+            icon_key_round().size(14).color(palette.on_accent),
+            text(strings.tg_save_credentials)
+                .size(13)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.on_accent),
+        ]
+        .spacing(8)
+        .align_y(Center),
+    )
+    .padding([10, 16])
+    .style(styles::pill_primary_button(palette))
+    .on_press_maybe(
+        (!state.auth_busy).then_some(Message::Telegram(TelegramDriveMsg::SaveCredentials)),
+    );
+
+    let mut form = column![
+        header,
+        open_portal_btn,
+        column![
+            text("API ID")
+                .size(12)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.text_secondary),
+            api_id_input,
+        ]
+        .spacing(4),
+        column![
+            text("API Hash")
+                .size(12)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.text_secondary),
+            api_hash_input,
+        ]
+        .spacing(4),
+    ]
+    .spacing(14);
+
+    if let Some(err) = &state.auth_error {
+        form = form.push(error_pill(err, palette));
+    }
+
+    form = form.push(row![space::horizontal(), save_btn].align_y(Center));
+
+    let card = container(form)
+        .width(Length::Fixed(520.0))
+        .padding(26)
+        .style(card_container_style(palette, 16.0));
+
+    container(scrollable(
+        container(card)
+            .width(Length::Fill)
+            .padding(24)
+            .align_x(Center),
+    ))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_x(Center)
+    .align_y(Center)
+    .into()
+}
+
+fn login_view<'a>(
+    state: &'a TelegramDriveState,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    let qr_active = state.login_method == TelegramLoginMethod::QrCode;
+    let method_tabs = row![
+        button(
+            row![
+                icon_qr_code().size(14),
+                text(strings.tg_login_qr_tab)
+                    .size(13)
+                    .font(FONT_UI_SEMIBOLD),
+            ]
+            .spacing(6)
+            .align_y(Center),
+        )
+        .padding([8, 14])
+        .style(filter_chip_style(palette, qr_active))
+        .on_press(Message::Telegram(TelegramDriveMsg::SelectLoginMethod(
+            TelegramLoginMethod::QrCode,
+        ))),
+        button(
+            row![
+                icon_smartphone().size(14),
+                text(strings.tg_login_phone_tab)
+                    .size(13)
+                    .font(FONT_UI_SEMIBOLD),
+            ]
+            .spacing(6)
+            .align_y(Center),
+        )
+        .padding([8, 14])
+        .style(filter_chip_style(palette, !qr_active))
+        .on_press(Message::Telegram(TelegramDriveMsg::SelectLoginMethod(
+            TelegramLoginMethod::Phone,
+        ))),
+    ]
+    .spacing(8);
+
+    let mut content = column![
+        row![
+            icon_cloud().size(26).color(palette.accent_primary),
+            text(strings.tg_login_title)
+                .size(18)
+                .font(FONT_UI_BOLD)
+                .color(palette.text_primary),
+            space::horizontal(),
+            button(
+                text(strings.tg_change_credentials)
+                    .size(12)
+                    .color(palette.text_muted),
+            )
+            .padding([4, 8])
+            .style(styles::ghost_button(palette, 6.0))
+            .on_press(Message::Telegram(TelegramDriveMsg::EditCredentials)),
+        ]
+        .spacing(10)
+        .align_y(Center),
+        method_tabs,
+    ]
+    .spacing(14);
+
+    if let PhoneLoginStep::Password { hint } = &state.phone_step {
+        let hint_text = hint
+            .as_deref()
+            .filter(|h| !h.trim().is_empty())
+            .map(|h| format!("Dica 2FA: {h}"));
+        let pw_input = text_input(strings.tg_login_2fa_placeholder, &state.password_input)
+            .on_input(|v| Message::Telegram(TelegramDriveMsg::PasswordChanged(v)))
+            .on_submit(Message::Telegram(TelegramDriveMsg::SubmitPassword))
+            .secure(true)
+            .padding([10, 12])
+            .size(13)
+            .style(styles::search_input_style(palette));
+        let submit = button(
+            text(strings.tg_login_verify)
+                .size(13)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.on_accent),
+        )
+        .padding([10, 16])
+        .style(styles::pill_primary_button(palette))
+        .on_press_maybe(
+            (!state.auth_busy).then_some(Message::Telegram(TelegramDriveMsg::SubmitPassword)),
+        );
+        let mut pw_col = column![pw_input].spacing(8);
+        if let Some(h) = hint_text {
+            pw_col = pw_col.push(text(h).size(12).color(palette.text_muted));
+        }
+        pw_col = pw_col.push(row![space::horizontal(), submit]);
+        content = content.push(pw_col);
+    } else if qr_active {
+        let qr_widget: Element<'a, Message> = if let Some(payload) = &state.qr_payload {
+            let canvas_el: Element<'a, Message> = canvas::Canvas::new(QrCanvas {
+                payload: payload.clone(),
+            })
+            .width(Length::Fixed(220.0))
+            .height(Length::Fixed(220.0))
+            .into();
+            container(canvas_el)
+                .padding(14)
+                .style(|_| container::Style {
+                    background: Some(Background::Color(Color::WHITE)),
+                    border: Border {
+                        color: Color::from_rgb8(0xE2, 0xE8, 0xF0),
+                        width: 1.0,
+                        radius: 14.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .into()
+        } else {
+            container(text(strings.loading).size(13).color(palette.text_muted))
+                .width(Length::Fixed(248.0))
+                .height(Length::Fixed(248.0))
+                .align_x(Center)
+                .align_y(Center)
+                .style(card_container_style(palette, 14.0))
+                .into()
+        };
+
+        content = content.push(
+            column![
+                text(strings.tg_login_qr_hint)
+                    .size(12)
+                    .color(palette.text_secondary),
+                container(qr_widget).width(Length::Fill).align_x(Center),
+            ]
+            .spacing(12),
+        );
+    } else {
+        let phone_input = text_input(strings.tg_login_phone_placeholder, &state.phone_input)
+            .on_input(|v| Message::Telegram(TelegramDriveMsg::PhoneChanged(v)))
+            .on_submit(Message::Telegram(TelegramDriveMsg::SendPhoneCode))
+            .padding([10, 12])
+            .size(13)
+            .style(styles::search_input_style(palette));
+
+        let send_btn = button(
+            text(strings.tg_login_send_code)
+                .size(13)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.on_accent),
+        )
+        .padding([10, 16])
+        .style(styles::pill_primary_button(palette))
+        .on_press_maybe(
+            (!state.auth_busy).then_some(Message::Telegram(TelegramDriveMsg::SendPhoneCode)),
+        );
+
+        content = content.push(row![phone_input, send_btn].spacing(8).align_y(Center));
+
+        if matches!(state.phone_step, PhoneLoginStep::Code) {
+            let code_input = text_input(strings.tg_login_code_placeholder, &state.code_input)
+                .on_input(|v| Message::Telegram(TelegramDriveMsg::CodeChanged(v)))
+                .on_submit(Message::Telegram(TelegramDriveMsg::SubmitPhoneCode))
+                .padding([10, 12])
+                .size(13)
+                .style(styles::search_input_style(palette));
+            let verify_btn = button(
+                text(strings.tg_login_verify)
+                    .size(13)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.on_accent),
+            )
+            .padding([10, 16])
+            .style(styles::pill_primary_button(palette))
+            .on_press_maybe(
+                (!state.auth_busy).then_some(Message::Telegram(TelegramDriveMsg::SubmitPhoneCode)),
+            );
+            content = content.push(row![code_input, verify_btn].spacing(8).align_y(Center));
+        }
+    }
+
+    if let Some(err) = &state.auth_error {
+        content = content.push(error_pill(err, palette));
+    }
+
+    let card = container(content)
+        .width(Length::Fixed(520.0))
+        .padding(26)
+        .style(card_container_style(palette, 16.0));
+
+    container(scrollable(
+        container(card)
+            .width(Length::Fill)
+            .padding(24)
+            .align_x(Center),
+    ))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_x(Center)
+    .align_y(Center)
+    .into()
+}
+
+/// Layout principal do Telegram Drive quando conectado (fiel ao conceito visual enviado).
+fn ready_drive_view<'a>(
+    state: &'a TelegramDriveState,
+    is_split: bool,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    let main_area = drive_main_panel(state, is_split, palette, strings);
+
+    if is_split {
+        return main_area;
+    }
+
+    let sub_sidebar = drive_sub_sidebar(state, palette, strings);
+    row![sub_sidebar, main_area]
+        .spacing(12)
+        .padding(Padding::from([12, 14]))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+fn drive_sub_sidebar<'a>(
+    state: &'a TelegramDriveState,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    // Botão "+ Novo" em destaque estilo Drive (elevação suave)
+    let new_btn = button(
+        row![
+            icon_plus().size(17).color(palette.accent_primary),
+            text(strings.tg_new_btn)
+                .size(14)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.text_primary),
+        ]
+        .spacing(10)
+        .align_y(Center),
+    )
+    .padding([10, 20])
+    .style(new_drive_button_style(palette))
+    .on_press(Message::Telegram(TelegramDriveMsg::ToggleNewMenu));
+
+    let mut top_col = column![new_btn].spacing(6);
+
+    if state.new_menu_open {
+        let menu = container(
+            column![
+                button(
+                    row![
+                        icon_upload().size(14).color(palette.accent_primary),
+                        text(strings.tg_upload_file)
+                            .size(12)
+                            .color(palette.text_primary),
+                    ]
+                    .spacing(8)
+                    .align_y(Center),
+                )
+                .width(Length::Fill)
+                .padding([7, 10])
+                .style(styles::ghost_button(palette, 8.0))
+                .on_press(Message::Telegram(TelegramDriveMsg::PickLocalFileForUpload)),
+                button(
+                    row![
+                        icon_folder_plus().size(14).color(palette.accent_primary),
+                        text(strings.tg_new_folder)
+                            .size(12)
+                            .color(palette.text_primary),
+                    ]
+                    .spacing(8)
+                    .align_y(Center),
+                )
+                .width(Length::Fill)
+                .padding([7, 10])
+                .style(styles::ghost_button(palette, 8.0))
+                .on_press(Message::Telegram(TelegramDriveMsg::OpenNewFolderDialog)),
+                button(
+                    row![
+                        icon_file().size(14).color(palette.text_muted),
+                        text("Enviar por caminho...")
+                            .size(12)
+                            .color(palette.text_secondary),
+                    ]
+                    .spacing(8)
+                    .align_y(Center),
+                )
+                .width(Length::Fill)
+                .padding([7, 10])
+                .style(styles::ghost_button(palette, 8.0))
+                .on_press(Message::Telegram(TelegramDriveMsg::OpenManualUploadDialog)),
+            ]
+            .spacing(2),
+        )
+        .padding(6)
+        .width(Length::Fill)
+        .style(card_container_style(palette, 12.0));
+        top_col = top_col.push(menu);
+    }
+
+    let drive_count = state.catalog.active_drive_count();
+    let starred_count = state.catalog.starred_count();
+    let archived_count = state.catalog.archived_count();
+    let trashed_count = state.catalog.trashed_count();
+
+    let nav_items: [(TelegramSection, Element<'a, Message>, &str, Option<usize>); 6] = [
+        (
+            TelegramSection::MyDrive,
+            icon_hard_drive().size(15).into(),
+            strings.tg_my_drive,
+            (drive_count > 0).then_some(drive_count),
+        ),
+        (
+            TelegramSection::Recent,
+            icon_clock().size(15).into(),
+            strings.tg_recent,
+            None,
+        ),
+        (
+            TelegramSection::Starred,
+            icon_star().size(15).into(),
+            strings.tg_starred,
+            (starred_count > 0).then_some(starred_count),
+        ),
+        (
+            TelegramSection::Archived,
+            icon_archive().size(15).into(),
+            strings.tg_archived,
+            (archived_count > 0).then_some(archived_count),
+        ),
+        (
+            TelegramSection::Trash,
+            icon_trash_2().size(15).into(),
+            strings.tg_trash,
+            (trashed_count > 0).then_some(trashed_count),
+        ),
+        (
+            TelegramSection::Backups,
+            icon_shield().size(15).into(),
+            strings.tg_backups,
+            None,
+        ),
+    ];
+
+    let mut nav_col = column![].spacing(4);
+    for (sec, icon, label, badge) in nav_items {
+        let active = state.section == sec;
+        let mut r = row![
+            icon,
+            text(label)
+                .size(13)
+                .font(if active { FONT_UI_SEMIBOLD } else { FONT_UI })
+                .color(if active {
+                    palette.accent_primary
+                } else {
+                    palette.text_primary
+                }),
+            space::horizontal(),
+        ]
+        .spacing(10)
+        .align_y(Center);
+        if let Some(count) = badge {
+            r = r.push(
+                text(count.to_string())
+                    .size(11)
+                    .font(FONT_MONO)
+                    .color(if active {
+                        palette.accent_primary
+                    } else {
+                        palette.text_muted
+                    }),
+            );
+        }
+        nav_col = nav_col.push(
+            button(r)
+                .width(Length::Fill)
+                .padding([8, 12])
+                .style(drive_nav_pill_style(palette, active))
+                .on_press(Message::Telegram(TelegramDriveMsg::SelectSection(sec))),
+        );
+    }
+
+    // Rodapé de Armazenamento (igual ao canto inferior esquerdo da imagem)
+    let used_bytes = state.catalog.total_used_bytes();
+    let used_fmt = format_bytes(used_bytes);
+    let storage_card = container(
+        column![
+            row![
+                icon_cloud().size(15).color(palette.accent_primary),
+                text(strings.tg_storage_label)
+                    .size(12)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_primary),
+            ]
+            .spacing(6)
+            .align_y(Center),
+            // Barra de progresso visual minimalista
+            container(
+                container(
+                    Space::new()
+                        .width(Length::Fixed(28.0))
+                        .height(Length::Fixed(4.0))
+                )
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(palette.accent_primary)),
+                    border: Border {
+                        radius: 999.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(4.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(palette.border)),
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            text(format!("{used_fmt} {}", strings.tg_used_of_unlimited))
+                .size(11)
+                .color(palette.text_secondary),
+            text(strings.tg_storage_sub)
+                .size(11)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.accent_primary),
+        ]
+        .spacing(6),
+    )
+    .padding([10, 10])
+    .width(Length::Fill);
+
+    container(
+        column![
+            top_col,
+            Space::new().height(Length::Fixed(10.0)),
+            nav_col,
+            space::vertical(),
+            storage_card,
+        ]
+        .spacing(4)
+        .height(Length::Fill),
+    )
+    .width(Length::Fixed(214.0))
+    .height(Length::Fill)
+    .padding(Padding::from([4, 6]))
+    .into()
+}
+
+fn drive_main_panel<'a>(
+    state: &'a TelegramDriveState,
+    is_split: bool,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    // 1. Barra de pesquisa central + botões de sync e conta
+    let search_box = container(
+        row![
+            icon_search().size(15).color(palette.text_muted),
+            text_input(strings.tg_search_placeholder, &state.search_query)
+                .on_input(|v| Message::Telegram(TelegramDriveMsg::SearchChanged(v)))
+                .padding([6, 4])
+                .size(13)
+                .width(Length::Fill)
+                .style(borderless_input_style(palette)),
+        ]
+        .spacing(8)
+        .align_y(Center),
+    )
+    .padding([4, 14])
+    .width(Length::FillPortion(3))
+    .style(search_pill_style(palette));
+
+    let sync_pill: Element<'a, Message> = match &state.sync_status {
+        TelegramSyncStatus::Idle => Space::new().width(Length::Fixed(0.0)).into(),
+        TelegramSyncStatus::Connecting => {
+            status_badge("Conectando...", palette.accent_primary, palette)
+        }
+        TelegramSyncStatus::Syncing => {
+            status_badge("Sincronizando...", palette.accent_primary, palette)
+        }
+        TelegramSyncStatus::Saving => status_badge("Salvando...", palette.accent_primary, palette),
+        TelegramSyncStatus::FloodWait { seconds } => status_badge(
+            &format!("FLOOD_WAIT {seconds}s"),
+            palette.status_warning,
+            palette,
+        ),
+        TelegramSyncStatus::Error(_) => status_badge("Erro de sync", palette.status_error, palette),
+    };
+
+    let refresh_btn = with_tooltip(
+        button(icon_refresh_cw().size(15).color(palette.text_secondary))
+            .padding([7, 9])
+            .style(styles::ghost_button(palette, 8.0))
+            .on_press(Message::Telegram(TelegramDriveMsg::RefreshCatalog)),
+        strings.tg_refresh,
+        tooltip::Position::Bottom,
+        palette,
+    );
+
+    let initials = state
+        .account
+        .as_ref()
+        .map(fm_telegram::TelegramAccountInfo::initials)
+        .unwrap_or_else(|| "TG".to_owned());
+
+    let account_btn = button(
+        text(initials)
+            .size(12)
+            .font(FONT_UI_BOLD)
+            .color(palette.on_accent),
+    )
+    .width(Length::Fixed(32.0))
+    .height(Length::Fixed(32.0))
+    .style(styles::pill_primary_button(palette))
+    .on_press(Message::Telegram(TelegramDriveMsg::ToggleAccountMenu));
+
+    let mut top_bar = row![
+        search_box,
+        space::horizontal(),
+        sync_pill,
+        refresh_btn,
+        account_btn
+    ]
+    .spacing(8)
+    .align_y(Center)
+    .width(Length::Fill);
+
+    if is_split {
+        let quick_upload = button(
+            row![
+                icon_plus().size(14).color(palette.on_accent),
+                text(strings.tg_new_btn)
+                    .size(12)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.on_accent),
+            ]
+            .spacing(4)
+            .align_y(Center),
+        )
+        .padding([6, 10])
+        .style(styles::pill_primary_button(palette))
+        .on_press(Message::Telegram(TelegramDriveMsg::PickLocalFileForUpload));
+        top_bar = row![quick_upload, top_bar].spacing(8).align_y(Center);
+    }
+
+    let mut content_col = column![top_bar].spacing(12).width(Length::Fill);
+
+    // Menu de conta compacto quando aberto
+    if state.account_menu_open {
+        let name = state
+            .account
+            .as_ref()
+            .map(fm_telegram::TelegramAccountInfo::display_name)
+            .unwrap_or_else(|| "Telegram".to_owned());
+        let user_tag = state
+            .account
+            .as_ref()
+            .and_then(|a| a.username.as_deref())
+            .map(|u| format!("@{u}"))
+            .unwrap_or_default();
+        let account_bar = container(
+            row![
+                column![
+                    text(name)
+                        .size(13)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_primary),
+                    text(user_tag).size(11).color(palette.text_muted),
+                ]
+                .spacing(2),
+                space::horizontal(),
+                button(
+                    row![
+                        icon_key_round().size(13).color(palette.text_secondary),
+                        text(strings.tg_change_credentials)
+                            .size(12)
+                            .color(palette.text_secondary),
+                    ]
+                    .spacing(6)
+                    .align_y(Center),
+                )
+                .padding([6, 10])
+                .style(styles::ghost_button(palette, 8.0))
+                .on_press(Message::Telegram(TelegramDriveMsg::EditCredentials)),
+                button(
+                    row![
+                        icon_trash_2().size(13).color(palette.text_muted),
+                        text("Limpar API").size(12).color(palette.text_muted),
+                    ]
+                    .spacing(5)
+                    .align_y(Center),
+                )
+                .padding([6, 10])
+                .style(styles::ghost_button(palette, 8.0))
+                .on_press(Message::Telegram(TelegramDriveMsg::ClearCredentials)),
+                button(
+                    row![
+                        icon_log_out().size(13).color(palette.status_error),
+                        text(strings.tg_sign_out)
+                            .size(12)
+                            .color(palette.status_error),
+                    ]
+                    .spacing(6)
+                    .align_y(Center),
+                )
+                .padding([6, 10])
+                .style(styles::ghost_button(palette, 8.0))
+                .on_press(Message::Telegram(TelegramDriveMsg::SignOut)),
+            ]
+            .spacing(8)
+            .align_y(Center),
+        )
+        .padding([10, 14])
+        .width(Length::Fill)
+        .style(card_container_style(palette, 12.0));
+        content_col = content_col.push(account_bar);
+    }
+
+    // Em Split View, exibe barra compacta de seções no topo
+    if is_split {
+        let sec_chips = row![
+            section_mini_chip(
+                state,
+                TelegramSection::MyDrive,
+                strings.tg_my_drive,
+                palette
+            ),
+            section_mini_chip(state, TelegramSection::Recent, strings.tg_recent, palette),
+            section_mini_chip(state, TelegramSection::Starred, strings.tg_starred, palette),
+            section_mini_chip(
+                state,
+                TelegramSection::Archived,
+                strings.tg_archived,
+                palette
+            ),
+            section_mini_chip(state, TelegramSection::Trash, strings.tg_trash, palette),
+        ]
+        .spacing(6);
+        content_col = content_col.push(sec_chips);
+    }
+
+    // 2. Cabeçalho da seção (título + breadcrumbs + botão esvaziar lixeira / alternar Grid/Lista)
+    let section_title = match state.section {
+        TelegramSection::MyDrive => strings.tg_my_drive,
+        TelegramSection::Recent => strings.tg_recent,
+        TelegramSection::Starred => strings.tg_starred,
+        TelegramSection::Archived => strings.tg_archived,
+        TelegramSection::Trash => strings.tg_trash,
+        TelegramSection::Backups => strings.tg_backups,
+    };
+
+    let mut heading_row = row![
+        button(
+            text(section_title)
+                .size(20)
+                .font(FONT_UI_BOLD)
+                .color(palette.text_primary),
+        )
+        .padding([2, 4])
+        .style(styles::ghost_button(palette, 6.0))
+        .on_press(Message::Telegram(TelegramDriveMsg::OpenFolder(
+            "/".to_owned(),
+        ))),
+    ]
+    .spacing(4)
+    .align_y(Center);
+
+    if state.section == TelegramSection::MyDrive && state.current_folder != "/" {
+        heading_row = heading_row.push(
+            button(
+                row![
+                    icon_rotate_ccw().size(13).color(palette.text_secondary),
+                    text("..")
+                        .size(12)
+                        .font(FONT_MONO)
+                        .color(palette.text_secondary),
+                ]
+                .spacing(4)
+                .align_y(Center),
+            )
+            .padding([3, 7])
+            .style(styles::ghost_button(palette, 6.0))
+            .on_press(Message::Telegram(TelegramDriveMsg::NavigateParentFolder)),
+        );
+        let mut accum = String::new();
+        for seg in state.current_folder.trim_start_matches('/').split('/') {
+            if seg.is_empty() {
+                continue;
+            }
+            accum.push('/');
+            accum.push_str(seg);
+            let target = accum.clone();
+            heading_row = heading_row
+                .push(icon_chevron_right().size(15).color(palette.text_muted))
+                .push(
+                    button(
+                        text(sanitize_single_line(seg))
+                            .size(15)
+                            .font(FONT_UI_SEMIBOLD)
+                            .color(palette.text_primary),
+                    )
+                    .padding([3, 8])
+                    .style(styles::ghost_button(palette, 6.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::OpenFolder(target))),
+                );
+        }
+    }
+
+    heading_row = heading_row.push(space::horizontal());
+
+    if state.section == TelegramSection::Trash && state.catalog.trashed_count() > 0 {
+        heading_row = heading_row.push(
+            button(
+                row![
+                    icon_trash_2().size(13).color(palette.status_error),
+                    text(strings.tg_empty_trash)
+                        .size(12)
+                        .color(palette.status_error),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .padding([6, 12])
+            .style(styles::ghost_button(palette, 8.0))
+            .on_press(Message::Telegram(TelegramDriveMsg::EmptyTrash)),
+        );
+    }
+
+    let toggle_view_btn = button(if state.grid_mode {
+        icon_list().size(16).color(palette.text_secondary)
+    } else {
+        icon_layout_grid().size(16).color(palette.text_secondary)
+    })
+    .padding([6, 8])
+    .style(styles::ghost_button(palette, 8.0))
+    .on_press(Message::Telegram(TelegramDriveMsg::ToggleViewMode));
+
+    heading_row = heading_row.push(toggle_view_btn);
+    content_col = content_col.push(heading_row);
+
+    // 3. Linha de chips de filtro + botão Ordenar (exatamente como no conceito enviado)
+    if state.section != TelegramSection::Backups {
+        let time_label = match state.time_filter {
+            TelegramTimeFilter::AnyTime => strings.tg_filter_any_time,
+            TelegramTimeFilter::Today => strings.search_today,
+            TelegramTimeFilter::Last7Days => strings.search_last_7d,
+            TelegramTimeFilter::Last30Days => strings.search_last_30d,
+            TelegramTimeFilter::LastYear => "1 ano",
+        };
+        let size_label = match state.size_filter {
+            TelegramSizeFilter::AnySize => strings.tg_filter_any_size,
+            TelegramSizeFilter::Under10Mb => "< 10 MB",
+            TelegramSizeFilter::Between10And100Mb => "10–100 MB",
+            TelegramSizeFilter::Over100Mb => "> 100 MB",
+        };
+        let sort_label = match (state.sort_field, state.sort_ascending) {
+            (TelegramSortField::Name, true) => "Ordenar: Nome (A-Z)",
+            (TelegramSortField::Name, false) => "Ordenar: Nome (Z-A)",
+            (TelegramSortField::UploadedAt, _) => "Ordenar: Data",
+            (TelegramSortField::Size, _) => "Ordenar: Tamanho",
+            (TelegramSortField::Type, _) => "Ordenar: Tipo",
+        };
+
+        let chips_row = row![
+            type_filter_chip(
+                state,
+                TelegramTypeFilter::All,
+                strings.tg_filter_all,
+                palette
+            ),
+            type_filter_chip(
+                state,
+                TelegramTypeFilter::Documents,
+                strings.tg_filter_docs,
+                palette,
+            ),
+            type_filter_chip(
+                state,
+                TelegramTypeFilter::Images,
+                strings.tg_filter_images,
+                palette,
+            ),
+            type_filter_chip(
+                state,
+                TelegramTypeFilter::Videos,
+                strings.tg_filter_videos,
+                palette,
+            ),
+            type_filter_chip(
+                state,
+                TelegramTypeFilter::Audio,
+                strings.tg_filter_audio,
+                palette,
+            ),
+            button(
+                row![
+                    icon_calendar().size(12).color(palette.text_muted),
+                    text(time_label).size(12).color(palette.text_primary),
+                ]
+                .spacing(5)
+                .align_y(Center),
+            )
+            .padding([5, 11])
+            .style(filter_chip_style(
+                palette,
+                state.time_filter != TelegramTimeFilter::AnyTime,
+            ))
+            .on_press(Message::Telegram(TelegramDriveMsg::CycleTimeFilter)),
+            button(
+                row![
+                    icon_hard_drive().size(12).color(palette.text_muted),
+                    text(size_label).size(12).color(palette.text_primary),
+                ]
+                .spacing(5)
+                .align_y(Center),
+            )
+            .padding([5, 11])
+            .style(filter_chip_style(
+                palette,
+                state.size_filter != TelegramSizeFilter::AnySize,
+            ))
+            .on_press(Message::Telegram(TelegramDriveMsg::CycleSizeFilter)),
+            space::horizontal(),
+            button(
+                row![
+                    icon_arrow_up_down().size(12).color(palette.text_secondary),
+                    text(sort_label).size(12).color(palette.text_primary),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .padding([5, 12])
+            .style(filter_chip_style(palette, false))
+            .on_press(Message::Telegram(TelegramDriveMsg::CycleSort)),
+        ]
+        .spacing(6)
+        .align_y(Center)
+        .width(Length::Fill);
+
+        content_col = content_col.push(chips_row);
+    }
+
+    // 4. Banners opcionais: diálogo inline, transferência ativa, erro ou aviso
+    if let Some(dialog) = &state.inline_dialog {
+        content_col = content_col.push(inline_dialog_banner(dialog, palette, strings));
+    }
+    if let Some(xfer) = &state.active_transfer {
+        let dir_label = if xfer.is_upload {
+            "Enviando"
+        } else {
+            "Baixando"
+        };
+        let banner = container(
+            row![
+                if xfer.is_upload {
+                    icon_upload().size(15).color(palette.accent_primary)
+                } else {
+                    icon_download().size(15).color(palette.accent_primary)
+                },
+                text(format!(
+                    "{dir_label}: {} ({})",
+                    sanitize_single_line(&xfer.name),
+                    format_bytes(xfer.total_bytes)
+                ))
+                .size(12)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.text_primary),
+                space::horizontal(),
+                button(icon_x().size(13).color(palette.status_error))
+                    .padding([4, 6])
+                    .style(styles::ghost_button(palette, 6.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::CancelActiveTransfer)),
+            ]
+            .spacing(8)
+            .align_y(Center),
+        )
+        .padding([8, 12])
+        .width(Length::Fill)
+        .style(card_container_style(palette, 10.0));
+        content_col = content_col.push(banner);
+    }
+    if let Some(err) = &state.error_banner {
+        content_col = content_col.push(
+            row![
+                error_pill(err, palette),
+                button(icon_x().size(13).color(palette.text_muted))
+                    .padding([4, 6])
+                    .style(styles::ghost_button(palette, 6.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::DismissNotice)),
+            ]
+            .spacing(6)
+            .align_y(Center),
+        );
+    } else if let Some(notice) = &state.notice {
+        let pill = container(
+            row![
+                icon_check().size(13).color(palette.status_success),
+                text(notice).size(12).color(palette.text_primary),
+                space::horizontal(),
+                button(icon_x().size(12).color(palette.text_muted))
+                    .padding([2, 4])
+                    .style(styles::ghost_button(palette, 4.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::DismissNotice)),
+            ]
+            .spacing(8)
+            .align_y(Center),
+        )
+        .padding([7, 12])
+        .width(Length::Fill)
+        .style(card_container_style(palette, 10.0));
+        content_col = content_col.push(pill);
+    }
+
+    // 5. Corpo principal (Backups / Grade de cards / Lista)
+    let body: Element<'a, Message> = if state.section == TelegramSection::Backups {
+        container(
+            column![
+                icon_shield().size(40).color(palette.accent_primary),
+                text(strings.tg_backups)
+                    .size(16)
+                    .font(FONT_UI_BOLD)
+                    .color(palette.text_primary),
+                text(strings.tg_backups_soon)
+                    .size(13)
+                    .color(palette.text_secondary),
+            ]
+            .spacing(8)
+            .align_x(Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Center)
+        .align_y(Center)
+        .into()
+    } else {
+        let entries = state.visible_entries();
+        if entries.is_empty() {
+            container(
+                column![
+                    icon_cloud().size(40).color(palette.text_muted),
+                    text(strings.tg_empty_state)
+                        .size(13)
+                        .color(palette.text_muted),
+                    button(
+                        row![
+                            icon_upload().size(14).color(palette.on_accent),
+                            text(strings.tg_upload_file)
+                                .size(13)
+                                .font(FONT_UI_SEMIBOLD)
+                                .color(palette.on_accent),
+                        ]
+                        .spacing(8)
+                        .align_y(Center),
+                    )
+                    .padding([9, 16])
+                    .style(styles::pill_primary_button(palette))
+                    .on_press(Message::Telegram(TelegramDriveMsg::PickLocalFileForUpload)),
+                ]
+                .spacing(12)
+                .align_x(Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Center)
+            .align_y(Center)
+            .into()
+        } else if state.grid_mode {
+            let thumbs = state.thumbnails.clone();
+            let in_trash = state.section == TelegramSection::Trash;
+            scrollable(
+                responsive(move |size| {
+                    let card_w = 220.0_f32;
+                    let gap = 14.0_f32;
+                    let cols = ((size.width + gap) / (card_w + gap)).floor().max(1.0) as usize;
+                    let mut grid_col = column![
+                        text(strings.files)
+                            .size(12)
+                            .font(FONT_UI_SEMIBOLD)
+                            .color(palette.text_muted),
+                    ]
+                    .spacing(12)
+                    .width(Length::Fill);
+
+                    for chunk in entries.chunks(cols) {
+                        let mut r = row![].spacing(gap);
+                        for entry in chunk {
+                            r = r.push(drive_file_card(
+                                entry,
+                                thumbs.get(&entry.message_id).cloned(),
+                                in_trash,
+                                palette,
+                                strings,
+                            ));
+                        }
+                        grid_col = grid_col.push(r);
+                    }
+                    grid_col.into()
+                })
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        } else {
+            let in_trash = state.section == TelegramSection::Trash;
+            let mut list_col = column![].spacing(4).width(Length::Fill);
+            for entry in entries {
+                list_col = list_col.push(drive_list_row(&entry, in_trash, palette, strings));
+            }
+            scrollable(list_col)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        }
+    };
+
+    content_col = content_col.push(body);
+
+    container(content_col)
+        .padding(Padding::from([16, 20]))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(drive_surface_card_style(palette))
+        .into()
+}
+
+fn drive_file_card<'a>(
+    entry: &CloudEntry,
+    thumb: Option<image::Handle>,
+    in_trash: bool,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    let entry_id = entry.id.clone();
+    let entry_name = sanitize_single_line(&entry.name);
+    let is_folder = entry.is_folder();
+    let full_path = entry.full_cloud_path();
+
+    let (type_icon, type_color): (Element<'a, Message>, Color) =
+        entry_type_icon(entry, 15.0, palette);
+
+    let star_btn = button(icon_star().size(13).color(if entry.starred {
+        Color::from_rgb8(0xF5, 0x9E, 0x0B)
+    } else {
+        palette.text_muted
+    }))
+    .padding([3, 4])
+    .style(styles::ghost_button(palette, 6.0))
+    .on_press(Message::Telegram(TelegramDriveMsg::ToggleStar(
+        entry_id.clone(),
+    )));
+
+    let top_row = row![
+        type_icon,
+        text(truncate_label(&entry_name, 19))
+            .size(12)
+            .font(FONT_UI_SEMIBOLD)
+            .color(palette.text_primary)
+            .wrapping(text::Wrapping::None),
+        space::horizontal(),
+        star_btn,
+    ]
+    .spacing(6)
+    .align_y(Center);
+
+    let preview_box: Element<'a, Message> = if let Some(handle) = thumb {
+        container(
+            image(handle)
+                .width(Length::Fill)
+                .height(Length::Fixed(116.0))
+                .content_fit(ContentFit::Cover),
+        )
+        .width(Length::Fill)
+        .height(Length::Fixed(116.0))
+        .clip(true)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(palette.canvas)),
+            border: Border {
+                color: palette.border,
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+    } else {
+        let big_icon: Element<'a, Message> = if is_folder {
+            icon_folder().size(42).color(palette.accent_primary).into()
+        } else {
+            entry_type_icon(entry, 38.0, palette).0
+        };
+        container(big_icon)
+            .width(Length::Fill)
+            .height(Length::Fixed(116.0))
+            .align_x(Center)
+            .align_y(Center)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.08,
+                    ..type_color
+                })),
+                border: Border {
+                    color: palette.border,
+                    width: 1.0,
+                    radius: 10.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+    };
+
+    let size_txt = if is_folder {
+        strings.dir_badge.to_owned()
+    } else {
+        format_bytes(entry.size_bytes).to_string()
+    };
+    let date_txt = format_short_date(entry.uploaded_at);
+
+    let mut actions = row![].spacing(2).align_y(Center);
+    if in_trash {
+        actions = actions
+            .push(with_tooltip(
+                button(icon_rotate_ccw().size(12).color(palette.accent_primary))
+                    .padding([3, 5])
+                    .style(styles::ghost_button(palette, 5.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::RestoreFromTrash(
+                        entry_id.clone(),
+                    ))),
+                strings.tg_restore,
+                tooltip::Position::Top,
+                palette,
+            ))
+            .push(with_tooltip(
+                button(icon_trash_2().size(12).color(palette.status_error))
+                    .padding([3, 5])
+                    .style(styles::ghost_button(palette, 5.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::RequestDeletePermanent(
+                        entry_id.clone(),
+                        entry_name.clone(),
+                    ))),
+                strings.delete_permanent,
+                tooltip::Position::Top,
+                palette,
+            ));
+    } else {
+        if !is_folder {
+            actions = actions.push(with_tooltip(
+                button(icon_download().size(12).color(palette.accent_primary))
+                    .padding([3, 5])
+                    .style(styles::ghost_button(palette, 5.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::DownloadEntry(
+                        entry_id.clone(),
+                    ))),
+                strings.tg_download,
+                tooltip::Position::Top,
+                palette,
+            ));
+        }
+        actions = actions
+            .push(with_tooltip(
+                button(icon_pencil().size(12).color(palette.text_muted))
+                    .padding([3, 5])
+                    .style(styles::ghost_button(palette, 5.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::OpenRenameDialog(
+                        entry_id.clone(),
+                        entry_name.clone(),
+                    ))),
+                strings.rename,
+                tooltip::Position::Top,
+                palette,
+            ))
+            .push(with_tooltip(
+                button(icon_archive().size(12).color(palette.text_muted))
+                    .padding([3, 5])
+                    .style(styles::ghost_button(palette, 5.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::ToggleArchive(
+                        entry_id.clone(),
+                    ))),
+                if entry.archived {
+                    strings.tg_unarchive
+                } else {
+                    strings.tg_archive
+                },
+                tooltip::Position::Top,
+                palette,
+            ))
+            .push(with_tooltip(
+                button(icon_trash_2().size(12).color(palette.text_muted))
+                    .padding([3, 5])
+                    .style(styles::ghost_button(palette, 5.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::MoveToTrash(
+                        entry_id.clone(),
+                    ))),
+                strings.move_to_trash,
+                tooltip::Position::Top,
+                palette,
+            ));
+    }
+
+    let footer = row![
+        text(size_txt).size(11).color(palette.text_muted),
+        space::horizontal(),
+        text(date_txt).size(11).color(palette.text_muted),
+    ]
+    .align_y(Center);
+
+    let primary_action = if is_folder {
+        Message::Telegram(TelegramDriveMsg::OpenFolder(full_path))
+    } else {
+        Message::Telegram(TelegramDriveMsg::OpenEntry(entry_id))
+    };
+
+    let card_inner = column![
+        top_row,
+        mouse_area(preview_box).on_press(primary_action),
+        footer,
+        row![space::horizontal(), actions],
+    ]
+    .spacing(8);
+
+    container(card_inner)
+        .width(Length::Fixed(220.0))
+        .padding(10)
+        .style(card_container_style(palette, 14.0))
+        .into()
+}
+
+fn drive_list_row<'a>(
+    entry: &CloudEntry,
+    in_trash: bool,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    let entry_id = entry.id.clone();
+    let name = sanitize_single_line(&entry.name);
+    let is_folder = entry.is_folder();
+    let full_path = entry.full_cloud_path();
+    let (icon, _) = entry_type_icon(entry, 16.0, palette);
+
+    let open_msg = if is_folder {
+        Message::Telegram(TelegramDriveMsg::OpenFolder(full_path))
+    } else {
+        Message::Telegram(TelegramDriveMsg::OpenEntry(entry_id.clone()))
+    };
+
+    let size_txt = if is_folder {
+        "—".to_owned()
+    } else {
+        format_bytes(entry.size_bytes).to_string()
+    };
+
+    let mut r = row![
+        icon,
+        button(
+            text(name.clone())
+                .size(13)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.text_primary),
+        )
+        .padding([2, 6])
+        .style(styles::ghost_button(palette, 6.0))
+        .on_press(open_msg),
+        space::horizontal(),
+        text(size_txt)
+            .size(12)
+            .font(FONT_MONO)
+            .color(palette.text_muted),
+        Space::new().width(Length::Fixed(14.0)),
+        text(format_short_date(entry.uploaded_at))
+            .size(12)
+            .color(palette.text_muted),
+        Space::new().width(Length::Fixed(10.0)),
+    ]
+    .spacing(8)
+    .align_y(Center);
+
+    if in_trash {
+        r = r
+            .push(
+                button(
+                    text(strings.tg_restore)
+                        .size(11)
+                        .color(palette.accent_primary),
+                )
+                .padding([4, 8])
+                .style(styles::ghost_button(palette, 6.0))
+                .on_press(Message::Telegram(TelegramDriveMsg::RestoreFromTrash(
+                    entry_id.clone(),
+                ))),
+            )
+            .push(
+                button(icon_trash_2().size(13).color(palette.status_error))
+                    .padding([4, 6])
+                    .style(styles::ghost_button(palette, 6.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::RequestDeletePermanent(
+                        entry_id, name,
+                    ))),
+            );
+    } else {
+        if !is_folder {
+            r = r.push(
+                button(icon_download().size(14).color(palette.accent_primary))
+                    .padding([4, 6])
+                    .style(styles::ghost_button(palette, 6.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::DownloadEntry(
+                        entry_id.clone(),
+                    ))),
+            );
+        }
+        r = r
+            .push(
+                button(icon_star().size(14).color(if entry.starred {
+                    Color::from_rgb8(0xF5, 0x9E, 0x0B)
+                } else {
+                    palette.text_muted
+                }))
+                .padding([4, 6])
+                .style(styles::ghost_button(palette, 6.0))
+                .on_press(Message::Telegram(TelegramDriveMsg::ToggleStar(
+                    entry_id.clone(),
+                ))),
+            )
+            .push(
+                button(icon_trash_2().size(14).color(palette.text_muted))
+                    .padding([4, 6])
+                    .style(styles::ghost_button(palette, 6.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::MoveToTrash(entry_id))),
+            );
+    }
+
+    container(r)
+        .padding([7, 12])
+        .width(Length::Fill)
+        .style(card_container_style(palette, 10.0))
+        .into()
+}
+
+fn inline_dialog_banner<'a>(
+    dialog: &'a TelegramInlineDialog,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    match dialog {
+        TelegramInlineDialog::NewFolder { name } => {
+            let input = text_input(strings.tg_new_folder, name)
+                .on_input(|v| Message::Telegram(TelegramDriveMsg::DialogInputChanged(v)))
+                .on_submit(Message::Telegram(TelegramDriveMsg::ConfirmInlineDialog))
+                .padding([7, 10])
+                .size(13)
+                .width(Length::Fill)
+                .style(styles::search_input_style(palette));
+            container(
+                row![
+                    icon_folder_plus().size(16).color(palette.accent_primary),
+                    input,
+                    button(text(strings.create).size(12).color(palette.on_accent))
+                        .padding([7, 14])
+                        .style(styles::pill_primary_button(palette))
+                        .on_press(Message::Telegram(TelegramDriveMsg::ConfirmInlineDialog)),
+                    button(text(strings.cancel).size(12).color(palette.text_secondary))
+                        .padding([7, 10])
+                        .style(styles::ghost_button(palette, 8.0))
+                        .on_press(Message::Telegram(TelegramDriveMsg::DismissInlineDialog)),
+                ]
+                .spacing(8)
+                .align_y(Center),
+            )
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(card_container_style(palette, 10.0))
+            .into()
+        }
+        TelegramInlineDialog::Rename { name, .. } => {
+            let input = text_input(strings.rename, name)
+                .on_input(|v| Message::Telegram(TelegramDriveMsg::DialogInputChanged(v)))
+                .on_submit(Message::Telegram(TelegramDriveMsg::ConfirmInlineDialog))
+                .padding([7, 10])
+                .size(13)
+                .width(Length::Fill)
+                .style(styles::search_input_style(palette));
+            container(
+                row![
+                    icon_pencil().size(15).color(palette.accent_primary),
+                    input,
+                    button(text(strings.confirm).size(12).color(palette.on_accent))
+                        .padding([7, 14])
+                        .style(styles::pill_primary_button(palette))
+                        .on_press(Message::Telegram(TelegramDriveMsg::ConfirmInlineDialog)),
+                    button(text(strings.cancel).size(12).color(palette.text_secondary))
+                        .padding([7, 10])
+                        .style(styles::ghost_button(palette, 8.0))
+                        .on_press(Message::Telegram(TelegramDriveMsg::DismissInlineDialog)),
+                ]
+                .spacing(8)
+                .align_y(Center),
+            )
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(card_container_style(palette, 10.0))
+            .into()
+        }
+        TelegramInlineDialog::ManualUpload { path } => {
+            let input = text_input("/caminho/completo/do/arquivo.ext", path)
+                .on_input(|v| Message::Telegram(TelegramDriveMsg::DialogInputChanged(v)))
+                .on_submit(Message::Telegram(TelegramDriveMsg::ConfirmInlineDialog))
+                .padding([7, 10])
+                .size(13)
+                .width(Length::Fill)
+                .style(styles::search_input_style(palette));
+            container(
+                row![
+                    icon_upload().size(15).color(palette.accent_primary),
+                    input,
+                    button(text("Enviar").size(12).color(palette.on_accent))
+                        .padding([7, 14])
+                        .style(styles::pill_primary_button(palette))
+                        .on_press(Message::Telegram(TelegramDriveMsg::ConfirmInlineDialog)),
+                    button(text(strings.cancel).size(12).color(palette.text_secondary))
+                        .padding([7, 10])
+                        .style(styles::ghost_button(palette, 8.0))
+                        .on_press(Message::Telegram(TelegramDriveMsg::DismissInlineDialog)),
+                ]
+                .spacing(8)
+                .align_y(Center),
+            )
+            .padding([10, 12])
+            .width(Length::Fill)
+            .style(card_container_style(palette, 10.0))
+            .into()
+        }
+        TelegramInlineDialog::ConfirmDelete { name, .. } => container(
+            row![
+                icon_trash_2().size(16).color(palette.status_error),
+                text(format!("Excluir permanentemente \"{name}\" do Telegram?"))
+                    .size(12)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_primary),
+                space::horizontal(),
+                button(text(strings.delete_permanent).size(12).color(Color::WHITE))
+                    .padding([7, 12])
+                    .style(move |_, _| button::Style {
+                        background: Some(Background::Color(palette.status_error)),
+                        text_color: Color::WHITE,
+                        border: Border {
+                            radius: 8.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .on_press(Message::Telegram(TelegramDriveMsg::ConfirmDeletePermanent)),
+                button(text(strings.cancel).size(12).color(palette.text_secondary))
+                    .padding([7, 10])
+                    .style(styles::ghost_button(palette, 8.0))
+                    .on_press(Message::Telegram(TelegramDriveMsg::DismissInlineDialog)),
+            ]
+            .spacing(8)
+            .align_y(Center),
+        )
+        .padding([10, 12])
+        .width(Length::Fill)
+        .style(card_container_style(palette, 10.0))
+        .into(),
+    }
+}
+
+fn type_filter_chip<'a>(
+    state: &'a TelegramDriveState,
+    kind: TelegramTypeFilter,
+    label: &'a str,
+    palette: ThemePalette,
+) -> Element<'a, Message> {
+    let active = state.type_filter == kind;
+    let mut r = row![].spacing(5).align_y(Center);
+    if active {
+        r = r.push(icon_check().size(12).color(palette.accent_primary));
+    }
+    r = r.push(
+        text(label)
+            .size(12)
+            .font(if active { FONT_UI_SEMIBOLD } else { FONT_UI })
+            .color(if active {
+                palette.accent_primary
+            } else {
+                palette.text_primary
+            }),
+    );
+    button(r)
+        .padding([5, 12])
+        .style(filter_chip_style(palette, active))
+        .on_press(Message::Telegram(TelegramDriveMsg::SelectTypeFilter(kind)))
+        .into()
+}
+
+fn section_mini_chip<'a>(
+    state: &'a TelegramDriveState,
+    sec: TelegramSection,
+    label: &'a str,
+    palette: ThemePalette,
+) -> Element<'a, Message> {
+    let active = state.section == sec;
+    button(
+        text(label)
+            .size(11)
+            .font(if active { FONT_UI_SEMIBOLD } else { FONT_UI })
+            .color(if active {
+                palette.accent_primary
+            } else {
+                palette.text_secondary
+            }),
+    )
+    .padding([4, 9])
+    .style(filter_chip_style(palette, active))
+    .on_press(Message::Telegram(TelegramDriveMsg::SelectSection(sec)))
+    .into()
+}
+
+fn entry_type_icon<'a>(
+    entry: &CloudEntry,
+    size: f32,
+    palette: ThemePalette,
+) -> (Element<'a, Message>, Color) {
+    if entry.is_folder() {
+        return (
+            icon_folder()
+                .size(size)
+                .color(palette.accent_primary)
+                .into(),
+            palette.accent_primary,
+        );
+    }
+    match classify_entry_type(entry) {
+        TelegramTypeFilter::Images => {
+            let c = Color::from_rgb8(0xE1, 0x1D, 0x48);
+            (icon_image().size(size).color(c).into(), c)
+        }
+        TelegramTypeFilter::Videos => {
+            let c = Color::from_rgb8(0xDC, 0x26, 0x26);
+            (icon_video().size(size).color(c).into(), c)
+        }
+        TelegramTypeFilter::Audio => {
+            let c = Color::from_rgb8(0x7C, 0x3A, 0xED);
+            (icon_music().size(size).color(c).into(), c)
+        }
+        TelegramTypeFilter::Documents => {
+            let c = Color::from_rgb8(0x25, 0x63, 0xEB);
+            (icon_file_text().size(size).color(c).into(), c)
+        }
+        TelegramTypeFilter::All => (
+            icon_file().size(size).color(palette.text_secondary).into(),
+            palette.text_secondary,
+        ),
+    }
+}
+
+fn format_short_date(ts: i64) -> String {
+    DateTime::from_timestamp(ts, 0)
+        .map(|utc| utc.with_timezone(&Local).format("%d/%m/%Y").to_string())
+        .unwrap_or_else(|| "—".to_owned())
+}
+
+fn truncate_label(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{collected}…")
+    } else {
+        collected
+    }
+}
+
+fn error_pill<'a>(msg: &str, palette: ThemePalette) -> Element<'a, Message> {
+    container(text(msg.to_owned()).size(12).color(palette.status_error))
+        .padding([8, 12])
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color {
+                a: 0.12,
+                ..palette.status_error
+            })),
+            border: Border {
+                color: palette.status_error,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn status_badge<'a>(label: &str, color: Color, _palette: ThemePalette) -> Element<'a, Message> {
+    container(text(label.to_owned()).size(11).font(FONT_MONO).color(color))
+        .padding([4, 10])
+        .style(move |_| container::Style {
+            background: Some(Background::Color(Color { a: 0.12, ..color })),
+            border: Border {
+                color: Color { a: 0.4, ..color },
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Canvas nativo Iced para desenhar o QR Code de login do Telegram com nitidez perfeita.
+struct QrCanvas {
+    payload: QrLoginPayload,
+}
+
+impl canvas::Program<Message> for QrCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        _theme: &iced::Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        frame.fill_rectangle(Point::ORIGIN, bounds.size(), Color::WHITE);
+
+        let n = self.payload.width;
+        if n == 0 {
+            return vec![frame.into_geometry()];
+        }
+        let side = bounds.width.min(bounds.height);
+        let cell = side / n as f32;
+        let offset_x = (bounds.width - side) * 0.5;
+        let offset_y = (bounds.height - side) * 0.5;
+
+        for y in 0..n {
+            for x in 0..n {
+                if self
+                    .payload
+                    .modules
+                    .get(y * n + x)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    let rect = Path::rectangle(
+                        Point::new(offset_x + x as f32 * cell, offset_y + y as f32 * cell),
+                        Size::new(cell.ceil(), cell.ceil()),
+                    );
+                    frame.fill(&rect, Color::from_rgb8(0x0F, 0x17, 0x2A));
+                }
+            }
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+fn card_container_style(
+    palette: ThemePalette,
+    radius: f32,
+) -> impl Fn(&iced::Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(palette.surface_lowest)),
+        border: Border {
+            color: palette.border,
+            width: 1.0,
+            radius: radius.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn drive_surface_card_style(palette: ThemePalette) -> impl Fn(&iced::Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(palette.surface_lowest)),
+        border: Border {
+            color: palette.border,
+            width: 1.0,
+            radius: 16.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn new_drive_button_style(
+    palette: ThemePalette,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let bg = match status {
+            button::Status::Hovered => palette.surface_high,
+            _ => palette.surface_lowest,
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: palette.text_primary,
+            border: Border {
+                color: palette.border,
+                width: 1.0,
+                radius: 14.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.08),
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 6.0,
+            },
+            ..Default::default()
+        }
+    }
+}
+
+fn drive_nav_pill_style(
+    palette: ThemePalette,
+    active: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let bg = if active {
+            Some(Background::Color(Color {
+                a: 0.16,
+                ..palette.accent_primary
+            }))
+        } else if matches!(status, button::Status::Hovered) {
+            Some(Background::Color(palette.surface_high))
+        } else {
+            None
+        };
+        button::Style {
+            background: bg,
+            text_color: if active {
+                palette.accent_primary
+            } else {
+                palette.text_primary
+            },
+            border: Border {
+                radius: 999.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+}
+
+fn filter_chip_style(
+    palette: ThemePalette,
+    active: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let bg = if active {
+            Color {
+                a: 0.16,
+                ..palette.accent_primary
+            }
+        } else if matches!(status, button::Status::Hovered) {
+            palette.surface_high
+        } else {
+            palette.surface_lowest
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: if active {
+                palette.accent_primary
+            } else {
+                palette.text_primary
+            },
+            border: Border {
+                color: if active {
+                    Color {
+                        a: 0.45,
+                        ..palette.accent_primary
+                    }
+                } else {
+                    palette.border
+                },
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+fn search_pill_style(palette: ThemePalette) -> impl Fn(&iced::Theme) -> container::Style {
+    move |_| container::Style {
+        background: Some(Background::Color(palette.canvas)),
+        border: Border {
+            color: palette.border,
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn borderless_input_style(
+    palette: ThemePalette,
+) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style {
+    move |_, _| text_input::Style {
+        background: Background::Color(Color::TRANSPARENT),
+        border: Border::default(),
+        icon: palette.text_muted,
+        placeholder: palette.text_muted,
+        value: palette.text_primary,
+        selection: Color {
+            a: 0.3,
+            ..palette.accent_primary
+        },
+    }
+}

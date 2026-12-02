@@ -9,9 +9,9 @@ use iced::widget::{
 };
 use iced::{Element, Length, Padding};
 use lucide_icons::iced::{
-    icon_arrow_up_from_line, icon_chevron_down, icon_chevron_right, icon_clock, icon_database,
-    icon_disc_3, icon_download, icon_file_text, icon_folder, icon_hard_drive, icon_home,
-    icon_image, icon_monitor, icon_music, icon_panel_left, icon_plug, icon_refresh_cw,
+    icon_arrow_up_from_line, icon_chevron_down, icon_chevron_right, icon_clock, icon_cloud,
+    icon_database, icon_disc_3, icon_download, icon_file_text, icon_folder, icon_hard_drive,
+    icon_home, icon_image, icon_monitor, icon_music, icon_panel_left, icon_plug, icon_refresh_cw,
     icon_settings, icon_star, icon_trash_2, icon_video,
 };
 
@@ -345,6 +345,29 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
         }
     }
     sections = sections.push(quick_col);
+
+    // Seção Nuvem — Vagnarok Telegram Drive (`telegram://drive/`)
+    if !collapsed {
+        sections = sections.push(section_header(strings.tg_cloud_section, palette));
+    }
+    let tg_path = std::path::PathBuf::from(fm_core::VIRTUAL_TELEGRAM_DRIVE_PATH);
+    let tg_active = app
+        .current_tab()
+        .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path));
+    let cloud_col = column![sidebar_btn_owned(
+        icon_cloud().size(16).color(palette.accent_primary).into(),
+        strings.tg_drive_title.to_owned(),
+        collapsed,
+        tg_active,
+        palette,
+        Message::SelectSidebar(SidebarTarget::TelegramDrive),
+        Some(Message::OpenSidebarContextMenu {
+            path: tg_path,
+            is_favorite: false,
+        }),
+    )]
+    .spacing(4);
+    sections = sections.push(cloud_col);
 
     if !app.drives.is_empty() {
         if !collapsed {

@@ -161,6 +161,54 @@ pub struct Strings {
     pub vault_metadata_hidden: &'static str,
     pub vault_props_locked_notice: &'static str,
     pub vault_ram_session_note: &'static str,
+    pub tg_drive_title: &'static str,
+    pub tg_cloud_section: &'static str,
+    pub tg_new_btn: &'static str,
+    pub tg_my_drive: &'static str,
+    pub tg_recent: &'static str,
+    pub tg_starred: &'static str,
+    pub tg_archived: &'static str,
+    pub tg_trash: &'static str,
+    pub tg_backups: &'static str,
+    pub tg_storage_label: &'static str,
+    pub tg_storage_sub: &'static str,
+    pub tg_used_of_unlimited: &'static str,
+    pub tg_search_placeholder: &'static str,
+    pub tg_filter_all: &'static str,
+    pub tg_filter_docs: &'static str,
+    pub tg_filter_images: &'static str,
+    pub tg_filter_videos: &'static str,
+    pub tg_filter_audio: &'static str,
+    pub tg_filter_any_time: &'static str,
+    pub tg_filter_any_size: &'static str,
+    pub tg_upload_file: &'static str,
+    pub tg_new_folder: &'static str,
+    pub tg_download: &'static str,
+    pub tg_open: &'static str,
+    pub tg_star: &'static str,
+    pub tg_unstar: &'static str,
+    pub tg_archive: &'static str,
+    pub tg_unarchive: &'static str,
+    pub tg_restore: &'static str,
+    pub tg_empty_trash: &'static str,
+    pub tg_setup_title: &'static str,
+    pub tg_setup_subtitle: &'static str,
+    pub tg_open_my_telegram: &'static str,
+    pub tg_save_credentials: &'static str,
+    pub tg_change_credentials: &'static str,
+    pub tg_login_title: &'static str,
+    pub tg_login_qr_tab: &'static str,
+    pub tg_login_phone_tab: &'static str,
+    pub tg_login_qr_hint: &'static str,
+    pub tg_login_phone_placeholder: &'static str,
+    pub tg_login_send_code: &'static str,
+    pub tg_login_code_placeholder: &'static str,
+    pub tg_login_verify: &'static str,
+    pub tg_login_2fa_placeholder: &'static str,
+    pub tg_sign_out: &'static str,
+    pub tg_refresh: &'static str,
+    pub tg_empty_state: &'static str,
+    pub tg_backups_soon: &'static str,
     pub searching: &'static str,
     pub computing_hash: &'static str,
     pub new_folder: &'static str,
@@ -976,6 +1024,54 @@ impl Strings {
         let vault_metadata_hidden = resolve("vault-metadata-hidden");
         let vault_props_locked_notice = resolve("vault-props-locked-notice");
         let vault_ram_session_note = resolve("vault-ram-session-note");
+        let tg_drive_title = resolve("tg-drive-title");
+        let tg_cloud_section = resolve("tg-cloud-section");
+        let tg_new_btn = resolve("tg-new-btn");
+        let tg_my_drive = resolve("tg-my-drive");
+        let tg_recent = resolve("tg-recent");
+        let tg_starred = resolve("tg-starred");
+        let tg_archived = resolve("tg-archived");
+        let tg_trash = resolve("tg-trash");
+        let tg_backups = resolve("tg-backups");
+        let tg_storage_label = resolve("tg-storage-label");
+        let tg_storage_sub = resolve("tg-storage-sub");
+        let tg_used_of_unlimited = resolve("tg-used-of-unlimited");
+        let tg_search_placeholder = resolve("tg-search-placeholder");
+        let tg_filter_all = resolve("tg-filter-all");
+        let tg_filter_docs = resolve("tg-filter-docs");
+        let tg_filter_images = resolve("tg-filter-images");
+        let tg_filter_videos = resolve("tg-filter-videos");
+        let tg_filter_audio = resolve("tg-filter-audio");
+        let tg_filter_any_time = resolve("tg-filter-any-time");
+        let tg_filter_any_size = resolve("tg-filter-any-size");
+        let tg_upload_file = resolve("tg-upload-file");
+        let tg_new_folder = resolve("tg-new-folder");
+        let tg_download = resolve("tg-download");
+        let tg_open = resolve("tg-open");
+        let tg_star = resolve("tg-star");
+        let tg_unstar = resolve("tg-unstar");
+        let tg_archive = resolve("tg-archive");
+        let tg_unarchive = resolve("tg-unarchive");
+        let tg_restore = resolve("tg-restore");
+        let tg_empty_trash = resolve("tg-empty-trash");
+        let tg_setup_title = resolve("tg-setup-title");
+        let tg_setup_subtitle = resolve("tg-setup-subtitle");
+        let tg_open_my_telegram = resolve("tg-open-my-telegram");
+        let tg_save_credentials = resolve("tg-save-credentials");
+        let tg_change_credentials = resolve("tg-change-credentials");
+        let tg_login_title = resolve("tg-login-title");
+        let tg_login_qr_tab = resolve("tg-login-qr-tab");
+        let tg_login_phone_tab = resolve("tg-login-phone-tab");
+        let tg_login_qr_hint = resolve("tg-login-qr-hint");
+        let tg_login_phone_placeholder = resolve("tg-login-phone-placeholder");
+        let tg_login_send_code = resolve("tg-login-send-code");
+        let tg_login_code_placeholder = resolve("tg-login-code-placeholder");
+        let tg_login_verify = resolve("tg-login-verify");
+        let tg_login_2fa_placeholder = resolve("tg-login-2fa-placeholder");
+        let tg_sign_out = resolve("tg-sign-out");
+        let tg_refresh = resolve("tg-refresh");
+        let tg_empty_state = resolve("tg-empty-state");
+        let tg_backups_soon = resolve("tg-backups-soon");
         let searching = resolve("searching");
         let computing_hash = resolve("computing-hash");
         let new_folder = resolve("new-folder");
@@ -1560,6 +1656,54 @@ impl Strings {
             vault_metadata_hidden,
             vault_props_locked_notice,
             vault_ram_session_note,
+            tg_drive_title,
+            tg_cloud_section,
+            tg_new_btn,
+            tg_my_drive,
+            tg_recent,
+            tg_starred,
+            tg_archived,
+            tg_trash,
+            tg_backups,
+            tg_storage_label,
+            tg_storage_sub,
+            tg_used_of_unlimited,
+            tg_search_placeholder,
+            tg_filter_all,
+            tg_filter_docs,
+            tg_filter_images,
+            tg_filter_videos,
+            tg_filter_audio,
+            tg_filter_any_time,
+            tg_filter_any_size,
+            tg_upload_file,
+            tg_new_folder,
+            tg_download,
+            tg_open,
+            tg_star,
+            tg_unstar,
+            tg_archive,
+            tg_unarchive,
+            tg_restore,
+            tg_empty_trash,
+            tg_setup_title,
+            tg_setup_subtitle,
+            tg_open_my_telegram,
+            tg_save_credentials,
+            tg_change_credentials,
+            tg_login_title,
+            tg_login_qr_tab,
+            tg_login_phone_tab,
+            tg_login_qr_hint,
+            tg_login_phone_placeholder,
+            tg_login_send_code,
+            tg_login_code_placeholder,
+            tg_login_verify,
+            tg_login_2fa_placeholder,
+            tg_sign_out,
+            tg_refresh,
+            tg_empty_state,
+            tg_backups_soon,
             searching,
             computing_hash,
             new_folder,

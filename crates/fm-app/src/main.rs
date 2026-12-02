@@ -7,6 +7,7 @@ mod command_palette;
 mod disk_analyzer;
 mod duplicate_finder;
 mod quick_jump;
+mod telegram_drive;
 mod updater;
 mod views;
 
@@ -20,7 +21,7 @@ fn main() -> iced::Result {
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
                 tracing_subscriber::EnvFilter::new(
-                    "warn,fm_app=info,fm_fs=info,fm_index=info,fm_telemetry=info,fm_preview=info",
+                    "warn,fm_app=info,fm_fs=info,fm_index=info,fm_telemetry=info,fm_preview=info,fm_telegram=info",
                 )
             }),
         )

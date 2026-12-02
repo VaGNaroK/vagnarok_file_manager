@@ -25,6 +25,12 @@ pub const VIRTUAL_TRASH_PATH: &str = "trash://";
 /// Caminho virtual usado para representar a visão de Arquivos Recentes.
 pub const VIRTUAL_RECENT_PATH: &str = "recent://";
 
+/// Prefixo de esquema virtual do Vagnarok Telegram Drive (`telegram://drive/`, `telegram://starred`, etc.).
+pub const VIRTUAL_TELEGRAM_SCHEME: &str = "telegram://";
+
+/// Caminho virtual padrão da raiz do Vagnarok Telegram Drive.
+pub const VIRTUAL_TELEGRAM_DRIVE_PATH: &str = "telegram://drive/";
+
 /// Indica se `path` aponta para a raiz virtual da Lixeira.
 pub fn is_virtual_trash_path(path: &Path) -> bool {
     path == Path::new(VIRTUAL_TRASH_PATH)
@@ -33,6 +39,11 @@ pub fn is_virtual_trash_path(path: &Path) -> bool {
 /// Indica se `path` aponta para a visão virtual de Arquivos Recentes.
 pub fn is_virtual_recent_path(path: &Path) -> bool {
     path == Path::new(VIRTUAL_RECENT_PATH)
+}
+
+/// Indica se `path` pertence ao Vagnarok Telegram Drive (`telegram://...`).
+pub fn is_virtual_telegram_path(path: &Path) -> bool {
+    path.to_string_lossy().starts_with(VIRTUAL_TELEGRAM_SCHEME)
 }
 
 /// Indica se `path` é um diretório virtual somente leitura (`trash://` ou `recent://`).

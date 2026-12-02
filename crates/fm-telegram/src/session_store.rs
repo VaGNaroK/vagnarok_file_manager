@@ -1,0 +1,511 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use directories::ProjectDirs;
+use grammers_session::types::{
+    ChannelState, DcOption, PeerId, PeerInfo, UpdateState, UpdatesState,
+};
+use grammers_session::{BoxFuture, Session, SessionData};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
+
+use crate::error::TelegramError;
+use crate::types::TelegramCredentials;
+
+const ENVELOPE_MAGIC: &[u8; 4] = b"VTG1";
+const NONCE_LEN: usize = 24;
+const KEY_LEN: usize = 32;
+
+/// Caminhos persistentes locais (multiplataforma Linux/Windows) do Vagnarok Telegram Drive.
+#[derive(Debug, Clone)]
+pub struct TelegramStoragePaths {
+    pub root_dir: PathBuf,
+    pub key_file: PathBuf,
+    pub credentials_file: PathBuf,
+    pub session_file: PathBuf,
+    pub cache_db_file: PathBuf,
+    pub preview_cache_dir: PathBuf,
+}
+
+impl TelegramStoragePaths {
+    /// Resolve o diretório de dados padrão do SO (`~/.local/share/vagnarok-file-manager/telegram`
+    /// no Linux; `%LOCALAPPDATA%\vagnarok-file-manager\telegram` no Windows).
+    pub fn default_paths() -> Result<Self, TelegramError> {
+        let proj =
+            ProjectDirs::from("dev", "vagnarok", "vagnarok-file-manager").ok_or_else(|| {
+                TelegramError::Io {
+                    path: PathBuf::from("."),
+                    message: "não foi possível resolver o diretório de dados do usuário".to_owned(),
+                }
+            })?;
+        Ok(Self::from_root(proj.data_local_dir().join("telegram")))
+    }
+
+    /// Constrói caminhos sob um diretório específico (ideal para testes isolados).
+    pub fn from_root(root_dir: PathBuf) -> Self {
+        Self {
+            key_file: root_dir.join(".device.key"),
+            credentials_file: root_dir.join("credentials.enc"),
+            session_file: root_dir.join("session.enc"),
+            cache_db_file: root_dir.join("telegram_cache.redb"),
+            preview_cache_dir: root_dir.join("preview_cache"),
+            root_dir,
+        }
+    }
+
+    pub fn ensure_dirs(&self) -> Result<(), TelegramError> {
+        fs::create_dir_all(&self.root_dir).map_err(|e| TelegramError::Io {
+            path: self.root_dir.clone(),
+            message: e.to_string(),
+        })?;
+        restrict_dir_permissions(&self.root_dir);
+        fs::create_dir_all(&self.preview_cache_dir).map_err(|e| TelegramError::Io {
+            path: self.preview_cache_dir.clone(),
+            message: e.to_string(),
+        })?;
+        Ok(())
+    }
+
+    /// Carrega ou cria a chave simétrica local de 32 bytes usada para cifrar sessão e credenciais.
+    fn load_or_create_device_key(&self) -> Result<[u8; KEY_LEN], TelegramError> {
+        self.ensure_dirs()?;
+        if self.key_file.exists() {
+            let bytes = fs::read(&self.key_file).map_err(|e| TelegramError::Io {
+                path: self.key_file.clone(),
+                message: e.to_string(),
+            })?;
+            if bytes.len() == KEY_LEN {
+                let mut key = [0u8; KEY_LEN];
+                key.copy_from_slice(&bytes);
+                return Ok(key);
+            }
+        }
+        let mut key = [0u8; KEY_LEN];
+        rand::rng().fill_bytes(&mut key);
+        write_atomic_restricted(&self.key_file, &key)?;
+        Ok(key)
+    }
+
+    /// Persiste credenciais (`api_id` / `api_hash`) cifradas em disco.
+    pub fn save_credentials(&self, creds: &TelegramCredentials) -> Result<(), TelegramError> {
+        creds
+            .validate()
+            .map_err(TelegramError::InvalidCredentials)?;
+        let json = serde_json::to_vec(creds)
+            .map_err(|e| TelegramError::Crypto(format!("falha ao serializar credenciais: {e}")))?;
+        let mut key = self.load_or_create_device_key()?;
+        let encrypted = encrypt_blob(&key, &json);
+        key.zeroize();
+        let encrypted = encrypted?;
+        write_atomic_restricted(&self.credentials_file, &encrypted)
+    }
+
+    /// Carrega credenciais cifradas do disco, se existirem.
+    pub fn load_credentials(&self) -> Result<Option<TelegramCredentials>, TelegramError> {
+        if !self.credentials_file.exists() {
+            return Ok(None);
+        }
+        let blob = fs::read(&self.credentials_file).map_err(|e| TelegramError::Io {
+            path: self.credentials_file.clone(),
+            message: e.to_string(),
+        })?;
+        let mut key = self.load_or_create_device_key()?;
+        let plain = decrypt_blob(&key, &blob);
+        key.zeroize();
+        let mut plain = plain?;
+        let creds: TelegramCredentials = serde_json::from_slice(&plain)
+            .map_err(|e| TelegramError::Crypto(format!("credenciais corrompidas: {e}")))?;
+        plain.zeroize();
+        Ok(Some(creds))
+    }
+
+    /// Remove credenciais e sessão salvas.
+    pub fn clear_credentials(&self) -> Result<(), TelegramError> {
+        remove_if_exists(&self.credentials_file)?;
+        remove_if_exists(&self.session_file)?;
+        Ok(())
+    }
+
+    /// Remove apenas a sessão MTProto (mantendo `api_id`/`api_hash`).
+    pub fn clear_session(&self) -> Result<(), TelegramError> {
+        remove_if_exists(&self.session_file)
+    }
+}
+
+fn encrypt_blob(key: &[u8; KEY_LEN], plaintext: &[u8]) -> Result<Vec<u8>, TelegramError> {
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let mut nonce_bytes = [0u8; NONCE_LEN];
+    rand::rng().fill_bytes(&mut nonce_bytes);
+    let nonce = XNonce::from_slice(&nonce_bytes);
+    let ciphertext = cipher
+        .encrypt(nonce, plaintext)
+        .map_err(|e| TelegramError::Crypto(format!("falha ao cifrar dados locais: {e}")))?;
+    let mut out = Vec::with_capacity(ENVELOPE_MAGIC.len() + NONCE_LEN + ciphertext.len());
+    out.extend_from_slice(ENVELOPE_MAGIC);
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&ciphertext);
+    Ok(out)
+}
+
+fn decrypt_blob(key: &[u8; KEY_LEN], blob: &[u8]) -> Result<Vec<u8>, TelegramError> {
+    if blob.len() < ENVELOPE_MAGIC.len() + NONCE_LEN + 16 || &blob[..4] != ENVELOPE_MAGIC {
+        return Err(TelegramError::Crypto(
+            "formato de envelope cifrado inválido".to_owned(),
+        ));
+    }
+    let nonce = XNonce::from_slice(&blob[4..4 + NONCE_LEN]);
+    let ciphertext = &blob[4 + NONCE_LEN..];
+    let cipher = XChaCha20Poly1305::new(key.into());
+    cipher
+        .decrypt(nonce, ciphertext)
+        .map_err(|_| TelegramError::Crypto("falha ao autenticar/decifrar dados locais".to_owned()))
+}
+
+fn write_atomic_restricted(path: &Path, data: &[u8]) -> Result<(), TelegramError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| TelegramError::Io {
+            path: parent.to_path_buf(),
+            message: e.to_string(),
+        })?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, data).map_err(|e| TelegramError::Io {
+        path: tmp.clone(),
+        message: e.to_string(),
+    })?;
+    restrict_file_permissions(&tmp);
+
+    // No Windows, `fs::rename` falha se o destino já existir; remove antes de mover.
+    #[cfg(windows)]
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+
+    fs::rename(&tmp, path).map_err(|e| TelegramError::Io {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    restrict_file_permissions(path);
+    Ok(())
+}
+
+fn remove_if_exists(path: &Path) -> Result<(), TelegramError> {
+    if path.exists() {
+        fs::remove_file(path).map_err(|e| TelegramError::Io {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn restrict_file_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn restrict_file_permissions(_path: &Path) {}
+
+#[cfg(unix)]
+fn restrict_dir_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn restrict_dir_permissions(_path: &Path) {}
+
+/// Espelho serializável de `grammers_session::SessionData` em 100% Rust puro (zero SQLite/C).
+#[derive(Serialize, Deserialize)]
+struct PersistedSessionData {
+    home_dc: i32,
+    dc_options: Vec<DcOption>,
+    peer_infos: Vec<PeerInfo>,
+    updates_state: UpdatesState,
+}
+
+impl From<&SessionData> for PersistedSessionData {
+    fn from(data: &SessionData) -> Self {
+        Self {
+            home_dc: data.home_dc,
+            dc_options: data.dc_options.values().cloned().collect(),
+            peer_infos: data.peer_infos.values().cloned().collect(),
+            updates_state: data.updates_state.clone(),
+        }
+    }
+}
+
+impl From<PersistedSessionData> for SessionData {
+    fn from(p: PersistedSessionData) -> Self {
+        let mut defaults = SessionData {
+            home_dc: p.home_dc,
+            peer_infos: p
+                .peer_infos
+                .into_iter()
+                .map(|peer| (peer.id(), peer))
+                .collect::<HashMap<PeerId, PeerInfo>>(),
+            updates_state: p.updates_state,
+            ..SessionData::default()
+        };
+        for dc in p.dc_options {
+            defaults.dc_options.insert(dc.id, dc);
+        }
+        defaults
+    }
+}
+
+/// Erro interno da trait `grammers_session::Session`.
+#[derive(Debug, thiserror::Error)]
+pub enum EncryptedSessionError {
+    #[error("lock da sessão corrompido")]
+    Poisoned,
+    #[error("{0}")]
+    Storage(String),
+}
+
+/// Implementação 100% Rust puro da trait `grammers_session::Session`,
+/// persistindo chaves de autorização e peers cifrados com `XChaCha20-Poly1305`.
+pub struct EncryptedFileSession {
+    paths: TelegramStoragePaths,
+    data: Mutex<SessionData>,
+}
+
+impl EncryptedFileSession {
+    /// Carrega a sessão cifrada existente ou inicializa uma nova vazia.
+    pub fn load_or_create(paths: TelegramStoragePaths) -> Result<Self, TelegramError> {
+        let session_data = if paths.session_file.exists() {
+            let blob = fs::read(&paths.session_file).map_err(|e| TelegramError::Io {
+                path: paths.session_file.clone(),
+                message: e.to_string(),
+            })?;
+            let mut key = paths.load_or_create_device_key()?;
+            let plain_res = decrypt_blob(&key, &blob);
+            key.zeroize();
+            match plain_res {
+                Ok(mut plain) => {
+                    let parsed = serde_json::from_slice::<PersistedSessionData>(&plain)
+                        .map(SessionData::from)
+                        .unwrap_or_default();
+                    plain.zeroize();
+                    parsed
+                }
+                Err(err) => {
+                    tracing::warn!("sessão Telegram local corrompida, iniciando nova: {err}");
+                    SessionData::default()
+                }
+            }
+        } else {
+            SessionData::default()
+        };
+
+        Ok(Self {
+            paths,
+            data: Mutex::new(session_data),
+        })
+    }
+
+    /// Persiste o estado atual da sessão cifrado em disco (escrita atômica).
+    pub fn persist(&self) -> Result<(), TelegramError> {
+        let snapshot = {
+            let guard = self
+                .data
+                .lock()
+                .map_err(|_| TelegramError::Crypto("lock da sessão corrompido".to_owned()))?;
+            PersistedSessionData::from(&*guard)
+        };
+        let mut json = serde_json::to_vec(&snapshot)
+            .map_err(|e| TelegramError::Crypto(format!("falha ao serializar sessão: {e}")))?;
+        let mut key = self.paths.load_or_create_device_key()?;
+        let encrypted = encrypt_blob(&key, &json);
+        key.zeroize();
+        json.zeroize();
+        let encrypted = encrypted?;
+        write_atomic_restricted(&self.paths.session_file, &encrypted)
+    }
+
+    /// Zera a sessão em memória e remove o arquivo de sessão em disco.
+    pub fn reset(&self) -> Result<(), TelegramError> {
+        if let Ok(mut guard) = self.data.lock() {
+            *guard = SessionData::default();
+        }
+        self.paths.clear_session()
+    }
+}
+
+impl Session for EncryptedFileSession {
+    type Error = EncryptedSessionError;
+
+    fn home_dc_id(&self) -> Result<i32, Self::Error> {
+        let guard = self
+            .data
+            .lock()
+            .map_err(|_| EncryptedSessionError::Poisoned)?;
+        Ok(guard.home_dc)
+    }
+
+    fn set_home_dc_id(&self, dc_id: i32) -> BoxFuture<'_, Result<(), Self::Error>> {
+        Box::pin(async move {
+            {
+                let mut guard = self
+                    .data
+                    .lock()
+                    .map_err(|_| EncryptedSessionError::Poisoned)?;
+                guard.home_dc = dc_id;
+            }
+            if let Err(err) = self.persist() {
+                tracing::warn!("falha ao persistir home_dc_id da sessão Telegram: {err}");
+            }
+            Ok(())
+        })
+    }
+
+    fn dc_option(&self, dc_id: i32) -> Result<Option<DcOption>, Self::Error> {
+        let guard = self
+            .data
+            .lock()
+            .map_err(|_| EncryptedSessionError::Poisoned)?;
+        Ok(guard.dc_options.get(&dc_id).cloned())
+    }
+
+    fn set_dc_option(&self, dc_option: &DcOption) -> BoxFuture<'_, Result<(), Self::Error>> {
+        let dc_option = dc_option.clone();
+        Box::pin(async move {
+            let should_persist = {
+                let mut guard = self
+                    .data
+                    .lock()
+                    .map_err(|_| EncryptedSessionError::Poisoned)?;
+                let changed = guard.dc_options.get(&dc_option.id) != Some(&dc_option);
+                guard.dc_options.insert(dc_option.id, dc_option);
+                changed
+            };
+            if should_persist && let Err(err) = self.persist() {
+                tracing::warn!("falha ao persistir dc_option da sessão Telegram: {err}");
+            }
+            Ok(())
+        })
+    }
+
+    fn peer(&self, peer: PeerId) -> BoxFuture<'_, Result<Option<PeerInfo>, Self::Error>> {
+        Box::pin(async move {
+            let guard = self
+                .data
+                .lock()
+                .map_err(|_| EncryptedSessionError::Poisoned)?;
+            Ok(guard.peer_infos.get(&peer).cloned())
+        })
+    }
+
+    fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, Result<(), Self::Error>> {
+        Box::pin(async move {
+            {
+                let mut guard = self
+                    .data
+                    .lock()
+                    .map_err(|_| EncryptedSessionError::Poisoned)?;
+                guard
+                    .peer_infos
+                    .entry(peer.id())
+                    .or_insert_with(|| peer.clone())
+                    .extend_info(&peer);
+            }
+            let _ = self.persist();
+            Ok(())
+        })
+    }
+
+    fn updates_state(&self) -> BoxFuture<'_, Result<UpdatesState, Self::Error>> {
+        Box::pin(async move {
+            let guard = self
+                .data
+                .lock()
+                .map_err(|_| EncryptedSessionError::Poisoned)?;
+            Ok(guard.updates_state.clone())
+        })
+    }
+
+    fn set_update_state(&self, update: UpdateState) -> BoxFuture<'_, Result<(), Self::Error>> {
+        Box::pin(async move {
+            {
+                let mut guard = self
+                    .data
+                    .lock()
+                    .map_err(|_| EncryptedSessionError::Poisoned)?;
+                match update {
+                    UpdateState::All(updates_state) => {
+                        guard.updates_state = updates_state;
+                    }
+                    UpdateState::Primary { pts, date, seq } => {
+                        guard.updates_state.pts = pts;
+                        guard.updates_state.date = date;
+                        guard.updates_state.seq = seq;
+                    }
+                    UpdateState::Secondary { qts } => {
+                        guard.updates_state.qts = qts;
+                    }
+                    UpdateState::Channel { id, pts } => {
+                        guard.updates_state.channels.retain(|c| c.id != id);
+                        guard.updates_state.channels.push(ChannelState { id, pts });
+                    }
+                }
+            }
+            let _ = self.persist();
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_encrypted_credentials_and_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = TelegramStoragePaths::from_root(dir.path().to_path_buf());
+
+        let creds = TelegramCredentials {
+            api_id: 123456,
+            api_hash: "0123456789abcdef0123456789abcdef".to_owned(),
+        };
+        paths.save_credentials(&creds).expect("save creds");
+
+        // Garante que o arquivo em disco não contém o api_hash em texto puro.
+        let raw = fs::read(&paths.credentials_file).expect("read raw");
+        assert!(!String::from_utf8_lossy(&raw).contains("0123456789abcdef"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&paths.credentials_file)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let loaded = paths
+            .load_credentials()
+            .expect("load creds")
+            .expect("present");
+        assert_eq!(loaded, creds);
+
+        let session = EncryptedFileSession::load_or_create(paths.clone()).expect("session");
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        rt.block_on(async {
+            session.set_home_dc_id(4).await.expect("set dc");
+        });
+        session.persist().expect("persist");
+
+        let reloaded = EncryptedFileSession::load_or_create(paths).expect("reloaded");
+        assert_eq!(reloaded.home_dc_id().expect("home dc"), 4);
+    }
+}

@@ -10,11 +10,13 @@ name = "vagnarok-file-manager"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
 compact_str.workspace = true
 fm-core.workspace = true
 fm-fs.workspace = true
 fm-index.workspace = true
 fm-preview.workspace = true
+fm-telegram.workspace = true
 fm-telemetry.workspace = true
 fm-theme.workspace = true
 iced.workspace = true
