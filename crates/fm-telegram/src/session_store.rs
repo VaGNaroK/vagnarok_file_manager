@@ -151,7 +151,11 @@ impl TelegramStoragePaths {
     }
 }
 
-/// Lê credenciais padrão do aplicativo via variáveis de ambiente (runtime ou build-time).
+/// Lê credenciais padrão do aplicativo via variáveis de ambiente (runtime ou build-time),
+/// com fallback temporário de desenvolvimento (base64 em memória) para testes imediatos de QR Code.
+///
+/// TODO(release): substituir o fallback de dev pelas credenciais oficiais do Vagnarok File Manager
+/// (`VAGNAROK_TELEGRAM_API_ID` / `VAGNAROK_TELEGRAM_API_HASH`) antes da release pública.
 pub fn load_env_or_build_credentials() -> Option<TelegramCredentials> {
     let runtime_id = std::env::var("VAGNAROK_TELEGRAM_API_ID").ok();
     let runtime_hash = std::env::var("VAGNAROK_TELEGRAM_API_HASH").ok();
@@ -167,13 +171,37 @@ pub fn load_env_or_build_credentials() -> Option<TelegramCredentials> {
         }
     }
 
-    let build_id = option_env!("VAGNAROK_TELEGRAM_API_ID")?;
-    let build_hash = option_env!("VAGNAROK_TELEGRAM_API_HASH")?;
-    let api_id = build_id.trim().parse::<i32>().ok()?;
-    let creds = TelegramCredentials {
-        api_id,
-        api_hash: build_hash.trim().to_owned(),
-    };
+    if let (Some(build_id), Some(build_hash)) = (
+        option_env!("VAGNAROK_TELEGRAM_API_ID"),
+        option_env!("VAGNAROK_TELEGRAM_API_HASH"),
+    ) && let Ok(api_id) = build_id.trim().parse::<i32>()
+    {
+        let creds = TelegramCredentials {
+            api_id,
+            api_hash: build_hash.trim().to_owned(),
+        };
+        if creds.validate().is_ok() {
+            return Some(creds);
+        }
+    }
+
+    // Fallback temporário de desenvolvimento (TeleDrive GPLv3 dev credentials, decodificadas apenas em RAM).
+    use base64::Engine as _;
+    const DEV_ID_B64: &str = "MzAwNjEwNDU=";
+    const DEV_HASH_B64: &str = "NDU3ZjE0YmQ0ZTc0ZWEyMzVhOWM3MjYyNzkyY2FiMTU=";
+    let id_bytes = base64::engine::general_purpose::STANDARD
+        .decode(DEV_ID_B64)
+        .ok()?;
+    let hash_bytes = base64::engine::general_purpose::STANDARD
+        .decode(DEV_HASH_B64)
+        .ok()?;
+    let api_id = std::str::from_utf8(&id_bytes)
+        .ok()?
+        .trim()
+        .parse::<i32>()
+        .ok()?;
+    let api_hash = String::from_utf8(hash_bytes).ok()?;
+    let creds = TelegramCredentials { api_id, api_hash };
     creds.validate().ok()?;
     Some(creds)
 }
