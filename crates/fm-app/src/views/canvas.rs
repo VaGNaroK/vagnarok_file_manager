@@ -261,7 +261,9 @@ fn split_pane_panel<'a>(
 
     let header = split_pane_header(pane, tab, is_active, palette, strings);
     let body_content = if fm_core::is_virtual_telegram_path(&tab.current_path) {
-        crate::views::telegram_drive::view(app, palette, strings)
+        mouse_area(crate::views::telegram_drive::view(app, palette, strings))
+            .on_press(Message::FocusSplitPane(pane))
+            .into()
     } else {
         pane_body(app, pane, tab, palette, strings)
     };

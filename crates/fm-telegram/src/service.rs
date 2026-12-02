@@ -523,9 +523,15 @@ impl TelegramDriveService {
         let mut uploaded_files = 0usize;
         let mut skipped_files = 0usize;
         let mut pruned_versions = 0usize;
+        let mut unsaved_uploads = 0usize;
+        const BACKUP_MANIFEST_FLUSH_EVERY: usize = 15;
+        const BACKUP_UPLOAD_PACING_MS: u64 = 450;
 
         for local_file in files {
             if cancel.is_cancelled() {
+                if unsaved_uploads > 0 {
+                    let _ = self.flush_remote_catalog().await;
+                }
                 self.set_live_backup_progress(None);
                 return Err(TelegramError::Cancelled);
             }
@@ -558,18 +564,72 @@ impl TelegramDriveService {
                 continue;
             }
 
-            // 3. Arquivo novo ou modificado: envia para subpasta correspondente e registra versão.
+            // Pacing suave entre envios em lote para evitar FLOOD_WAIT por rajada no canal.
+            if uploaded_files > 0
+                && !sleep_backup_cancellable(
+                    std::time::Duration::from_millis(BACKUP_UPLOAD_PACING_MS),
+                    &cancel,
+                )
+                .await
+            {
+                if unsaved_uploads > 0 {
+                    let _ = self.flush_remote_catalog().await;
+                }
+                self.set_live_backup_progress(None);
+                return Err(TelegramError::Cancelled);
+            }
+
+            // 3. Arquivo novo ou modificado: envia sem editar o manifesto a cada arquivo (batching),
+            // com espera cancelável e retentativa automática em caso de FLOOD_WAIT.
             let dest_cloud_folder =
                 cloud_folder_for_backup_rel_path(&cfg.cloud_root, &local_file.rel_path);
-            let outcome = self
-                .upload_file(
-                    &local_file.abs_path,
-                    &dest_cloud_folder,
-                    cancel.clone(),
-                    None,
-                )
-                .await?;
+            let outcome = {
+                let mut attempt = 0u8;
+                loop {
+                    attempt += 1;
+                    match self
+                        .upload_file_inner(
+                            &local_file.abs_path,
+                            &dest_cloud_folder,
+                            cancel.clone(),
+                            None,
+                            false,
+                        )
+                        .await
+                    {
+                        Ok(out) => break out,
+                        Err(TelegramError::FloodWait { seconds }) if attempt <= 6 => {
+                            let wait_res = self
+                                .wait_backup_flood_limit(
+                                    &cfg.id,
+                                    &folder_name,
+                                    scanned_files,
+                                    uploaded_files,
+                                    skipped_files,
+                                    seconds,
+                                    &cancel,
+                                )
+                                .await;
+                            if let Err(err) = wait_res {
+                                if unsaved_uploads > 0 {
+                                    let _ = self.flush_remote_catalog().await;
+                                }
+                                self.set_live_backup_progress(None);
+                                return Err(err);
+                            }
+                        }
+                        Err(err) => {
+                            if unsaved_uploads > 0 {
+                                let _ = self.flush_remote_catalog().await;
+                            }
+                            self.set_live_backup_progress(None);
+                            return Err(err);
+                        }
+                    }
+                }
+            };
             uploaded_files += 1;
+            unsaved_uploads += 1;
 
             let version = BackupVersion {
                 message_id: outcome.entry.message_id,
@@ -588,7 +648,7 @@ impl TelegramDriveService {
                 version,
                 cfg.max_versions,
             );
-            // Persiste manifesto imediatamente (journaled) para retomada segura!
+            // Persiste manifesto local imediatamente (journaled) para retomada segura!
             let _ = cache.save_backup_manifest(user_id, &manifest);
 
             if !pruned_ids.is_empty() {
@@ -597,6 +657,41 @@ impl TelegramDriveService {
                     .delete_messages(channel.peer_ref(), &pruned_ids)
                     .await;
             }
+
+            // Edita o manifesto remoto em lotes (a cada 15 envios) para evitar FLOOD_WAIT de editMessage!
+            if unsaved_uploads >= BACKUP_MANIFEST_FLUSH_EVERY {
+                if let Err(err) = self
+                    .flush_backup_catalog_with_retry(
+                        &cfg.id,
+                        &folder_name,
+                        scanned_files,
+                        uploaded_files,
+                        skipped_files,
+                        &cancel,
+                    )
+                    .await
+                {
+                    self.set_live_backup_progress(None);
+                    return Err(err);
+                }
+                unsaved_uploads = 0;
+            }
+        }
+
+        if unsaved_uploads > 0
+            && let Err(err) = self
+                .flush_backup_catalog_with_retry(
+                    &cfg.id,
+                    &folder_name,
+                    scanned_files,
+                    uploaded_files,
+                    skipped_files,
+                    &cancel,
+                )
+                .await
+        {
+            self.set_live_backup_progress(None);
+            return Err(err);
         }
 
         self.set_live_backup_progress(None);
@@ -870,6 +965,18 @@ impl TelegramDriveService {
         cancel: CancellationToken,
         on_progress: Option<ProgressCallback>,
     ) -> Result<UploadOutcome, TelegramError> {
+        self.upload_file_inner(local_path, dest_folder, cancel, on_progress, true)
+            .await
+    }
+
+    async fn upload_file_inner(
+        &self,
+        local_path: &Path,
+        dest_folder: &str,
+        cancel: CancellationToken,
+        on_progress: Option<ProgressCallback>,
+        save_remote_immediately: bool,
+    ) -> Result<UploadOutcome, TelegramError> {
         let (client, channel, user_id, is_premium) = self.require_ready_handles().await?;
         let meta = tokio::fs::metadata(local_path)
             .await
@@ -973,12 +1080,19 @@ impl TelegramDriveService {
             };
 
             let entry_clone = entry.clone();
-            let catalog = self
-                .mutate_and_save_catalog(move |cat| {
+            let catalog = if save_remote_immediately {
+                self.mutate_and_save_catalog(move |cat| {
                     cat.entries.push(entry_clone);
                     Ok(())
                 })
-                .await?;
+                .await?
+            } else {
+                self.mutate_catalog_local_only(move |cat| {
+                    cat.entries.push(entry_clone);
+                    Ok(())
+                })
+                .await?
+            };
             self.set_live_progress(None);
             return Ok(UploadOutcome {
                 entry,
@@ -1075,12 +1189,19 @@ impl TelegramDriveService {
         }
 
         let entry_clone = entry.clone();
-        let catalog = self
-            .mutate_and_save_catalog(move |cat| {
+        let catalog = if save_remote_immediately {
+            self.mutate_and_save_catalog(move |cat| {
                 cat.entries.push(entry_clone);
                 Ok(())
             })
-            .await?;
+            .await?
+        } else {
+            self.mutate_catalog_local_only(move |cat| {
+                cat.entries.push(entry_clone);
+                Ok(())
+            })
+            .await?
+        };
 
         Ok(UploadOutcome {
             entry,
@@ -1489,6 +1610,133 @@ impl TelegramDriveService {
         Ok(catalog)
     }
 
+    async fn mutate_catalog_local_only<F>(&self, mutate: F) -> Result<CloudCatalog, TelegramError>
+    where
+        F: FnOnce(&mut CloudCatalog) -> Result<(), TelegramError>,
+    {
+        let mut guard = self.inner.lock().await;
+        let user_id = guard
+            .account
+            .as_ref()
+            .ok_or(TelegramError::NotAuthorized)?
+            .user_id;
+        let remote = guard
+            .remote
+            .as_mut()
+            .ok_or_else(|| TelegramError::Channel("catálogo não inicializado".to_owned()))?;
+        mutate(&mut remote.catalog)?;
+        let catalog = remote.catalog.clone();
+        let snap = CachedDriveSnapshot {
+            channel_id: remote.channel.channel_id,
+            channel_access_hash: remote.channel.access_hash,
+            manifest_msg_id: remote.manifest_msg_id,
+            catalog: catalog.clone(),
+        };
+        if let Some(cache) = &guard.cache {
+            let _ = cache.save_snapshot(user_id, &snap);
+        }
+        Ok(catalog)
+    }
+
+    async fn flush_remote_catalog(&self) -> Result<CloudCatalog, TelegramError> {
+        let mut guard = self.inner.lock().await;
+        let client = guard
+            .conn
+            .as_ref()
+            .ok_or(TelegramError::NotAuthorized)?
+            .client
+            .clone();
+        let user_id = guard
+            .account
+            .as_ref()
+            .ok_or(TelegramError::NotAuthorized)?
+            .user_id;
+        let remote = guard
+            .remote
+            .as_mut()
+            .ok_or_else(|| TelegramError::Channel("catálogo não inicializado".to_owned()))?;
+        save_remote_catalog(&client, remote).await?;
+        let catalog = remote.catalog.clone();
+        let snap = CachedDriveSnapshot {
+            channel_id: remote.channel.channel_id,
+            channel_access_hash: remote.channel.access_hash,
+            manifest_msg_id: remote.manifest_msg_id,
+            catalog: catalog.clone(),
+        };
+        if let Some(cache) = &guard.cache {
+            let _ = cache.save_snapshot(user_id, &snap);
+        }
+        Ok(catalog)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn flush_backup_catalog_with_retry(
+        &self,
+        folder_id: &str,
+        folder_name: &str,
+        scanned_files: usize,
+        uploaded_files: usize,
+        skipped_files: usize,
+        cancel: &CancellationToken,
+    ) -> Result<(), TelegramError> {
+        let mut attempt = 0u8;
+        loop {
+            attempt += 1;
+            self.set_live_backup_progress(Some(BackupRunProgress {
+                folder_id: folder_id.to_owned(),
+                folder_name: folder_name.to_owned(),
+                scanned_files,
+                uploaded_files,
+                skipped_files,
+                current_file: "Sincronizando manifesto no Telegram...".to_owned(),
+            }));
+            match self.flush_remote_catalog().await {
+                Ok(_) => return Ok(()),
+                Err(TelegramError::FloodWait { seconds }) if attempt <= 6 => {
+                    self.wait_backup_flood_limit(
+                        folder_id,
+                        folder_name,
+                        scanned_files,
+                        uploaded_files,
+                        skipped_files,
+                        seconds,
+                        cancel,
+                    )
+                    .await?;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn wait_backup_flood_limit(
+        &self,
+        folder_id: &str,
+        folder_name: &str,
+        scanned_files: usize,
+        uploaded_files: usize,
+        skipped_files: usize,
+        seconds: u32,
+        cancel: &CancellationToken,
+    ) -> Result<(), TelegramError> {
+        let total_wait = seconds.saturating_add(1);
+        for rem in (1..=total_wait).rev() {
+            self.set_live_backup_progress(Some(BackupRunProgress {
+                folder_id: folder_id.to_owned(),
+                folder_name: folder_name.to_owned(),
+                scanned_files,
+                uploaded_files,
+                skipped_files,
+                current_file: format!("Aguardando limite do Telegram ({rem}s)..."),
+            }));
+            if !sleep_backup_cancellable(std::time::Duration::from_secs(1), cancel).await {
+                return Err(TelegramError::Cancelled);
+            }
+        }
+        Ok(())
+    }
+
     async fn require_ready_handles(
         &self,
     ) -> Result<(grammers_client::Client, DriveChannelRef, i64, bool), TelegramError> {
@@ -1520,6 +1768,13 @@ impl TelegramDriveService {
         let proxy = guard.proxy.clone();
         guard.conn = Some(TelegramConnection::connect(creds, &proxy, paths)?);
         Ok(())
+    }
+}
+
+async fn sleep_backup_cancellable(dur: std::time::Duration, cancel: &CancellationToken) -> bool {
+    tokio::select! {
+        _ = cancel.cancelled() => false,
+        _ = tokio::time::sleep(dur) => true,
     }
 }
 

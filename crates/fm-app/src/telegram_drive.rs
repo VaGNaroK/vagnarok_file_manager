@@ -1042,8 +1042,15 @@ impl TelegramDriveState {
                         Some("Conecte-se ao Telegram Drive antes de enviar arquivos.".to_owned());
                     return Task::none();
                 }
+                let had_inputs = !paths.is_empty();
                 let only_files: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
                 if only_files.is_empty() {
+                    if had_inputs {
+                        self.notice = Some(
+                            "Para sincronizar pastas inteiras, adicione a pasta na aba Backups."
+                                .to_owned(),
+                        );
+                    }
                     return Task::none();
                 }
                 self.enqueue_uploads(only_files)

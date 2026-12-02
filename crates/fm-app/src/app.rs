@@ -3907,12 +3907,24 @@ impl App {
             }
             Message::DiskAnalyzer(msg) => crate::disk_analyzer::handle_disk_analyzer_msg(self, msg),
             Message::Telegram(msg) => {
-                // Em Split View (F3), se o painel oposto for uma pasta local real,
+                // Em Split View (F3), qualquer interação do usuário dentro do painel do Telegram Drive
+                // ativa automaticamente esse painel (sem depender de clicar na barra de título do painel).
+                if is_user_interaction_telegram_msg(&msg)
+                    && let Some(tg_pane) = self.telegram_pane_in_split()
+                    && let Some(split) = &mut self.split_view
+                    && split.active_pane != tg_pane
+                {
+                    split.active_pane = tg_pane;
+                }
+
+                // Em Split View (F3), se o painel oposto ao Telegram Drive for uma pasta local real,
                 // baixa arquivos do Telegram Drive direto para ela!
+                let tg_pane_opt = self.telegram_pane_in_split();
                 let split_local_dest = self.split_view.as_ref().and_then(|split| {
                     let left_path = self.left_tab().map(|t| &t.current_path);
                     let right_path = Some(&split.right_tab.current_path);
-                    let candidate = match split.active_pane {
+                    let ref_pane = tg_pane_opt.unwrap_or(split.active_pane);
+                    let candidate = match ref_pane {
                         SplitPane::Left => right_path,
                         SplitPane::Right => left_path,
                     }?;
@@ -8000,18 +8012,62 @@ impl App {
         task
     }
 
+    fn telegram_pane_in_split(&self) -> Option<SplitPane> {
+        let split = self.split_view.as_ref()?;
+        if fm_core::is_virtual_telegram_path(&split.right_tab.current_path) {
+            Some(SplitPane::Right)
+        } else if self
+            .left_tab()
+            .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path))
+        {
+            Some(SplitPane::Left)
+        } else {
+            None
+        }
+    }
+
     fn flush_dropped_files(&mut self) -> Task<Message> {
         if self.pending_dropped_paths.is_empty() {
             return Task::none();
         }
         let sources = std::mem::take(&mut self.pending_dropped_paths);
-        if self
-            .current_tab()
-            .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path))
+        let drop_dest = if let Some(split) = &self.split_view {
+            let hovered = self.drag_hover_pane.or_else(|| {
+                let sidebar_w = if self.config.sidebar_collapsed {
+                    Spacing::SIDEBAR_COLLAPSED_WIDTH
+                } else {
+                    views::sidebar::effective_sidebar_width(self, self.strings())
+                };
+                let inspector_w = if self.config.show_inspector {
+                    Spacing::INSPECTOR_WIDTH
+                } else {
+                    0.0
+                };
+                let canvas_w = (self.window_size.width - sidebar_w - inspector_w).max(1.0);
+                let rel_x = (self.cursor_position.x - sidebar_w).clamp(0.0, canvas_w);
+                if rel_x / canvas_w <= split.ratio {
+                    Some(SplitPane::Left)
+                } else {
+                    Some(SplitPane::Right)
+                }
+            });
+            match hovered.unwrap_or(split.active_pane) {
+                SplitPane::Left => self.left_tab().map(|t| t.current_path.clone()),
+                SplitPane::Right => Some(split.right_tab.current_path.clone()),
+            }
+        } else {
+            self.current_tab().map(|t| t.current_path.clone())
+        };
+        if drop_dest
+            .as_deref()
+            .is_some_and(fm_core::is_virtual_telegram_path)
         {
             return self.update(Message::Telegram(TelegramDriveMsg::UploadLocalPaths(
                 sources,
             )));
+        }
+        if let Some(dest_dir) = drop_dest {
+            return self.start_transfer_with_conflict_check_to(CopyMode::Copy, sources, dest_dir);
         }
         self.start_transfer_with_conflict_check(CopyMode::Copy, sources)
     }
@@ -8035,6 +8091,11 @@ impl App {
     ) -> Task<Message> {
         if sources.is_empty() {
             return Task::none();
+        }
+        if fm_core::is_virtual_telegram_path(&dest_dir) {
+            return self.update(Message::Telegram(TelegramDriveMsg::UploadLocalPaths(
+                sources,
+            )));
         }
 
         let dest_entries: Option<&[FileEntry]> = self
@@ -10690,6 +10751,41 @@ fn format_fs_error_for_ui(err: &FsError, strings: Strings) -> String {
         }
         _ => err.to_string(),
     }
+}
+
+fn is_user_interaction_telegram_msg(msg: &TelegramDriveMsg) -> bool {
+    !matches!(
+        msg,
+        TelegramDriveMsg::EnsureBootstrapped
+            | TelegramDriveMsg::BootstrapFinished(_)
+            | TelegramDriveMsg::CredentialsSaved(_)
+            | TelegramDriveMsg::CredentialsCleared(_)
+            | TelegramDriveMsg::QrPollTick(_)
+            | TelegramDriveMsg::QrPollFinished { .. }
+            | TelegramDriveMsg::PhoneCodeSent(_)
+            | TelegramDriveMsg::PhoneCodeSubmitted(_)
+            | TelegramDriveMsg::PasswordSubmitted(_)
+            | TelegramDriveMsg::SignedOut(_)
+            | TelegramDriveMsg::CatalogUpdated(_)
+            | TelegramDriveMsg::ProxyConfigLoaded(_)
+            | TelegramDriveMsg::ProxyConfigSaved(_)
+            | TelegramDriveMsg::ProgressPollTick(_)
+            | TelegramDriveMsg::RemoteSyncTick(_)
+            | TelegramDriveMsg::RemoteSyncFinished { .. }
+            | TelegramDriveMsg::LocalFilesPicked(_)
+            | TelegramDriveMsg::UploadFinished(_)
+            | TelegramDriveMsg::EntryDownloaded { .. }
+            | TelegramDriveMsg::E2eeUnlocked(_)
+            | TelegramDriveMsg::E2eeLocked
+            | TelegramDriveMsg::BackupFoldersLoaded(_)
+            | TelegramDriveMsg::BackupFolderPicked(_)
+            | TelegramDriveMsg::BackupPollTick(_)
+            | TelegramDriveMsg::BackupFinished(_)
+            | TelegramDriveMsg::BackupWatchTick(_)
+            | TelegramDriveMsg::BackupWatchChecked { .. }
+            | TelegramDriveMsg::EntryVersionsLoaded { .. }
+            | TelegramDriveMsg::ThumbnailLoaded { .. }
+    )
 }
 
 fn is_path_strictly_inside_vault_roots(

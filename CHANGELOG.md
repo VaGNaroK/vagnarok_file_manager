@@ -69,6 +69,10 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Adicionada detecção de sessão gráfica em runtime (`fm_fs::DisplayServerKind`: Wayland / X11 / Windows) registrada no log de inicialização, evitando `window::move_to` redundante sob Wayland (preservando centralização no Xorg/Windows) e atualizando `open_as_root` (`pkexec`) para encaminhar `WAYLAND_DISPLAY` + `XDG_RUNTIME_DIR` junto ao fallback `DISPLAY` + `XAUTHORITY` em sessões Wayland híbridas ou Xorg.
 
 ### Corrigido
+- **Split View, Drag & Drop e resistência a `FLOOD_WAIT` em backups no Vagnarok Telegram Drive**:
+  - Corrigido o foco de painel no **Split View (`F3`)** ao clicar em qualquer área ou controle interno do painel do Telegram Drive (sem precisar clicar na barra superior), e alinhado o download no Split View para mirar sempre o painel local oposto.
+  - Corrigido o **Drag & Drop** (tanto arrastar arquivos entre painéis no Split View quanto soltar arquivos externos sobre o painel do Telegram Drive) para rotear destinos `telegram://` diretamente para o upload em nuvem (inclusive com E2EE ativa), eliminando o erro *"caminho não encontrado"* do `CopyEngine` local.
+  - Eliminado o travamento por `FLOOD_WAIT` em backups com muitos arquivos: o manifesto remoto fixado agora é atualizado em lotes (a cada 15 arquivos enviados e ao final/cancelamento) em vez de editar a mensagem a cada arquivo, com pacing suave (`450 ms`) entre envios em lote e espera cancelável com contagem regressiva e retentativa automática caso o Telegram solicite `FLOOD_WAIT`.
 - **Seleção completa do caminho com `Ctrl+L` e `Ctrl+A` na barra de endereço**:
   - Ao acionar `Ctrl+L` (ou o botão de edição de caminho), a barra de endereço agora foca e seleciona todo o caminho automaticamente (`operation::focus` + `operation::select_all`), permitindo apagar ou substituir o diretório de uma só vez.
   - Habilitado `Ctrl+A` (e re-seleção com `Ctrl+L`) diretamente enquanto a barra de endereço está em edição, funcionando de forma consistente no Linux (Wayland/X11) e Windows mesmo logo após montar o campo de texto ou com Caps Lock ativo.

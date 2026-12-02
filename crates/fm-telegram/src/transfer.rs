@@ -466,20 +466,23 @@ async fn upload_single_segment_with_retry(
                 if let TelegramError::FloodWait { seconds } = mapped
                     && attempts <= 5
                 {
-                    if let Some(cb) = &on_progress {
-                        cb(TelegramTransferProgress {
-                            id: transfer_id,
-                            name: display_name.to_owned(),
-                            is_upload: true,
-                            transferred_bytes: offset.saturating_add(seg_len),
-                            total_bytes,
-                            speed_bps: 0.0,
-                            segment_index,
-                            segment_total,
-                            flood_wait_secs: Some(seconds),
-                        });
+                    let total_wait = seconds.saturating_add(1);
+                    for rem in (1..=total_wait).rev() {
+                        if let Some(cb) = &on_progress {
+                            cb(TelegramTransferProgress {
+                                id: transfer_id,
+                                name: display_name.to_owned(),
+                                is_upload: true,
+                                transferred_bytes: offset.saturating_add(seg_len),
+                                total_bytes,
+                                speed_bps: 0.0,
+                                segment_index,
+                                segment_total,
+                                flood_wait_secs: Some(rem),
+                            });
+                        }
+                        sleep_cancellable(Duration::from_secs(1), cancel).await?;
                     }
-                    sleep_cancellable(Duration::from_secs(u64::from(seconds) + 1), cancel).await?;
                     continue;
                 }
                 return Err(mapped);
