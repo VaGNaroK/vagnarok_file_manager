@@ -116,10 +116,11 @@ impl TelegramDriveService {
         guard.paths.clear_credentials()
     }
 
-    /// Conecta com credenciais salvas, verifica autorização e hidrata o catálogo do canal `Vagnarok Drive`.
+    /// Conecta com credenciais resolvidas (salvas, env ou build-time), verifica autorização
+    /// e hidrata o catálogo do canal `Vagnarok Drive`.
     pub async fn bootstrap(&self) -> Result<BootstrapResult, TelegramError> {
         let mut guard = self.inner.lock().await;
-        let Some(creds) = guard.paths.load_credentials()? else {
+        let Some(creds) = guard.paths.resolve_credentials()? else {
             return Ok(BootstrapResult::NeedsCredentials);
         };
 
@@ -764,7 +765,7 @@ impl TelegramDriveService {
         }
         let creds = guard
             .paths
-            .load_credentials()?
+            .resolve_credentials()?
             .ok_or(TelegramError::MissingCredentials)?;
         let paths = guard.paths.clone();
         guard.conn = Some(TelegramConnection::connect(creds, paths)?);

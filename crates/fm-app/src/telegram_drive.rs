@@ -69,6 +69,9 @@ pub enum TelegramDriveMsg {
 
     // Login (QR Code e Telefone/2FA)
     SelectLoginMethod(TelegramLoginMethod),
+    OpenTelegramDeepLink,
+    CopyQrLoginLink,
+    ToggleAdvancedApiPanel,
     QrPollTick(u64),
     QrPollFinished {
         generation: u64,
@@ -154,6 +157,8 @@ pub struct TelegramDriveState {
     pub phone_step: PhoneLoginStep,
     pub qr_payload: Option<QrLoginPayload>,
     pub qr_generation: u64,
+    pub qr_link_copied: bool,
+    pub advanced_api_open: bool,
     pub auth_busy: bool,
     pub auth_error: Option<String>,
 
@@ -201,6 +206,8 @@ impl Default for TelegramDriveState {
             phone_step: PhoneLoginStep::Phone,
             qr_payload: None,
             qr_generation: 0,
+            qr_link_copied: false,
+            advanced_api_open: false,
             auth_busy: false,
             auth_error: None,
             section: TelegramSection::MyDrive,
@@ -370,6 +377,7 @@ impl TelegramDriveState {
                 match res {
                     Ok(()) => {
                         self.phase = TelegramPhase::NeedsLogin;
+                        self.advanced_api_open = false;
                         self.phone_step = PhoneLoginStep::Phone;
                         self.auth_error = None;
                         if self.login_method == TelegramLoginMethod::QrCode {
@@ -388,6 +396,7 @@ impl TelegramDriveState {
                 self.account_menu_open = false;
                 self.qr_generation = self.qr_generation.wrapping_add(1);
                 self.qr_payload = None;
+                self.advanced_api_open = true;
                 self.phase = TelegramPhase::NeedsCredentials;
                 self.auth_error = None;
                 Task::none()
@@ -423,14 +432,35 @@ impl TelegramDriveState {
             TelegramDriveMsg::SelectLoginMethod(method) => {
                 self.login_method = method;
                 self.auth_error = None;
+                self.qr_link_copied = false;
                 if method == TelegramLoginMethod::QrCode {
                     self.phone_step = PhoneLoginStep::Phone;
-                    self.start_qr_polling()
+                    if self.phase == TelegramPhase::NeedsLogin {
+                        return self.start_qr_polling();
+                    }
+                    Task::none()
                 } else {
                     self.qr_generation = self.qr_generation.wrapping_add(1);
                     self.qr_payload = None;
                     Task::none()
                 }
+            }
+            TelegramDriveMsg::OpenTelegramDeepLink => {
+                if let Some(payload) = &self.qr_payload {
+                    let _ = open::that_detached(&payload.url);
+                }
+                Task::none()
+            }
+            TelegramDriveMsg::CopyQrLoginLink => {
+                if let Some(payload) = &self.qr_payload {
+                    self.qr_link_copied = true;
+                    return iced::clipboard::write(payload.url.clone());
+                }
+                Task::none()
+            }
+            TelegramDriveMsg::ToggleAdvancedApiPanel => {
+                self.advanced_api_open = !self.advanced_api_open;
+                Task::none()
             }
             TelegramDriveMsg::QrPollTick(generation) => {
                 if generation != self.qr_generation

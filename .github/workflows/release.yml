@@ -16,6 +16,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  VAGNAROK_TELEGRAM_API_ID: ${{ secrets.VAGNAROK_TELEGRAM_API_ID }}
+  VAGNAROK_TELEGRAM_API_HASH: ${{ secrets.VAGNAROK_TELEGRAM_API_HASH }}
 
 jobs:
   preflight:

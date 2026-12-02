@@ -17,11 +17,11 @@ use iced::{
 };
 use lucide_icons::iced::{
     icon_archive, icon_arrow_up_down, icon_calendar, icon_check, icon_chevron_right, icon_clock,
-    icon_cloud, icon_download, icon_external_link, icon_file, icon_file_text, icon_folder,
-    icon_folder_plus, icon_hard_drive, icon_image, icon_key_round, icon_layout_grid, icon_list,
-    icon_log_out, icon_music, icon_pencil, icon_plus, icon_qr_code, icon_refresh_cw,
-    icon_rotate_ccw, icon_search, icon_shield, icon_smartphone, icon_star, icon_trash_2,
-    icon_upload, icon_video, icon_x,
+    icon_cloud, icon_copy, icon_download, icon_external_link, icon_file, icon_file_text,
+    icon_folder, icon_folder_plus, icon_hard_drive, icon_image, icon_info, icon_key_round,
+    icon_layout_grid, icon_list, icon_log_out, icon_music, icon_pencil, icon_plus, icon_qr_code,
+    icon_refresh_cw, icon_rotate_ccw, icon_search, icon_send, icon_shield, icon_smartphone,
+    icon_star, icon_trash_2, icon_upload, icon_video, icon_x,
 };
 
 use crate::app::{App, Message};
@@ -40,8 +40,9 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
         TelegramPhase::Uninitialized | TelegramPhase::Bootstrapping => {
             loading_view(palette, strings)
         }
-        TelegramPhase::NeedsCredentials => credentials_setup_view(state, palette, strings),
-        TelegramPhase::NeedsLogin => login_view(state, palette, strings),
+        TelegramPhase::NeedsCredentials | TelegramPhase::NeedsLogin => {
+            auth_view(state, palette, strings)
+        }
         TelegramPhase::Ready => ready_drive_view(state, is_split, palette, strings),
     };
 
@@ -76,181 +77,115 @@ fn loading_view<'a>(palette: ThemePalette, strings: Strings) -> Element<'a, Mess
         .into()
 }
 
-fn credentials_setup_view<'a>(
+/// Tela de autenticação unificada no estilo TeleDrive:
+/// abre direto no card com alternador `Telefone | Código QR`, priorizando Login Rápido com QR.
+fn auth_view<'a>(
     state: &'a TelegramDriveState,
     palette: ThemePalette,
     strings: Strings,
 ) -> Element<'a, Message> {
-    let header = column![
-        row![
-            icon_cloud().size(28).color(palette.accent_primary),
-            text(strings.tg_setup_title)
-                .size(19)
-                .font(FONT_UI_BOLD)
-                .color(palette.text_primary),
-        ]
-        .spacing(10)
-        .align_y(Center),
-        text(strings.tg_setup_subtitle)
-            .size(13)
-            .color(palette.text_secondary),
-    ]
-    .spacing(8);
-
-    let open_portal_btn = button(
-        row![
-            icon_external_link().size(14).color(palette.accent_primary),
-            text(strings.tg_open_my_telegram)
-                .size(13)
-                .font(FONT_UI_SEMIBOLD)
-                .color(palette.accent_primary),
-        ]
-        .spacing(6)
-        .align_y(Center),
-    )
-    .padding([7, 12])
-    .style(styles::ghost_button(palette, 8.0))
-    .on_press(Message::Telegram(TelegramDriveMsg::OpenMyTelegramPortal));
-
-    let api_id_input = text_input("API ID (ex.: 12345678)", &state.api_id_input)
-        .on_input(|v| Message::Telegram(TelegramDriveMsg::ApiIdChanged(v)))
-        .padding([10, 12])
-        .size(13)
-        .style(styles::search_input_style(palette));
-
-    let api_hash_input = text_input("API Hash (32 hex chars)", &state.api_hash_input)
-        .on_input(|v| Message::Telegram(TelegramDriveMsg::ApiHashChanged(v)))
-        .on_submit(Message::Telegram(TelegramDriveMsg::SaveCredentials))
-        .secure(true)
-        .padding([10, 12])
-        .size(13)
-        .style(styles::search_input_style(palette));
-
-    let save_btn = button(
-        row![
-            icon_key_round().size(14).color(palette.on_accent),
-            text(strings.tg_save_credentials)
-                .size(13)
-                .font(FONT_UI_SEMIBOLD)
-                .color(palette.on_accent),
-        ]
-        .spacing(8)
-        .align_y(Center),
-    )
-    .padding([10, 16])
-    .style(styles::pill_primary_button(palette))
-    .on_press_maybe(
-        (!state.auth_busy).then_some(Message::Telegram(TelegramDriveMsg::SaveCredentials)),
-    );
-
-    let mut form = column![
-        header,
-        open_portal_btn,
-        column![
-            text("API ID")
-                .size(12)
-                .font(FONT_UI_SEMIBOLD)
-                .color(palette.text_secondary),
-            api_id_input,
-        ]
-        .spacing(4),
-        column![
-            text("API Hash")
-                .size(12)
-                .font(FONT_UI_SEMIBOLD)
-                .color(palette.text_secondary),
-            api_hash_input,
-        ]
-        .spacing(4),
-    ]
-    .spacing(14);
-
-    if let Some(err) = &state.auth_error {
-        form = form.push(error_pill(err, palette));
-    }
-
-    form = form.push(row![space::horizontal(), save_btn].align_y(Center));
-
-    let card = container(form)
-        .width(Length::Fixed(520.0))
-        .padding(26)
-        .style(card_container_style(palette, 16.0));
-
-    container(scrollable(
-        container(card)
-            .width(Length::Fill)
-            .padding(24)
-            .align_x(Center),
-    ))
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .align_x(Center)
-    .align_y(Center)
-    .into()
-}
-
-fn login_view<'a>(
-    state: &'a TelegramDriveState,
-    palette: ThemePalette,
-    strings: Strings,
-) -> Element<'a, Message> {
+    let needs_creds = state.phase == TelegramPhase::NeedsCredentials;
     let qr_active = state.login_method == TelegramLoginMethod::QrCode;
-    let method_tabs = row![
-        button(
-            row![
-                icon_qr_code().size(14),
-                text(strings.tg_login_qr_tab)
-                    .size(13)
-                    .font(FONT_UI_SEMIBOLD),
-            ]
-            .spacing(6)
-            .align_y(Center),
-        )
-        .padding([8, 14])
-        .style(filter_chip_style(palette, qr_active))
-        .on_press(Message::Telegram(TelegramDriveMsg::SelectLoginMethod(
-            TelegramLoginMethod::QrCode,
-        ))),
-        button(
-            row![
-                icon_smartphone().size(14),
-                text(strings.tg_login_phone_tab)
-                    .size(13)
-                    .font(FONT_UI_SEMIBOLD),
-            ]
-            .spacing(6)
-            .align_y(Center),
-        )
-        .padding([8, 14])
-        .style(filter_chip_style(palette, !qr_active))
-        .on_press(Message::Telegram(TelegramDriveMsg::SelectLoginMethod(
-            TelegramLoginMethod::Phone,
-        ))),
-    ]
-    .spacing(8);
 
-    let mut content = column![
-        row![
-            icon_cloud().size(26).color(palette.accent_primary),
-            text(strings.tg_login_title)
-                .size(18)
-                .font(FONT_UI_BOLD)
-                .color(palette.text_primary),
-            space::horizontal(),
-            button(
-                text(strings.tg_change_credentials)
-                    .size(12)
-                    .color(palette.text_muted),
-            )
-            .padding([4, 8])
-            .style(styles::ghost_button(palette, 6.0))
-            .on_press(Message::Telegram(TelegramDriveMsg::EditCredentials)),
-        ]
-        .spacing(10)
-        .align_y(Center),
-        method_tabs,
+    // Cabeçalho da marca acima do card (como no conceito TeleDrive enviado)
+    let brand_header = row![
+        container(icon_cloud().size(20).color(palette.on_accent))
+            .width(Length::Fixed(34.0))
+            .height(Length::Fixed(34.0))
+            .align_x(Center)
+            .align_y(Center)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(palette.accent_primary)),
+                border: Border {
+                    radius: 10.0.into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        text("Vagnarok Drive")
+            .size(22)
+            .font(FONT_UI_BOLD)
+            .color(palette.text_primary),
     ]
-    .spacing(14);
+    .spacing(10)
+    .align_y(Center);
+
+    // Alternador segmentado estilo pill: [ Telefone | Código QR ]
+    let segmented_switcher = container(
+        row![
+            button(
+                row![
+                    icon_smartphone().size(14).color(if !qr_active {
+                        palette.text_primary
+                    } else {
+                        palette.text_muted
+                    }),
+                    text(strings.tg_login_phone_tab)
+                        .size(13)
+                        .font(if !qr_active {
+                            FONT_UI_SEMIBOLD
+                        } else {
+                            FONT_UI
+                        })
+                        .color(if !qr_active {
+                            palette.text_primary
+                        } else {
+                            palette.text_muted
+                        }),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .width(Length::FillPortion(1))
+            .padding([8, 12])
+            .style(segmented_tab_style(palette, !qr_active))
+            .on_press(Message::Telegram(TelegramDriveMsg::SelectLoginMethod(
+                TelegramLoginMethod::Phone,
+            ))),
+            button(
+                row![
+                    icon_qr_code().size(14).color(if qr_active {
+                        palette.text_primary
+                    } else {
+                        palette.text_muted
+                    }),
+                    text(strings.tg_login_qr_tab)
+                        .size(13)
+                        .font(if qr_active { FONT_UI_SEMIBOLD } else { FONT_UI })
+                        .color(if qr_active {
+                            palette.text_primary
+                        } else {
+                            palette.text_muted
+                        }),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .width(Length::FillPortion(1))
+            .padding([8, 12])
+            .style(segmented_tab_style(palette, qr_active))
+            .on_press(Message::Telegram(TelegramDriveMsg::SelectLoginMethod(
+                TelegramLoginMethod::QrCode,
+            ))),
+        ]
+        .spacing(4)
+        .align_y(Center),
+    )
+    .padding(4)
+    .width(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(Background::Color(palette.surface_low)),
+        border: Border {
+            radius: 999.0.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+
+    let mut card_col = column![segmented_switcher]
+        .spacing(16)
+        .align_x(Center)
+        .width(Length::Fill);
 
     if let PhoneLoginStep::Password { hint } = &state.phone_step {
         let hint_text = hint
@@ -261,86 +196,252 @@ fn login_view<'a>(
             .on_input(|v| Message::Telegram(TelegramDriveMsg::PasswordChanged(v)))
             .on_submit(Message::Telegram(TelegramDriveMsg::SubmitPassword))
             .secure(true)
-            .padding([10, 12])
+            .padding([11, 14])
             .size(13)
             .style(styles::search_input_style(palette));
         let submit = button(
-            text(strings.tg_login_verify)
-                .size(13)
-                .font(FONT_UI_SEMIBOLD)
-                .color(palette.on_accent),
+            container(
+                text(strings.tg_login_verify)
+                    .size(14)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.on_accent),
+            )
+            .width(Length::Fill)
+            .align_x(Center),
         )
-        .padding([10, 16])
+        .width(Length::Fill)
+        .padding([11, 16])
         .style(styles::pill_primary_button(palette))
         .on_press_maybe(
             (!state.auth_busy).then_some(Message::Telegram(TelegramDriveMsg::SubmitPassword)),
         );
-        let mut pw_col = column![pw_input].spacing(8);
+
+        let mut pw_col = column![
+            text("Verificação em duas etapas")
+                .size(19)
+                .font(FONT_UI_BOLD)
+                .color(palette.text_primary),
+            pw_input,
+        ]
+        .spacing(10)
+        .align_x(Center)
+        .width(Length::Fill);
         if let Some(h) = hint_text {
             pw_col = pw_col.push(text(h).size(12).color(palette.text_muted));
         }
-        pw_col = pw_col.push(row![space::horizontal(), submit]);
-        content = content.push(pw_col);
+        pw_col = pw_col.push(submit);
+        card_col = card_col.push(pw_col);
     } else if qr_active {
-        let qr_widget: Element<'a, Message> = if let Some(payload) = &state.qr_payload {
-            let canvas_el: Element<'a, Message> = canvas::Canvas::new(QrCanvas {
-                payload: payload.clone(),
-            })
-            .width(Length::Fixed(220.0))
-            .height(Length::Fixed(220.0))
-            .into();
-            container(canvas_el)
-                .padding(14)
-                .style(|_| container::Style {
-                    background: Some(Background::Color(Color::WHITE)),
-                    border: Border {
-                        color: Color::from_rgb8(0xE2, 0xE8, 0xF0),
-                        width: 1.0,
-                        radius: 14.0.into(),
-                    },
-                    ..Default::default()
-                })
-                .into()
-        } else {
-            container(text(strings.loading).size(13).color(palette.text_muted))
-                .width(Length::Fixed(248.0))
-                .height(Length::Fixed(248.0))
-                .align_x(Center)
-                .align_y(Center)
-                .style(card_container_style(palette, 14.0))
-                .into()
-        };
-
-        content = content.push(
+        card_col = card_col.push(
             column![
-                text(strings.tg_login_qr_hint)
+                text("Login Rápido com QR")
+                    .size(20)
+                    .font(FONT_UI_BOLD)
+                    .color(palette.text_primary),
+                text("Escaneie com seu celular ou abra o aplicativo do Telegram")
                     .size(12)
                     .color(palette.text_secondary),
-                container(qr_widget).width(Length::Fill).align_x(Center),
             ]
-            .spacing(12),
+            .spacing(4)
+            .align_x(Center),
         );
+
+        if needs_creds {
+            let notice = container(
+                column![
+                    row![
+                        icon_info().size(15).color(palette.accent_primary),
+                        text("Conexão MTProto requer o API ID/Hash do app (1x)")
+                            .size(12)
+                            .font(FONT_UI_SEMIBOLD)
+                            .color(palette.text_primary),
+                    ]
+                    .spacing(6)
+                    .align_y(Center),
+                    text(
+                        "O protocolo do Telegram exige um API ID e API Hash (ou variáveis VAGNAROK_TELEGRAM_API_ID / VAGNAROK_TELEGRAM_API_HASH no build) para gerar o QR Code. Informe abaixo uma única vez para ativar o login instantâneo por QR."
+                    )
+                    .size(11)
+                    .color(palette.text_secondary),
+                ]
+                .spacing(6),
+            )
+            .padding(12)
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(palette.accent_surface)),
+                border: Border {
+                    color: palette.accent_border,
+                    width: 1.0,
+                    radius: 12.0.into(),
+                },
+                ..Default::default()
+            });
+            card_col = card_col.push(notice);
+        } else {
+            let qr_widget: Element<'a, Message> = if let Some(payload) = &state.qr_payload {
+                let canvas_el: Element<'a, Message> = canvas::Canvas::new(QrCanvas {
+                    payload: payload.clone(),
+                })
+                .width(Length::Fixed(210.0))
+                .height(Length::Fixed(210.0))
+                .into();
+                container(canvas_el)
+                    .padding(14)
+                    .style(|_| container::Style {
+                        background: Some(Background::Color(Color::WHITE)),
+                        border: Border {
+                            color: Color::from_rgb8(0xE2, 0xE8, 0xF0),
+                            width: 1.0,
+                            radius: 16.0.into(),
+                        },
+                        shadow: Shadow {
+                            color: Color::from_rgba(0.0, 0.0, 0.0, 0.06),
+                            offset: Vector::new(0.0, 4.0),
+                            blur_radius: 14.0,
+                        },
+                        ..Default::default()
+                    })
+                    .into()
+            } else {
+                container(
+                    column![
+                        icon_qr_code().size(32).color(palette.text_muted),
+                        text(strings.loading).size(12).color(palette.text_muted),
+                    ]
+                    .spacing(8)
+                    .align_x(Center),
+                )
+                .width(Length::Fixed(238.0))
+                .height(Length::Fixed(238.0))
+                .align_x(Center)
+                .align_y(Center)
+                .style(card_container_style(palette, 16.0))
+                .into()
+            };
+
+            let open_tg_app_btn = button(
+                row![
+                    icon_send().size(15).color(palette.on_accent),
+                    text("Entrar com o aplicativo Telegram")
+                        .size(13)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.on_accent),
+                    icon_external_link().size(13).color(palette.on_accent),
+                ]
+                .spacing(8)
+                .align_y(Center),
+            )
+            .width(Length::Fill)
+            .padding([11, 16])
+            .style(styles::pill_primary_button(palette))
+            .on_press_maybe(
+                state
+                    .qr_payload
+                    .is_some()
+                    .then_some(Message::Telegram(TelegramDriveMsg::OpenTelegramDeepLink)),
+            );
+
+            let copy_label = if state.qr_link_copied {
+                "Link de login copiado!"
+            } else {
+                "Copiar link de login"
+            };
+            let copy_link_btn = button(
+                row![
+                    icon_copy().size(13).color(palette.text_muted),
+                    text(copy_label).size(12).color(palette.text_muted),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .padding([5, 10])
+            .style(styles::ghost_button(palette, 8.0))
+            .on_press_maybe(
+                state
+                    .qr_payload
+                    .is_some()
+                    .then_some(Message::Telegram(TelegramDriveMsg::CopyQrLoginLink)),
+            );
+
+            card_col = card_col.push(qr_widget);
+            card_col = card_col.push(
+                row![
+                    icon_smartphone().size(14).color(palette.accent_primary),
+                    text(strings.tg_login_qr_hint)
+                        .size(11)
+                        .color(palette.text_secondary),
+                ]
+                .spacing(8)
+                .align_y(Center),
+            );
+            card_col = card_col.push(open_tg_app_btn);
+            card_col = card_col.push(copy_link_btn);
+        }
     } else {
-        let phone_input = text_input(strings.tg_login_phone_placeholder, &state.phone_input)
+        // Aba Telefone (exatamente como o 1º print do TeleDrive)
+        card_col = card_col.push(
+            column![
+                text("Entrar")
+                    .size(20)
+                    .font(FONT_UI_BOLD)
+                    .color(palette.text_primary),
+                text("Use sua conta do Telegram para continuar")
+                    .size(12)
+                    .color(palette.text_secondary),
+            ]
+            .spacing(4)
+            .align_x(Center),
+        );
+
+        let phone_input = text_input("+55 11 98765-4321", &state.phone_input)
             .on_input(|v| Message::Telegram(TelegramDriveMsg::PhoneChanged(v)))
             .on_submit(Message::Telegram(TelegramDriveMsg::SendPhoneCode))
-            .padding([10, 12])
-            .size(13)
+            .padding([11, 14])
+            .size(14)
+            .width(Length::Fill)
             .style(styles::search_input_style(palette));
 
         let send_btn = button(
-            text(strings.tg_login_send_code)
-                .size(13)
-                .font(FONT_UI_SEMIBOLD)
-                .color(palette.on_accent),
+            container(
+                text("Avançar")
+                    .size(14)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.on_accent),
+            )
+            .width(Length::Fill)
+            .align_x(Center),
         )
-        .padding([10, 16])
+        .width(Length::Fill)
+        .padding([11, 16])
         .style(styles::pill_primary_button(palette))
         .on_press_maybe(
-            (!state.auth_busy).then_some(Message::Telegram(TelegramDriveMsg::SendPhoneCode)),
+            (!state.auth_busy && !needs_creds)
+                .then_some(Message::Telegram(TelegramDriveMsg::SendPhoneCode)),
         );
 
-        content = content.push(row![phone_input, send_btn].spacing(8).align_y(Center));
+        card_col = card_col.push(
+            column![
+                text("Número de telefone (+código do país)")
+                    .size(12)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.accent_primary),
+                phone_input,
+                row![
+                    icon_info().size(14).color(palette.accent_primary),
+                    text(
+                        "O Telegram entrega o código primeiro em seu aplicativo. SMS ou chamada só são oferecidos quando o Telegram permitir."
+                    )
+                    .size(11)
+                    .color(palette.text_secondary),
+                ]
+                .spacing(6)
+                .align_y(Center),
+                send_btn,
+            ]
+            .spacing(10)
+            .width(Length::Fill),
+        );
 
         if matches!(state.phone_step, PhoneLoginStep::Code) {
             let code_input = text_input(strings.tg_login_code_placeholder, &state.code_input)
@@ -360,21 +461,136 @@ fn login_view<'a>(
             .on_press_maybe(
                 (!state.auth_busy).then_some(Message::Telegram(TelegramDriveMsg::SubmitPhoneCode)),
             );
-            content = content.push(row![code_input, verify_btn].spacing(8).align_y(Center));
+            card_col = card_col.push(row![code_input, verify_btn].spacing(8).align_y(Center));
         }
     }
 
-    if let Some(err) = &state.auth_error {
-        content = content.push(error_pill(err, palette));
+    // Painel de credenciais API ID / API Hash: exibido automaticamente apenas se faltarem credenciais,
+    // ou sob demanda via link discreto "Credenciais da API (avançado)".
+    if needs_creds || state.advanced_api_open {
+        let open_portal_btn = button(
+            row![
+                icon_external_link().size(12).color(palette.accent_primary),
+                text(strings.tg_open_my_telegram)
+                    .size(12)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.accent_primary),
+            ]
+            .spacing(5)
+            .align_y(Center),
+        )
+        .padding([4, 8])
+        .style(styles::ghost_button(palette, 6.0))
+        .on_press(Message::Telegram(TelegramDriveMsg::OpenMyTelegramPortal));
+
+        let api_id_input = text_input("API ID (ex.: 12345678)", &state.api_id_input)
+            .on_input(|v| Message::Telegram(TelegramDriveMsg::ApiIdChanged(v)))
+            .padding([9, 12])
+            .size(13)
+            .style(styles::search_input_style(palette));
+
+        let api_hash_input = text_input("API Hash (32 hex chars)", &state.api_hash_input)
+            .on_input(|v| Message::Telegram(TelegramDriveMsg::ApiHashChanged(v)))
+            .on_submit(Message::Telegram(TelegramDriveMsg::SaveCredentials))
+            .secure(true)
+            .padding([9, 12])
+            .size(13)
+            .style(styles::search_input_style(palette));
+
+        let save_btn = button(
+            container(
+                row![
+                    icon_key_round().size(13).color(palette.on_accent),
+                    text(strings.tg_save_credentials)
+                        .size(13)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.on_accent),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .width(Length::Fill)
+            .align_x(Center),
+        )
+        .width(Length::Fill)
+        .padding([9, 14])
+        .style(styles::pill_primary_button(palette))
+        .on_press_maybe(
+            (!state.auth_busy).then_some(Message::Telegram(TelegramDriveMsg::SaveCredentials)),
+        );
+
+        let api_box = container(
+            column![
+                row![
+                    text("Credenciais da API do Telegram")
+                        .size(12)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_secondary),
+                    space::horizontal(),
+                    open_portal_btn,
+                ]
+                .align_y(Center),
+                api_id_input,
+                api_hash_input,
+                save_btn,
+            ]
+            .spacing(8)
+            .width(Length::Fill),
+        )
+        .padding(12)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(palette.canvas)),
+            border: Border {
+                color: palette.border,
+                width: 1.0,
+                radius: 12.0.into(),
+            },
+            ..Default::default()
+        });
+        card_col = card_col.push(api_box);
+    } else {
+        card_col = card_col.push(
+            button(
+                row![
+                    icon_key_round().size(12).color(palette.text_muted),
+                    text(strings.tg_change_credentials)
+                        .size(11)
+                        .color(palette.text_muted),
+                ]
+                .spacing(5)
+                .align_y(Center),
+            )
+            .padding([4, 8])
+            .style(styles::ghost_button(palette, 6.0))
+            .on_press(Message::Telegram(TelegramDriveMsg::ToggleAdvancedApiPanel)),
+        );
     }
 
-    let card = container(content)
-        .width(Length::Fixed(520.0))
-        .padding(26)
-        .style(card_container_style(palette, 16.0));
+    if let Some(err) = &state.auth_error {
+        card_col = card_col.push(error_pill(err, palette));
+    }
+
+    let card = container(card_col)
+        .width(Length::Fixed(440.0))
+        .padding(Padding::from([24, 28]))
+        .style(move |_| container::Style {
+            background: Some(Background::Color(palette.surface_lowest)),
+            border: Border {
+                color: palette.border,
+                width: 1.0,
+                radius: 22.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.08),
+                offset: Vector::new(0.0, 8.0),
+                blur_radius: 24.0,
+            },
+            ..Default::default()
+        });
 
     container(scrollable(
-        container(card)
+        container(column![brand_header, card].spacing(18).align_x(Center))
             .width(Length::Fill)
             .padding(24)
             .align_x(Center),
@@ -384,6 +600,46 @@ fn login_view<'a>(
     .align_x(Center)
     .align_y(Center)
     .into()
+}
+
+fn segmented_tab_style(
+    palette: ThemePalette,
+    active: bool,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let bg = if active {
+            Some(Background::Color(palette.surface_lowest))
+        } else if matches!(status, button::Status::Hovered) {
+            Some(Background::Color(Color {
+                a: 0.5,
+                ..palette.surface_lowest
+            }))
+        } else {
+            None
+        };
+        button::Style {
+            background: bg,
+            text_color: if active {
+                palette.text_primary
+            } else {
+                palette.text_muted
+            },
+            border: Border {
+                radius: 999.0.into(),
+                ..Default::default()
+            },
+            shadow: if active {
+                Shadow {
+                    color: Color::from_rgba(0.0, 0.0, 0.0, 0.06),
+                    offset: Vector::new(0.0, 1.0),
+                    blur_radius: 4.0,
+                }
+            } else {
+                Shadow::default()
+            },
+            ..Default::default()
+        }
+    }
 }
 
 /// Layout principal do Telegram Drive quando conectado (fiel ao conceito visual enviado).

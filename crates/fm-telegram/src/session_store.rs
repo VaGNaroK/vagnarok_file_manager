@@ -105,6 +105,20 @@ impl TelegramStoragePaths {
         write_atomic_restricted(&self.credentials_file, &encrypted)
     }
 
+    /// Resolve credenciais efetivas na ordem:
+    /// 1) Override salvo localmente pelo usuário (`credentials.enc`)
+    /// 2) Variáveis de ambiente em runtime (`VAGNAROK_TELEGRAM_API_ID` / `VAGNAROK_TELEGRAM_API_HASH`)
+    /// 3) Credenciais embutidas no build oficial (`option_env!`)
+    pub fn resolve_credentials(&self) -> Result<Option<TelegramCredentials>, TelegramError> {
+        if let Some(saved) = self.load_credentials()? {
+            return Ok(Some(saved));
+        }
+        if let Some(env_creds) = load_env_or_build_credentials() {
+            return Ok(Some(env_creds));
+        }
+        Ok(None)
+    }
+
     /// Carrega credenciais cifradas do disco, se existirem.
     pub fn load_credentials(&self) -> Result<Option<TelegramCredentials>, TelegramError> {
         if !self.credentials_file.exists() {
@@ -135,6 +149,33 @@ impl TelegramStoragePaths {
     pub fn clear_session(&self) -> Result<(), TelegramError> {
         remove_if_exists(&self.session_file)
     }
+}
+
+/// Lê credenciais padrão do aplicativo via variáveis de ambiente (runtime ou build-time).
+pub fn load_env_or_build_credentials() -> Option<TelegramCredentials> {
+    let runtime_id = std::env::var("VAGNAROK_TELEGRAM_API_ID").ok();
+    let runtime_hash = std::env::var("VAGNAROK_TELEGRAM_API_HASH").ok();
+    if let (Some(id_str), Some(hash)) = (runtime_id, runtime_hash)
+        && let Ok(api_id) = id_str.trim().parse::<i32>()
+    {
+        let creds = TelegramCredentials {
+            api_id,
+            api_hash: hash.trim().to_owned(),
+        };
+        if creds.validate().is_ok() {
+            return Some(creds);
+        }
+    }
+
+    let build_id = option_env!("VAGNAROK_TELEGRAM_API_ID")?;
+    let build_hash = option_env!("VAGNAROK_TELEGRAM_API_HASH")?;
+    let api_id = build_id.trim().parse::<i32>().ok()?;
+    let creds = TelegramCredentials {
+        api_id,
+        api_hash: build_hash.trim().to_owned(),
+    };
+    creds.validate().ok()?;
+    Some(creds)
 }
 
 fn encrypt_blob(key: &[u8; KEY_LEN], plaintext: &[u8]) -> Result<Vec<u8>, TelegramError> {
