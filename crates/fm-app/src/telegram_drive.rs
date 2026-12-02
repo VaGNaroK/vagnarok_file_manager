@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use fm_telegram::{
     AuthOutcome, BootstrapResult, CloudCatalog, CloudEntry, QrLoginPayload, TelegramAccountInfo,
-    TelegramCredentials, TelegramDriveService, TelegramError, TelegramSection, TelegramSizeFilter,
-    TelegramSortField, TelegramSyncStatus, TelegramTimeFilter, TelegramTransferProgress,
-    TelegramTypeFilter, filter_and_sort_entries, normalize_cloud_folder_path,
+    TelegramCredentials, TelegramDriveService, TelegramError, TelegramProxyConfig, TelegramSection,
+    TelegramSizeFilter, TelegramSortField, TelegramSyncStatus, TelegramTimeFilter,
+    TelegramTransferProgress, TelegramTypeFilter, UploadOutcome, filter_and_sort_entries,
+    normalize_cloud_folder_path,
 };
 use iced::Task;
 use iced::widget::image;
@@ -104,13 +105,29 @@ pub enum TelegramDriveMsg {
     RefreshCatalog,
     CatalogUpdated(Result<CloudCatalog, String>),
 
+    // Proxy SOCKS5 opcional (100% Rust puro)
+    ToggleProxyPanel,
+    ToggleProxyEnabled,
+    ProxyUrlChanged(String),
+    SaveProxyConfig,
+    ProxyConfigLoaded(TelegramProxyConfig),
+    ProxyConfigSaved(Result<(), String>),
+
+    // Polling de progresso ao vivo (10 Hz) e sync remoto read-only (30s)
+    ProgressPollTick(u64),
+    RemoteSyncTick(u64),
+    RemoteSyncFinished {
+        generation: u64,
+        result: Result<Option<CloudCatalog>, String>,
+    },
+
     // Operações de arquivos e pastas
     OpenNewFolderDialog,
     OpenManualUploadDialog,
     PickLocalFileForUpload,
     LocalFilesPicked(Vec<PathBuf>),
     UploadLocalPaths(Vec<PathBuf>),
-    UploadFinished(Result<(CloudEntry, CloudCatalog), String>),
+    UploadFinished(Result<UploadOutcome, String>),
     DownloadEntry(String),
     OpenEntry(String),
     EntryDownloaded {
@@ -159,6 +176,11 @@ pub struct TelegramDriveState {
     pub qr_generation: u64,
     pub qr_link_copied: bool,
     pub advanced_api_open: bool,
+    pub proxy_panel_open: bool,
+    pub proxy_enabled: bool,
+    pub proxy_url_input: String,
+    pub sync_generation: u64,
+    pub progress_poll_gen: u64,
     pub auth_busy: bool,
     pub auth_error: Option<String>,
 
@@ -208,6 +230,11 @@ impl Default for TelegramDriveState {
             qr_generation: 0,
             qr_link_copied: false,
             advanced_api_open: false,
+            proxy_panel_open: false,
+            proxy_enabled: false,
+            proxy_url_input: String::new(),
+            sync_generation: 0,
+            progress_poll_gen: 0,
             auth_busy: false,
             auth_error: None,
             section: TelegramSection::MyDrive,
@@ -286,10 +313,17 @@ impl TelegramDriveState {
                 self.phase = TelegramPhase::Bootstrapping;
                 self.sync_status = TelegramSyncStatus::Connecting;
                 self.error_banner = None;
-                Task::perform(
-                    async move { service.bootstrap().await.map_err(|e| e.to_string()) },
-                    TelegramDriveMsg::BootstrapFinished,
-                )
+                let svc_proxy = Arc::clone(&service);
+                Task::batch([
+                    Task::perform(
+                        async move { svc_proxy.load_proxy_config().await },
+                        TelegramDriveMsg::ProxyConfigLoaded,
+                    ),
+                    Task::perform(
+                        async move { service.bootstrap().await.map_err(|e| e.to_string()) },
+                        TelegramDriveMsg::BootstrapFinished,
+                    ),
+                ])
             }
 
             TelegramDriveMsg::BootstrapFinished(result) => {
@@ -317,7 +351,8 @@ impl TelegramDriveState {
                         self.sync_status = TelegramSyncStatus::Idle;
                         self.qr_payload = None;
                         self.auth_error = None;
-                        self.queue_missing_thumbnails()
+                        let sync_task = self.start_remote_sync_polling();
+                        Task::batch([sync_task, self.queue_missing_thumbnails()])
                     }
                     Err(err) => {
                         self.sync_status = TelegramSyncStatus::Error(err.clone());
@@ -761,6 +796,112 @@ impl TelegramDriveState {
                 }
             },
 
+            TelegramDriveMsg::ToggleProxyPanel => {
+                self.proxy_panel_open = !self.proxy_panel_open;
+                Task::none()
+            }
+            TelegramDriveMsg::ToggleProxyEnabled => {
+                self.proxy_enabled = !self.proxy_enabled;
+                Task::none()
+            }
+            TelegramDriveMsg::ProxyUrlChanged(url) => {
+                self.proxy_url_input = url;
+                Task::none()
+            }
+            TelegramDriveMsg::ProxyConfigLoaded(cfg) => {
+                self.proxy_enabled = cfg.enabled;
+                self.proxy_url_input = cfg.socks5_url;
+                Task::none()
+            }
+            TelegramDriveMsg::SaveProxyConfig => {
+                let cfg = TelegramProxyConfig {
+                    enabled: self.proxy_enabled,
+                    socks5_url: self.proxy_url_input.trim().to_owned(),
+                };
+                if let Err(err) = cfg.validate() {
+                    self.error_banner = Some(err);
+                    return Task::none();
+                }
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                self.proxy_panel_open = false;
+                self.account_menu_open = false;
+                Task::perform(
+                    async move {
+                        service
+                            .save_proxy_config(cfg)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    TelegramDriveMsg::ProxyConfigSaved,
+                )
+            }
+            TelegramDriveMsg::ProxyConfigSaved(res) => match res {
+                Ok(()) => {
+                    self.notice =
+                        Some("Configuração de proxy SOCKS5 salva. Reconectando...".to_owned());
+                    self.phase = TelegramPhase::Uninitialized;
+                    self.update(TelegramDriveMsg::EnsureBootstrapped, default_download_dir)
+                }
+                Err(err) => {
+                    self.error_banner = Some(err);
+                    Task::none()
+                }
+            },
+            TelegramDriveMsg::ProgressPollTick(generation) => {
+                if generation != self.progress_poll_gen || self.active_transfer.is_none() {
+                    return Task::none();
+                }
+                if let Some(svc) = &self.service
+                    && let Some(live) = svc.latest_transfer_progress()
+                {
+                    if let Some(wait) = live.flood_wait_secs {
+                        self.sync_status = TelegramSyncStatus::FloodWait { seconds: wait };
+                    }
+                    self.active_transfer = Some(live);
+                }
+                self.schedule_progress_poll(generation)
+            }
+            TelegramDriveMsg::RemoteSyncTick(generation) => {
+                if generation != self.sync_generation || self.phase != TelegramPhase::Ready {
+                    return Task::none();
+                }
+                // Evita competir com transferências ou salvamentos ativos
+                if self.active_transfer.is_some()
+                    || matches!(self.sync_status, TelegramSyncStatus::Saving)
+                {
+                    return self.schedule_remote_sync(generation);
+                }
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                Task::perform(
+                    async move {
+                        let result = service
+                            .poll_remote_changes()
+                            .await
+                            .map_err(|e| e.to_string());
+                        (generation, result)
+                    },
+                    |(generation, result)| TelegramDriveMsg::RemoteSyncFinished {
+                        generation,
+                        result,
+                    },
+                )
+            }
+            TelegramDriveMsg::RemoteSyncFinished { generation, result } => {
+                if generation != self.sync_generation || self.phase != TelegramPhase::Ready {
+                    return Task::none();
+                }
+                let next_tick = self.schedule_remote_sync(generation);
+                if let Ok(Some(updated)) = result {
+                    self.catalog = updated;
+                    return Task::batch([next_tick, self.queue_missing_thumbnails()]);
+                }
+                next_tick
+            }
+
             // Operações de arquivos/pastas
             TelegramDriveMsg::OpenNewFolderDialog => {
                 self.new_menu_open = false;
@@ -803,11 +944,19 @@ impl TelegramDriveState {
             TelegramDriveMsg::UploadFinished(res) => {
                 self.active_transfer = None;
                 self.transfer_cancel = None;
+                self.progress_poll_gen = self.progress_poll_gen.wrapping_add(1);
                 match res {
-                    Ok((entry, catalog)) => {
-                        self.catalog = catalog;
+                    Ok(outcome) => {
+                        self.catalog = outcome.catalog;
                         self.sync_status = TelegramSyncStatus::Idle;
-                        self.notice = Some(format!("Enviado para Vagnarok Drive: {}", entry.name));
+                        self.notice = Some(if outcome.deduplicated {
+                            format!(
+                                "Deduplicado instantaneamente (0 bytes reenviados): {}",
+                                outcome.entry.name
+                            )
+                        } else {
+                            format!("Enviado para Vagnarok Drive: {}", outcome.entry.name)
+                        });
                         self.error_banner = None;
                     }
                     Err(err) => {
@@ -831,6 +980,8 @@ impl TelegramDriveState {
             } => {
                 self.active_transfer = None;
                 self.transfer_cancel = None;
+                self.progress_poll_gen = self.progress_poll_gen.wrapping_add(1);
+                self.sync_status = TelegramSyncStatus::Idle;
                 match result {
                     Ok(path) => {
                         if open_after {
@@ -1081,18 +1232,25 @@ impl TelegramDriveState {
             transferred_bytes: 0,
             total_bytes,
             speed_bps: 0.0,
+            segment_index: 0,
+            segment_total: 1,
+            flood_wait_secs: None,
         });
         self.sync_status = TelegramSyncStatus::Saving;
+        let poll_task = self.start_progress_polling();
 
-        Task::perform(
-            async move {
-                service
-                    .upload_file(&next_path, &dest_folder, cancel, None)
-                    .await
-                    .map_err(format_tg_error)
-            },
-            TelegramDriveMsg::UploadFinished,
-        )
+        Task::batch([
+            poll_task,
+            Task::perform(
+                async move {
+                    service
+                        .upload_file(&next_path, &dest_folder, cancel, None)
+                        .await
+                        .map_err(format_tg_error)
+                },
+                TelegramDriveMsg::UploadFinished,
+            ),
+        ])
     }
 
     fn start_download(
@@ -1115,6 +1273,7 @@ impl TelegramDriveState {
         };
         let cancel = CancellationToken::new();
         self.transfer_cancel = Some(cancel.clone());
+        let seg_total = entry.segments.len().max(1);
         self.active_transfer = Some(TelegramTransferProgress {
             id: service.next_transfer_id(),
             name: entry.name.clone(),
@@ -1122,27 +1281,64 @@ impl TelegramDriveState {
             transferred_bytes: 0,
             total_bytes: entry.size_bytes,
             speed_bps: 0.0,
+            segment_index: 0,
+            segment_total: seg_total,
+            flood_wait_secs: None,
         });
+        let poll_task = self.start_progress_polling();
 
         let entry_name = entry.name.clone();
+        Task::batch([
+            poll_task,
+            Task::perform(
+                async move {
+                    let res = if open_after {
+                        service
+                            .download_entry_to_preview_cache(&entry_id, cancel, None)
+                            .await
+                    } else {
+                        service
+                            .download_entry_to_dir(&entry_id, &dest_dir, cancel, None)
+                            .await
+                    };
+                    (entry_name, open_after, res.map_err(format_tg_error))
+                },
+                |(entry_name, open_after, result)| TelegramDriveMsg::EntryDownloaded {
+                    entry_name,
+                    open_after,
+                    result,
+                },
+            ),
+        ])
+    }
+
+    fn start_progress_polling(&mut self) -> Task<TelegramDriveMsg> {
+        self.progress_poll_gen = self.progress_poll_gen.wrapping_add(1);
+        self.schedule_progress_poll(self.progress_poll_gen)
+    }
+
+    fn schedule_progress_poll(&self, generation: u64) -> Task<TelegramDriveMsg> {
         Task::perform(
             async move {
-                let res = if open_after {
-                    service
-                        .download_entry_to_preview_cache(&entry_id, cancel, None)
-                        .await
-                } else {
-                    service
-                        .download_entry_to_dir(&entry_id, &dest_dir, cancel, None)
-                        .await
-                };
-                (entry_name, open_after, res.map_err(format_tg_error))
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                generation
             },
-            |(entry_name, open_after, result)| TelegramDriveMsg::EntryDownloaded {
-                entry_name,
-                open_after,
-                result,
+            TelegramDriveMsg::ProgressPollTick,
+        )
+    }
+
+    fn start_remote_sync_polling(&mut self) -> Task<TelegramDriveMsg> {
+        self.sync_generation = self.sync_generation.wrapping_add(1);
+        self.schedule_remote_sync(self.sync_generation)
+    }
+
+    fn schedule_remote_sync(&self, generation: u64) -> Task<TelegramDriveMsg> {
+        Task::perform(
+            async move {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                generation
             },
+            TelegramDriveMsg::RemoteSyncTick,
         )
     }
 

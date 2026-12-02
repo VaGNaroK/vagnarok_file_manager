@@ -30,10 +30,11 @@ fast_image_resize = "6.1"
 flate2 = "1.1"
 fluent-bundle = "0.16"
 fluent-syntax = "0.12"
+futures-util = "0.3"
 gix = { version = "0.90", default-features = false, features = ["sha1", "status"] }
-grammers-client = { version = "0.12", default-features = false, features = ["fs"] }
+grammers-client = { version = "0.12", default-features = false, features = ["fs", "proxy"] }
 grammers-crypto = "0.12"
-grammers-mtsender = "0.12"
+grammers-mtsender = { version = "0.12", features = ["proxy"] }
 grammers-session = { version = "0.12", default-features = false, features = ["serde"] }
 grammers-tl-types = { version = "0.12", features = ["tl-mtproto"] }
 iced = { version = "0.14", features = ["wgpu", "tokio", "image", "svg", "canvas", "highlighter", "advanced", "linux-theme-detection", "x11", "wayland"] }

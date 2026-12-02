@@ -3873,11 +3873,36 @@ impl App {
             }
             Message::DiskAnalyzer(msg) => crate::disk_analyzer::handle_disk_analyzer_msg(self, msg),
             Message::Telegram(msg) => {
-                let download_dir = self
-                    .places
-                    .downloads
+                // Em Split View (F3), se o painel oposto for uma pasta local real,
+                // baixa arquivos do Telegram Drive direto para ela!
+                let split_local_dest = self.split_view.as_ref().and_then(|split| {
+                    let left_path = self.left_tab().map(|t| &t.current_path);
+                    let right_path = Some(&split.right_tab.current_path);
+                    let candidate = match split.active_pane {
+                        SplitPane::Left => right_path,
+                        SplitPane::Right => left_path,
+                    }?;
+                    if !fm_core::is_virtual_telegram_path(candidate)
+                        && !fm_core::is_virtual_readonly_dir(candidate)
+                        && candidate.is_dir()
+                    {
+                        Some(candidate.clone())
+                    } else {
+                        None
+                    }
+                });
+                let download_dir = split_local_dest
                     .clone()
+                    .or_else(|| self.places.downloads.clone())
                     .unwrap_or_else(|| self.places.home.clone());
+                let downloaded_to_split = matches!(
+                    msg,
+                    TelegramDriveMsg::EntryDownloaded {
+                        open_after: false,
+                        result: Ok(_),
+                        ..
+                    }
+                ) && split_local_dest.is_some();
                 let nav_changed = matches!(
                     msg,
                     TelegramDriveMsg::SelectSection(_)
@@ -3896,6 +3921,10 @@ impl App {
                         tab.current_path = next_virtual;
                         tab.title = display_tab_title(&tab.current_path);
                     }
+                }
+                if downloaded_to_split && let Some(dest) = split_local_dest {
+                    let reload = self.reload_matching_dir_tabs(&dest);
+                    return Task::batch([task, reload]);
                 }
                 task
             }
@@ -7905,6 +7934,15 @@ impl App {
         let Some(transfer) = self.clipboard.clone() else {
             return clipboard::read().map(Message::SystemClipboardPasteRead);
         };
+        if self
+            .current_tab()
+            .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path))
+        {
+            self.clipboard = None;
+            return self.update(Message::Telegram(TelegramDriveMsg::UploadLocalPaths(
+                transfer.paths,
+            )));
+        }
         let task = self.start_transfer_with_conflict_check(transfer.mode, transfer.paths);
         if !matches!(self.active_dialog, Some(ActiveDialog::Conflict { .. })) {
             self.clipboard = None;

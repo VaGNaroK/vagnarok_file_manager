@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::error::TelegramError;
-use crate::types::TelegramCredentials;
+use crate::types::{TelegramCredentials, TelegramProxyConfig};
 
 const ENVELOPE_MAGIC: &[u8; 4] = b"VTG1";
 const NONCE_LEN: usize = 24;
@@ -27,6 +27,7 @@ pub struct TelegramStoragePaths {
     pub root_dir: PathBuf,
     pub key_file: PathBuf,
     pub credentials_file: PathBuf,
+    pub proxy_file: PathBuf,
     pub session_file: PathBuf,
     pub cache_db_file: PathBuf,
     pub preview_cache_dir: PathBuf,
@@ -51,6 +52,7 @@ impl TelegramStoragePaths {
         Self {
             key_file: root_dir.join(".device.key"),
             credentials_file: root_dir.join("credentials.enc"),
+            proxy_file: root_dir.join("proxy.enc"),
             session_file: root_dir.join("session.enc"),
             cache_db_file: root_dir.join("telegram_cache.redb"),
             preview_cache_dir: root_dir.join("preview_cache"),
@@ -143,6 +145,40 @@ impl TelegramStoragePaths {
         remove_if_exists(&self.credentials_file)?;
         remove_if_exists(&self.session_file)?;
         Ok(())
+    }
+
+    /// Salva configuração opcional de proxy SOCKS5 cifrada em disco.
+    pub fn save_proxy_config(&self, proxy: &TelegramProxyConfig) -> Result<(), TelegramError> {
+        proxy
+            .validate()
+            .map_err(TelegramError::InvalidCredentials)?;
+        let json = serde_json::to_vec(proxy)
+            .map_err(|e| TelegramError::Crypto(format!("falha ao serializar proxy: {e}")))?;
+        let mut key = self.load_or_create_device_key()?;
+        let encrypted = encrypt_blob(&key, &json);
+        key.zeroize();
+        let encrypted = encrypted?;
+        write_atomic_restricted(&self.proxy_file, &encrypted)
+    }
+
+    /// Carrega configuração de proxy SOCKS5 (padrão desativado se não existir).
+    pub fn load_proxy_config(&self) -> Result<TelegramProxyConfig, TelegramError> {
+        if !self.proxy_file.exists() {
+            return Ok(TelegramProxyConfig::default());
+        }
+        let blob = fs::read(&self.proxy_file).map_err(|e| TelegramError::Io {
+            path: self.proxy_file.clone(),
+            message: e.to_string(),
+        })?;
+        let mut key = self.load_or_create_device_key()?;
+        let plain = decrypt_blob(&key, &blob);
+        key.zeroize();
+        let Ok(mut plain) = plain else {
+            return Ok(TelegramProxyConfig::default());
+        };
+        let cfg = serde_json::from_slice(&plain).unwrap_or_default();
+        plain.zeroize();
+        Ok(cfg)
     }
 
     /// Remove apenas a sessão MTProto (mantendo `api_id`/`api_hash`).

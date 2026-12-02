@@ -2,8 +2,9 @@
 //!
 //! Implementa autenticação com credenciais fornecidas pelo usuário (`api_id`/`api_hash`),
 //! persistência cifrada de sessão sem SQLite/C, canal privado exclusivo `Vagnarok Drive`,
-//! catálogo virtual comprimido (`vagnarok_drive_v1`), cache local em `redb` e pipeline
-//! assíncrono de upload/download com suporte multiplataforma (Linux e Windows).
+//! catálogo virtual comprimido (`vagnarok_drive_v1`), cache local em `redb`, deduplicação `SHA-256`,
+//! upload multi-segmento com checkpoints resumíveis, downloader concorrente em pipeline (3 workers)
+//! com step-down adaptativo em `FLOOD_WAIT` e proxy SOCKS5 opcional (Linux e Windows).
 
 pub mod auth;
 pub mod cache;
@@ -19,13 +20,16 @@ pub mod types;
 pub use auth::AuthOutcome;
 pub use catalog::{CATALOG_PREFIX, VAGNAROK_DRIVE_CHANNEL_TITLE};
 pub use error::TelegramError;
-pub use service::{BootstrapResult, TelegramDriveService};
+pub use service::{BootstrapResult, TelegramDriveService, UploadOutcome};
 pub use session_store::TelegramStoragePaths;
 pub use transfer::ProgressCallback;
 pub use types::{
     CloudCatalog, CloudEncryptionMeta, CloudEntry, CloudEntryKind, CloudSegment, QrLoginPayload,
-    TelegramAccountInfo, TelegramCredentials, TelegramSection, TelegramSizeFilter,
+    SAFE_FREE_SEGMENT_BYTES, SAFE_PREMIUM_SEGMENT_BYTES, SegmentSlice, TelegramAccountInfo,
+    TelegramCredentials, TelegramProxyConfig, TelegramSection, TelegramSizeFilter,
     TelegramSortField, TelegramSyncStatus, TelegramTimeFilter, TelegramTransferProgress,
-    TelegramTypeFilter, classify_entry_type, filter_and_sort_entries, infer_mime_from_name,
-    join_cloud_path, normalize_cloud_folder_path, parent_cloud_path, sanitize_download_filename,
+    TelegramTypeFilter, UploadCheckpoint, classify_entry_type, filter_and_sort_entries,
+    find_dedupe_candidate, has_dedupe_size_candidate, infer_mime_from_name, join_cloud_path,
+    normalize_cloud_folder_path, parent_cloud_path, plan_upload_segments,
+    sanitize_download_filename,
 };

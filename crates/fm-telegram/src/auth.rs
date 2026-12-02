@@ -3,7 +3,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use grammers_client::Client;
 use grammers_client::client::{LoginToken, PasswordToken, SignInError};
-use grammers_mtsender::{SenderPool, SenderPoolHandle};
+use grammers_mtsender::{ConnectionParams, SenderPool, SenderPoolHandle};
 use grammers_session::Session;
 use grammers_tl_types as tl;
 use qrcode::QrCode;
@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 
 use crate::error::TelegramError;
 use crate::session_store::{EncryptedFileSession, TelegramStoragePaths};
-use crate::types::{QrLoginPayload, TelegramAccountInfo, TelegramCredentials};
+use crate::types::{QrLoginPayload, TelegramAccountInfo, TelegramCredentials, TelegramProxyConfig};
 
 /// Resultado de uma tentativa de login (código SMS/app ou QR).
 #[derive(Debug, Clone)]
@@ -34,16 +34,28 @@ pub struct TelegramConnection {
 }
 
 impl TelegramConnection {
-    /// Abre o `SenderPool` MTProto 2.0 com as credenciais informadas pelo usuário e a sessão cifrada.
+    /// Abre o `SenderPool` MTProto 2.0 com as credenciais, proxy SOCKS5 opcional e sessão cifrada.
     pub fn connect(
         credentials: TelegramCredentials,
+        proxy: &TelegramProxyConfig,
         paths: TelegramStoragePaths,
     ) -> Result<Self, TelegramError> {
         credentials
             .validate()
             .map_err(TelegramError::InvalidCredentials)?;
+        proxy
+            .validate()
+            .map_err(TelegramError::InvalidCredentials)?;
         let session = Arc::new(EncryptedFileSession::load_or_create(paths.clone())?);
-        let pool = SenderPool::new(Arc::clone(&session), credentials.api_id);
+        let mut params = ConnectionParams {
+            device_model: "Vagnarok File Manager".to_owned(),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            ..ConnectionParams::default()
+        };
+        if let Some(proxy_url) = proxy.effective_url() {
+            params.proxy_url = Some(proxy_url.to_owned());
+        }
+        let pool = SenderPool::with_configuration(Arc::clone(&session), credentials.api_id, params);
         let pool_handle = pool.handle.thin.clone();
         let client = Client::new(pool.handle);
         let runner_task = tokio::spawn(pool.runner.run());
@@ -360,12 +372,14 @@ fn build_srp_password_check(
 }
 
 fn user_to_account_info(user: &grammers_client::peer::User) -> TelegramAccountInfo {
+    let is_premium = matches!(user.raw, tl::enums::User::User(ref u) if u.premium);
     TelegramAccountInfo {
         user_id: user.id().bare_id_unchecked(),
         first_name: user.first_name().unwrap_or("Telegram").to_owned(),
         last_name: user.last_name().map(str::to_owned),
         username: user.username().map(str::to_owned),
         phone: user.phone().map(str::to_owned),
+        is_premium,
     }
 }
 
@@ -380,6 +394,7 @@ fn tl_user_to_account_info(user: &tl::enums::User) -> TelegramAccountInfo {
             last_name: u.last_name.clone(),
             username: u.username.clone(),
             phone: u.phone.clone(),
+            is_premium: u.premium,
         },
         tl::enums::User::Empty(e) => TelegramAccountInfo {
             user_id: e.id,
@@ -387,6 +402,7 @@ fn tl_user_to_account_info(user: &tl::enums::User) -> TelegramAccountInfo {
             last_name: None,
             username: None,
             phone: None,
+            is_premium: false,
         },
     }
 }

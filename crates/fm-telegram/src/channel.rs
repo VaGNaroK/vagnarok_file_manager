@@ -219,6 +219,26 @@ pub async fn load_or_init_remote_catalog(
     })
 }
 
+/// Checagem leve somente leitura (1 RPC) que lê apenas o número de revisão do manifesto fixado.
+/// Usada pelo polling em segundo plano (30s) para evitar baixar o catálogo inteiro sem necessidade.
+pub async fn fetch_remote_manifest_revision(
+    client: &Client,
+    channel: DriveChannelRef,
+) -> Result<Option<u64>, TelegramError> {
+    let Some(pinned) = client
+        .get_pinned_message(channel.peer_ref())
+        .await
+        .map_err(TelegramError::from_invocation)?
+    else {
+        return Ok(None);
+    };
+    if !is_vagnarok_catalog_message(pinned.text()) {
+        return Ok(None);
+    }
+    let parsed = parse_chunk_message(pinned.id(), pinned.text())?;
+    Ok(Some(parsed.payload.revision))
+}
+
 /// Salva o catálogo atualizado no canal usando edição in-place apenas nos chunks alterados
 /// (append-stable para minimizar RPCs e evitar `FLOOD_WAIT`).
 pub async fn save_remote_catalog(

@@ -13,6 +13,7 @@ directories.workspace = true
 fast_image_resize.workspace = true
 flate2.workspace = true
 fm-core.workspace = true
+futures-util.workspace = true
 grammers-client.workspace = true
 grammers-crypto.workspace = true
 grammers-mtsender.workspace = true

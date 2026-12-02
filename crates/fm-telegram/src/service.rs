@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::UNIX_EPOCH;
 
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -9,16 +10,21 @@ use crate::auth::{AuthOutcome, TelegramConnection};
 use crate::cache::{CachedDriveSnapshot, TelegramLocalCache};
 use crate::channel::{
     DriveChannelRef, RemoteCatalogState, discover_or_create_drive_channel,
-    load_or_init_remote_catalog, save_remote_catalog,
+    fetch_remote_manifest_revision, load_or_init_remote_catalog, save_remote_catalog,
 };
 use crate::error::TelegramError;
 use crate::session_store::TelegramStoragePaths;
 use crate::thumbnails::fetch_remote_thumbnail;
-use crate::transfer::{ProgressCallback, download_cloud_file, upload_local_file};
+use crate::transfer::{
+    AUTO_HASH_MAX_BYTES, CheckpointSaveFn, ProgressCallback, UploadRequest, clone_channel_messages,
+    compute_file_sha256_streaming, compute_local_file_fingerprint, download_cloud_file_v2,
+    upload_local_file_v2,
+};
 use crate::types::{
-    CloudCatalog, CloudEntry, CloudEntryKind, QrLoginPayload, TelegramAccountInfo,
-    TelegramCredentials, generate_entry_id, join_cloud_path, normalize_cloud_folder_path,
-    sanitize_download_filename,
+    CloudCatalog, CloudEntry, CloudEntryKind, CloudSegment, QrLoginPayload, TelegramAccountInfo,
+    TelegramCredentials, TelegramProxyConfig, TelegramTransferProgress, find_dedupe_candidate,
+    generate_entry_id, has_dedupe_size_candidate, infer_mime_from_name, join_cloud_path,
+    normalize_cloud_folder_path, sanitize_download_filename,
 };
 
 /// Resultado do bootstrap inicial do Vagnarok Telegram Drive.
@@ -35,9 +41,18 @@ pub enum BootstrapResult {
     },
 }
 
+/// Resultado de upload (informa se houve deduplicação instantânea sem reenviar bytes).
+#[derive(Debug, Clone)]
+pub struct UploadOutcome {
+    pub entry: CloudEntry,
+    pub catalog: CloudCatalog,
+    pub deduplicated: bool,
+}
+
 struct ServiceInner {
     paths: TelegramStoragePaths,
-    cache: Option<TelegramLocalCache>,
+    cache: Option<Arc<TelegramLocalCache>>,
+    proxy: TelegramProxyConfig,
     conn: Option<TelegramConnection>,
     account: Option<TelegramAccountInfo>,
     remote: Option<RemoteCatalogState>,
@@ -48,6 +63,7 @@ struct ServiceInner {
 pub struct TelegramDriveService {
     inner: Arc<Mutex<ServiceInner>>,
     next_transfer_id: Arc<AtomicU64>,
+    live_progress: Arc<StdMutex<Option<TelegramTransferProgress>>>,
 }
 
 impl TelegramDriveService {
@@ -60,21 +76,70 @@ impl TelegramDriveService {
     /// Inicializa o serviço sob um diretório específico (ideal para testes).
     pub fn with_paths(paths: TelegramStoragePaths) -> Result<Self, TelegramError> {
         let _ = paths.ensure_dirs();
-        let cache = TelegramLocalCache::open(paths.cache_db_file.clone()).ok();
+        let proxy = paths.load_proxy_config().unwrap_or_default();
+        let cache = TelegramLocalCache::open(paths.cache_db_file.clone())
+            .ok()
+            .map(Arc::new);
         Ok(Self {
             inner: Arc::new(Mutex::new(ServiceInner {
                 paths,
                 cache,
+                proxy,
                 conn: None,
                 account: None,
                 remote: None,
             })),
             next_transfer_id: Arc::new(AtomicU64::new(1)),
+            live_progress: Arc::new(StdMutex::new(None)),
         })
     }
 
     pub fn next_transfer_id(&self) -> u64 {
         self.next_transfer_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Lê o último snapshot de progresso de transferência sem bloquear (usado pela UI a 10 Hz).
+    pub fn latest_transfer_progress(&self) -> Option<TelegramTransferProgress> {
+        self.live_progress.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn set_live_progress(&self, progress: Option<TelegramTransferProgress>) {
+        if let Ok(mut guard) = self.live_progress.lock() {
+            *guard = progress;
+        }
+    }
+
+    fn make_progress_callback(&self, extra: Option<ProgressCallback>) -> ProgressCallback {
+        let slot = Arc::clone(&self.live_progress);
+        Arc::new(move |prog: TelegramTransferProgress| {
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(prog.clone());
+            }
+            if let Some(cb) = &extra {
+                cb(prog);
+            }
+        })
+    }
+
+    /// Carrega configuração atual de proxy SOCKS5.
+    pub async fn load_proxy_config(&self) -> TelegramProxyConfig {
+        let guard = self.inner.lock().await;
+        guard.proxy.clone()
+    }
+
+    /// Salva configuração opcional de proxy SOCKS5 e reconecta o pool MTProto.
+    pub async fn save_proxy_config(&self, proxy: TelegramProxyConfig) -> Result<(), TelegramError> {
+        proxy
+            .validate()
+            .map_err(TelegramError::InvalidCredentials)?;
+        let mut guard = self.inner.lock().await;
+        guard.paths.save_proxy_config(&proxy)?;
+        guard.proxy = proxy;
+        if let Some(old) = guard.conn.take() {
+            old.shutdown();
+        }
+        guard.remote = None;
+        Ok(())
     }
 
     /// Verifica se já existem credenciais (`api_id`/`api_hash`) salvas localmente.
@@ -96,7 +161,8 @@ impl TelegramDriveService {
         guard.account = None;
         guard.remote = None;
         let paths = guard.paths.clone();
-        guard.conn = Some(TelegramConnection::connect(creds, paths)?);
+        let proxy = guard.proxy.clone();
+        guard.conn = Some(TelegramConnection::connect(creds, &proxy, paths)?);
         Ok(())
     }
 
@@ -126,7 +192,8 @@ impl TelegramDriveService {
 
         if guard.conn.is_none() {
             let paths = guard.paths.clone();
-            guard.conn = Some(TelegramConnection::connect(creds, paths)?);
+            let proxy = guard.proxy.clone();
+            guard.conn = Some(TelegramConnection::connect(creds, &proxy, paths)?);
         }
 
         let Some(conn) = guard.conn.as_ref() else {
@@ -144,7 +211,6 @@ impl TelegramDriveService {
         let client = conn.client.clone();
         guard.account = Some(account.clone());
 
-        // Se já existe snapshot local em `redb`, hidrata imediatamente antes do sync remoto.
         let cached = guard
             .cache
             .as_ref()
@@ -152,7 +218,6 @@ impl TelegramDriveService {
 
         drop(guard);
 
-        // Descobre/cria canal exclusivo `Vagnarok Drive` e carrega catálogo remoto.
         let channel = discover_or_create_drive_channel(&client).await?;
         let remote = load_or_init_remote_catalog(&client, channel).await?;
         let catalog = remote.catalog.clone();
@@ -177,18 +242,6 @@ impl TelegramDriveService {
             catalog,
             from_cache,
         })
-    }
-
-    /// Lê apenas o snapshot local em `redb` (se existir) para cold boot instantâneo sem rede.
-    pub async fn load_cached_snapshot(
-        &self,
-        user_id: i64,
-    ) -> Result<Option<CloudCatalog>, TelegramError> {
-        let guard = self.inner.lock().await;
-        let Some(cache) = &guard.cache else {
-            return Ok(None);
-        };
-        Ok(cache.load_snapshot(user_id)?.map(|s| s.catalog))
     }
 
     /// Solicita código de login por telefone.
@@ -248,7 +301,7 @@ impl TelegramDriveService {
         Ok(res)
     }
 
-    /// Encerra a sessão no Telegram (mantendo `api_id`/`api_hash` salvos).
+    /// Encerra a sessão no Telegram (mantendo `api_id`/`api_hash` e proxy salvos).
     pub async fn sign_out(&self) -> Result<(), TelegramError> {
         let mut guard = self.inner.lock().await;
         if let Some(mut conn) = guard.conn.take() {
@@ -266,7 +319,7 @@ impl TelegramDriveService {
 
     /// Recarrega o catálogo remoto direto do canal `Vagnarok Drive`.
     pub async fn refresh_catalog(&self) -> Result<CloudCatalog, TelegramError> {
-        let (client, channel, user_id) = self.require_ready_handles().await?;
+        let (client, channel, user_id, _) = self.require_ready_handles().await?;
         let remote = load_or_init_remote_catalog(&client, channel).await?;
         let catalog = remote.catalog.clone();
 
@@ -284,6 +337,31 @@ impl TelegramDriveService {
         }
         guard.remote = Some(remote);
         Ok(catalog)
+    }
+
+    /// Polling leve read-only (30s): consulta apenas a revisão do manifesto fixado e só recarrega
+    /// o catálogo completo se outro dispositivo tiver gravado uma revisão mais nova.
+    pub async fn poll_remote_changes(&self) -> Result<Option<CloudCatalog>, TelegramError> {
+        let (client, channel, local_rev) = {
+            let guard = self.inner.lock().await;
+            let client = guard
+                .conn
+                .as_ref()
+                .ok_or(TelegramError::NotAuthorized)?
+                .client
+                .clone();
+            let remote = guard.remote.as_ref().ok_or(TelegramError::NotAuthorized)?;
+            (client, remote.channel, remote.catalog.revision)
+        };
+
+        let Some(remote_rev) = fetch_remote_manifest_revision(&client, channel).await? else {
+            return Ok(None);
+        };
+        if remote_rev <= local_rev {
+            return Ok(None);
+        }
+        let updated = self.refresh_catalog().await?;
+        Ok(Some(updated))
     }
 
     /// Cria uma nova pasta virtual dentro de `parent_folder` e persiste o catálogo.
@@ -332,30 +410,155 @@ impl TelegramDriveService {
         .await
     }
 
-    /// Faz upload de um arquivo local para `dest_folder`, grava a miniatura no cache e salva no catálogo.
+    /// Upload Fase 2:
+    /// 1) Pré-filtro de tamanho + `SHA-256` em streaming -> deduplicação por clonagem (0 bytes reenviados);
+    /// 2) Divisão multi-segmento (>1,9 GiB free / >3,8 GiB Premium) com checkpoints resumíveis em `redb`;
+    /// 3) Progresso ao vivo + miniatura automática + gravação atômica no catálogo.
     pub async fn upload_file(
         &self,
         local_path: &Path,
         dest_folder: &str,
         cancel: CancellationToken,
         on_progress: Option<ProgressCallback>,
-    ) -> Result<(CloudEntry, CloudCatalog), TelegramError> {
-        let (client, channel, user_id) = self.require_ready_handles().await?;
+    ) -> Result<UploadOutcome, TelegramError> {
+        let (client, channel, user_id, is_premium) = self.require_ready_handles().await?;
+        let meta = tokio::fs::metadata(local_path)
+            .await
+            .map_err(|e| TelegramError::Io {
+                path: local_path.to_path_buf(),
+                message: e.to_string(),
+            })?;
+        let size_bytes = meta.len();
+        let mtime_nanos = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let fingerprint = compute_local_file_fingerprint(local_path, size_bytes, mtime_nanos);
+
+        let (entries_snapshot, cache_arc) = {
+            let guard = self.inner.lock().await;
+            let entries = guard
+                .remote
+                .as_ref()
+                .map(|r| r.catalog.entries.clone())
+                .unwrap_or_default();
+            (entries, guard.cache.clone())
+        };
+
+        // Calcula SHA-256 em streaming para arquivos <= 2 GiB ou se houver candidato de mesmo tamanho.
+        let sha256 = if size_bytes > 0
+            && (size_bytes <= AUTO_HASH_MAX_BYTES
+                || has_dedupe_size_candidate(&entries_snapshot, size_bytes))
+        {
+            Some(compute_file_sha256_streaming(local_path, &cancel).await?)
+        } else {
+            None
+        };
+
+        // 1. Deduplicação: se já existir arquivo idêntico no canal, clona as mensagens sem reenviar bytes!
+        if let Some(ref hash) = sha256
+            && let Some(existing) = find_dedupe_candidate(&entries_snapshot, size_bytes, hash)
+        {
+            let src_ids: Vec<i32> = if !existing.segments.is_empty() {
+                existing.segments.iter().map(|s| s.message_id).collect()
+            } else {
+                vec![existing.message_id]
+            };
+            let cloned_ids = match clone_channel_messages(&client, channel, &src_ids).await {
+                Ok(ids) if ids.len() == src_ids.len() => ids,
+                _ => src_ids.clone(),
+            };
+
+            let file_name = local_path
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| existing.name.clone());
+            let new_segments: Vec<CloudSegment> = if !existing.segments.is_empty() {
+                existing
+                    .segments
+                    .iter()
+                    .zip(cloned_ids.iter())
+                    .map(|(seg, &new_id)| CloudSegment {
+                        message_id: new_id,
+                        size_bytes: seg.size_bytes,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let entry = CloudEntry {
+                id: generate_entry_id(),
+                name: file_name.clone(),
+                folder_path: normalize_cloud_folder_path(dest_folder),
+                kind: CloudEntryKind::File,
+                size_bytes,
+                mime: infer_mime_from_name(&file_name),
+                message_id: cloned_ids.first().copied().unwrap_or(existing.message_id),
+                segments: new_segments,
+                sha256: Some(hash.clone()),
+                enc: None,
+                uploaded_at: chrono::Utc::now().timestamp(),
+                last_opened_at: None,
+                starred: false,
+                archived: false,
+                trashed: false,
+                trashed_at: None,
+            };
+
+            let entry_clone = entry.clone();
+            let catalog = self
+                .mutate_and_save_catalog(move |cat| {
+                    cat.entries.push(entry_clone);
+                    Ok(())
+                })
+                .await?;
+            self.set_live_progress(None);
+            return Ok(UploadOutcome {
+                entry,
+                catalog,
+                deduplicated: true,
+            });
+        }
+
+        // 2. Upload multi-segmento com checkpoints resumíveis em `redb`
+        let existing_checkpoint = cache_arc
+            .as_ref()
+            .and_then(|c| c.load_checkpoint(user_id, &fingerprint).ok().flatten());
+        let on_checkpoint: Option<CheckpointSaveFn> = cache_arc.as_ref().map(|c| {
+            let c_cl = Arc::clone(c);
+            Arc::new(move |cp: &crate::types::UploadCheckpoint| {
+                let _ = c_cl.save_checkpoint(user_id, cp);
+            }) as CheckpointSaveFn
+        });
+
         let transfer_id = self.next_transfer_id();
-        let (entry, thumb_bytes) = upload_local_file(
+        let progress_cb = self.make_progress_callback(on_progress);
+
+        let res = upload_local_file_v2(
             &client,
             channel,
-            local_path,
-            dest_folder,
-            transfer_id,
-            cancel,
-            on_progress,
+            UploadRequest {
+                local_path,
+                dest_folder,
+                is_premium,
+                transfer_id,
+                precomputed_sha256: sha256,
+                existing_checkpoint,
+                on_checkpoint,
+                cancel,
+                on_progress: Some(progress_cb),
+            },
         )
-        .await?;
+        .await;
+        self.set_live_progress(None);
 
-        if let Some(thumb) = thumb_bytes {
-            let guard = self.inner.lock().await;
-            if let Some(cache) = &guard.cache {
+        let (entry, thumb_bytes, finished_fp) = res?;
+
+        if let Some(cache) = &cache_arc {
+            let _ = cache.delete_checkpoint(user_id, &finished_fp);
+            if let Some(thumb) = thumb_bytes {
                 let _ = cache.save_thumbnail(user_id, entry.message_id, &thumb);
             }
         }
@@ -368,10 +571,14 @@ impl TelegramDriveService {
             })
             .await?;
 
-        Ok((entry, catalog))
+        Ok(UploadOutcome {
+            entry,
+            catalog,
+            deduplicated: false,
+        })
     }
 
-    /// Baixa uma entrada do catálogo para o diretório local de destino (evitando path traversal).
+    /// Baixa uma entrada (simples ou multi-segmento) usando o downloader concorrente em pipeline (3 workers).
     pub async fn download_entry_to_dir(
         &self,
         entry_id: &str,
@@ -379,21 +586,24 @@ impl TelegramDriveService {
         cancel: CancellationToken,
         on_progress: Option<ProgressCallback>,
     ) -> Result<PathBuf, TelegramError> {
-        let (client, channel, _) = self.require_ready_handles().await?;
+        let (client, channel, _, _) = self.require_ready_handles().await?;
         let entry = self.find_entry(entry_id).await?;
         let safe_name = sanitize_download_filename(&entry.name);
         let dest_path = dest_dir.join(safe_name);
         let transfer_id = self.next_transfer_id();
-        let saved = download_cloud_file(
+        let progress_cb = self.make_progress_callback(on_progress);
+        let res = download_cloud_file_v2(
             &client,
             channel,
             &entry,
             &dest_path,
             transfer_id,
             cancel,
-            on_progress,
+            Some(progress_cb),
         )
-        .await?;
+        .await;
+        self.set_live_progress(None);
+        let saved = res?;
         let _ = self.mark_opened(entry_id).await;
         Ok(saved)
     }
@@ -405,7 +615,7 @@ impl TelegramDriveService {
         cancel: CancellationToken,
         on_progress: Option<ProgressCallback>,
     ) -> Result<PathBuf, TelegramError> {
-        let (client, channel, user_id) = self.require_ready_handles().await?;
+        let (client, channel, user_id, _) = self.require_ready_handles().await?;
         let entry = self.find_entry(entry_id).await?;
         let preview_dir = {
             let guard = self.inner.lock().await;
@@ -422,16 +632,19 @@ impl TelegramDriveService {
             return Ok(cached_path);
         }
         let transfer_id = self.next_transfer_id();
-        let saved = download_cloud_file(
+        let progress_cb = self.make_progress_callback(on_progress);
+        let res = download_cloud_file_v2(
             &client,
             channel,
             &entry,
             &cached_path,
             transfer_id,
             cancel,
-            on_progress,
+            Some(progress_cb),
         )
-        .await?;
+        .await;
+        self.set_live_progress(None);
+        let saved = res?;
         let _ = self.mark_opened(entry_id).await;
         Ok(saved)
     }
@@ -441,7 +654,7 @@ impl TelegramDriveService {
         &self,
         message_id: i32,
     ) -> Result<Option<Vec<u8>>, TelegramError> {
-        let (client, channel, user_id) = self.require_ready_handles().await?;
+        let (client, channel, user_id, _) = self.require_ready_handles().await?;
         {
             let guard = self.inner.lock().await;
             if let Some(cache) = &guard.cache
@@ -595,9 +808,9 @@ impl TelegramDriveService {
         .await
     }
 
-    /// Exclui permanentemente um item (apaga mensagem no canal + remove do catálogo).
+    /// Exclui permanentemente um item (apaga mensagem e segmentos no canal + remove do catálogo).
     pub async fn delete_permanently(&self, entry_id: &str) -> Result<CloudCatalog, TelegramError> {
-        let (client, channel, _) = self.require_ready_handles().await?;
+        let (client, channel, _, _) = self.require_ready_handles().await?;
         let id = entry_id.to_owned();
         let mut msg_ids_to_delete: Vec<i32> = Vec::new();
 
@@ -609,22 +822,15 @@ impl TelegramDriveService {
                     .position(|e| e.id == id)
                     .ok_or_else(|| TelegramError::EntryNotFound(id.clone()))?;
                 let removed = cat.entries.remove(idx);
-                if removed.message_id > 0 {
-                    msg_ids_to_delete.push(removed.message_id);
-                }
-                for seg in &removed.segments {
-                    if seg.message_id > 0 {
-                        msg_ids_to_delete.push(seg.message_id);
-                    }
-                }
+                collect_entry_msg_ids(&removed, &mut msg_ids_to_delete);
                 if removed.is_folder() {
                     let folder_full = removed.full_cloud_path();
                     let prefix = format!("{folder_full}/");
                     cat.entries.retain(|child| {
                         let inside = child.folder_path == folder_full
                             || child.folder_path.starts_with(&prefix);
-                        if inside && child.message_id > 0 {
-                            msg_ids_to_delete.push(child.message_id);
+                        if inside {
+                            collect_entry_msg_ids(child, &mut msg_ids_to_delete);
                         }
                         !inside
                     });
@@ -641,17 +847,15 @@ impl TelegramDriveService {
         Ok(catalog)
     }
 
-    /// Esvazia toda a Lixeira virtual do Drive apagando as mensagens correspondentes no canal.
+    /// Esvazia toda a Lixeira virtual do Drive apagando as mensagens e segmentos no canal.
     pub async fn empty_trash(&self) -> Result<CloudCatalog, TelegramError> {
-        let (client, channel, _) = self.require_ready_handles().await?;
+        let (client, channel, _, _) = self.require_ready_handles().await?;
         let mut msg_ids: Vec<i32> = Vec::new();
         let catalog = self
             .mutate_and_save_catalog(|cat| {
                 cat.entries.retain(|e| {
                     if e.trashed {
-                        if e.message_id > 0 {
-                            msg_ids.push(e.message_id);
-                        }
+                        collect_entry_msg_ids(e, &mut msg_ids);
                         false
                     } else {
                         true
@@ -692,8 +896,6 @@ impl TelegramDriveService {
             .ok_or_else(|| TelegramError::EntryNotFound(entry_id.to_owned()))
     }
 
-    /// Aplica uma mutação atômica no catálogo em memória, persiste no canal (single-writer lock)
-    /// e atualiza o snapshot local em `redb`.
     async fn mutate_and_save_catalog<F>(&self, mutate: F) -> Result<CloudCatalog, TelegramError>
     where
         F: FnOnce(&mut CloudCatalog) -> Result<(), TelegramError>,
@@ -738,7 +940,7 @@ impl TelegramDriveService {
 
     async fn require_ready_handles(
         &self,
-    ) -> Result<(grammers_client::Client, DriveChannelRef, i64), TelegramError> {
+    ) -> Result<(grammers_client::Client, DriveChannelRef, i64, bool), TelegramError> {
         let guard = self.inner.lock().await;
         let client = guard
             .conn
@@ -751,12 +953,8 @@ impl TelegramDriveService {
             .as_ref()
             .ok_or(TelegramError::NotAuthorized)?
             .channel;
-        let user_id = guard
-            .account
-            .as_ref()
-            .ok_or(TelegramError::NotAuthorized)?
-            .user_id;
-        Ok((client, channel, user_id))
+        let acc = guard.account.as_ref().ok_or(TelegramError::NotAuthorized)?;
+        Ok((client, channel, acc.user_id, acc.is_premium))
     }
 
     fn ensure_connected_locked(guard: &mut ServiceInner) -> Result<(), TelegramError> {
@@ -768,7 +966,19 @@ impl TelegramDriveService {
             .resolve_credentials()?
             .ok_or(TelegramError::MissingCredentials)?;
         let paths = guard.paths.clone();
-        guard.conn = Some(TelegramConnection::connect(creds, paths)?);
+        let proxy = guard.proxy.clone();
+        guard.conn = Some(TelegramConnection::connect(creds, &proxy, paths)?);
         Ok(())
+    }
+}
+
+fn collect_entry_msg_ids(entry: &CloudEntry, out: &mut Vec<i32>) {
+    if entry.message_id > 0 && !out.contains(&entry.message_id) {
+        out.push(entry.message_id);
+    }
+    for seg in &entry.segments {
+        if seg.message_id > 0 && !out.contains(&seg.message_id) {
+            out.push(seg.message_id);
+        }
     }
 }

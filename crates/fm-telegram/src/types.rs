@@ -44,6 +44,109 @@ pub struct TelegramAccountInfo {
     pub last_name: Option<String>,
     pub username: Option<String>,
     pub phone: Option<String>,
+    #[serde(default)]
+    pub is_premium: bool,
+}
+
+/// Configuração opcional de proxy SOCKS5 em Rust puro (`socks5://host:port`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TelegramProxyConfig {
+    pub enabled: bool,
+    pub socks5_url: String,
+}
+
+impl TelegramProxyConfig {
+    pub fn effective_url(&self) -> Option<&str> {
+        if !self.enabled {
+            return None;
+        }
+        let trimmed = self.socks5_url.trim();
+        (!trimmed.is_empty()).then_some(trimmed)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let u = self.socks5_url.trim();
+        if !u.starts_with("socks5://") || u.len() <= "socks5://".len() {
+            return Err("Proxy deve usar formato socks5://host:porta".to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// Fatia determinística para upload multi-segmento (>1,9 GiB free / >3,8 GiB Premium).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentSlice {
+    pub index: usize,
+    pub offset: u64,
+    pub len: u64,
+}
+
+/// Limite seguro por segmento em contas gratuitas (1.900 MiB).
+pub const SAFE_FREE_SEGMENT_BYTES: u64 = 1_900 * 1024 * 1024;
+/// Limite seguro por segmento em contas Telegram Premium (3.800 MiB).
+pub const SAFE_PREMIUM_SEGMENT_BYTES: u64 = 3_800 * 1024 * 1024;
+
+/// Divide um arquivo em segmentos determinísticos de no máximo `max_segment_bytes`.
+pub fn plan_upload_segments(total_bytes: u64, max_segment_bytes: u64) -> Vec<SegmentSlice> {
+    let cap = max_segment_bytes.max(1024 * 1024);
+    if total_bytes == 0 {
+        return vec![SegmentSlice {
+            index: 0,
+            offset: 0,
+            len: 0,
+        }];
+    }
+    let mut slices = Vec::new();
+    let mut offset = 0u64;
+    let mut index = 0usize;
+    while offset < total_bytes {
+        let len = (total_bytes - offset).min(cap);
+        slices.push(SegmentSlice { index, offset, len });
+        offset = offset.saturating_add(len);
+        index += 1;
+    }
+    slices
+}
+
+/// Estado persistido em `redb` para retomar uploads multi-segmento interrompidos.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UploadCheckpoint {
+    pub fingerprint: String,
+    pub dest_folder: String,
+    pub file_name: String,
+    pub total_bytes: u64,
+    pub segment_size: u64,
+    pub sha256: Option<String>,
+    pub completed_segments: Vec<CloudSegment>,
+    pub updated_at: i64,
+}
+
+/// Verifica rapidamente se há candidato de deduplicação por tamanho exato no catálogo.
+pub fn has_dedupe_size_candidate(entries: &[CloudEntry], size_bytes: u64) -> bool {
+    size_bytes > 0
+        && entries
+            .iter()
+            .any(|e| !e.is_folder() && !e.trashed && e.message_id > 0 && e.size_bytes == size_bytes)
+}
+
+/// Encontra uma entrada ativa no catálogo com mesmo tamanho e mesmo `SHA-256` para clonar sem reenviar bytes.
+pub fn find_dedupe_candidate<'a>(
+    entries: &'a [CloudEntry],
+    size_bytes: u64,
+    sha256: &str,
+) -> Option<&'a CloudEntry> {
+    entries.iter().find(|e| {
+        !e.is_folder()
+            && !e.trashed
+            && e.message_id > 0
+            && e.size_bytes == size_bytes
+            && e.sha256
+                .as_deref()
+                .is_some_and(|h| h.eq_ignore_ascii_case(sha256))
+    })
 }
 
 impl TelegramAccountInfo {
@@ -332,6 +435,9 @@ pub struct TelegramTransferProgress {
     pub transferred_bytes: u64,
     pub total_bytes: u64,
     pub speed_bps: f64,
+    pub segment_index: usize,
+    pub segment_total: usize,
+    pub flood_wait_secs: Option<u32>,
 }
 
 impl TelegramTransferProgress {
@@ -755,5 +861,42 @@ mod tests {
         );
         assert_eq!(large_vids.len(), 1);
         assert_eq!(large_vids[0].name, "aula.mp4");
+    }
+
+    #[test]
+    fn dedupe_and_proxy_validation_work() {
+        let mut entry = CloudEntry {
+            id: "1".into(),
+            name: "video.mp4".into(),
+            folder_path: "/".into(),
+            kind: CloudEntryKind::File,
+            size_bytes: 1024,
+            mime: "video/mp4".into(),
+            message_id: 77,
+            segments: vec![],
+            sha256: Some("deadbeef".into()),
+            enc: None,
+            uploaded_at: 1,
+            last_opened_at: None,
+            starred: false,
+            archived: false,
+            trashed: false,
+            trashed_at: None,
+        };
+        assert!(has_dedupe_size_candidate(&[entry.clone()], 1024));
+        assert!(find_dedupe_candidate(&[entry.clone()], 1024, "DEADBEEF").is_some());
+        entry.trashed = true;
+        assert!(find_dedupe_candidate(&[entry], 1024, "deadbeef").is_none());
+
+        let bad_proxy = TelegramProxyConfig {
+            enabled: true,
+            socks5_url: "http://127.0.0.1:8080".into(),
+        };
+        assert!(bad_proxy.validate().is_err());
+        let good_proxy = TelegramProxyConfig {
+            enabled: true,
+            socks5_url: "socks5://127.0.0.1:1080".into(),
+        };
+        assert!(good_proxy.validate().is_ok());
     }
 }

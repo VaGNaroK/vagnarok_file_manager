@@ -4,10 +4,11 @@ use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
 use crate::error::TelegramError;
-use crate::types::CloudCatalog;
+use crate::types::{CloudCatalog, UploadCheckpoint};
 
 const SNAPSHOTS_TABLE: TableDefinition<i64, &[u8]> = TableDefinition::new("catalog_snapshots");
 const THUMBNAILS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("thumbnails");
+const CHECKPOINTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("upload_checkpoints");
 
 /// Snapshot salvo localmente em `redb` para renderização instantânea (< 5 ms) no cold boot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +46,9 @@ impl TelegramLocalCache {
                 .map_err(|e| TelegramError::Cache(e.to_string()))?;
             let _ = write_txn
                 .open_table(THUMBNAILS_TABLE)
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+            let _ = write_txn
+                .open_table(CHECKPOINTS_TABLE)
                 .map_err(|e| TelegramError::Cache(e.to_string()))?;
         }
         write_txn
@@ -152,6 +156,74 @@ impl TelegramLocalCache {
         Ok(())
     }
 
+    pub fn load_checkpoint(
+        &self,
+        user_id: i64,
+        fingerprint: &str,
+    ) -> Result<Option<UploadCheckpoint>, TelegramError> {
+        let key = format!("{user_id}:{fingerprint}");
+        let read_txn = self
+            .db
+            .begin_read()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        let table = read_txn
+            .open_table(CHECKPOINTS_TABLE)
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        let Some(value) = table
+            .get(key.as_str())
+            .map_err(|e| TelegramError::Cache(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        let cp = serde_json::from_slice(value.value())
+            .map_err(|e| TelegramError::Cache(format!("checkpoint corrompido: {e}")))?;
+        Ok(Some(cp))
+    }
+
+    pub fn save_checkpoint(
+        &self,
+        user_id: i64,
+        checkpoint: &UploadCheckpoint,
+    ) -> Result<(), TelegramError> {
+        let key = format!("{user_id}:{}", checkpoint.fingerprint);
+        let json = serde_json::to_vec(checkpoint)
+            .map_err(|e| TelegramError::Cache(format!("falha serialização checkpoint: {e}")))?;
+        let write_txn = self
+            .db
+            .begin_write()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        {
+            let mut table = write_txn
+                .open_table(CHECKPOINTS_TABLE)
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+            table
+                .insert(key.as_str(), json.as_slice())
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        }
+        write_txn
+            .commit()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn delete_checkpoint(&self, user_id: i64, fingerprint: &str) -> Result<(), TelegramError> {
+        let key = format!("{user_id}:{fingerprint}");
+        let write_txn = self
+            .db
+            .begin_write()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        {
+            let mut table = write_txn
+                .open_table(CHECKPOINTS_TABLE)
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+            let _ = table.remove(key.as_str());
+        }
+        write_txn
+            .commit()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        Ok(())
+    }
+
     pub fn clear_user(&self, user_id: i64) -> Result<(), TelegramError> {
         let prefix = format!("{user_id}:");
         let write_txn = self
@@ -178,6 +250,22 @@ impl TelegramLocalCache {
                 .collect();
             for key in keys_to_remove {
                 let _ = thumbs.remove(key.as_str());
+            }
+
+            let mut cps = write_txn
+                .open_table(CHECKPOINTS_TABLE)
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+            let cp_keys: Vec<String> = cps
+                .iter()
+                .map_err(|e| TelegramError::Cache(e.to_string()))?
+                .filter_map(|res| {
+                    let (k, _) = res.ok()?;
+                    let key_str = k.value();
+                    key_str.starts_with(&prefix).then(|| key_str.to_owned())
+                })
+                .collect();
+            for key in cp_keys {
+                let _ = cps.remove(key.as_str());
             }
         }
         write_txn

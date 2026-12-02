@@ -321,16 +321,20 @@ fn auth_view<'a>(
             };
 
             let open_tg_app_btn = button(
-                row![
-                    icon_send().size(15).color(palette.on_accent),
-                    text("Entrar com o aplicativo Telegram")
-                        .size(13)
-                        .font(FONT_UI_SEMIBOLD)
-                        .color(palette.on_accent),
-                    icon_external_link().size(13).color(palette.on_accent),
-                ]
-                .spacing(8)
-                .align_y(Center),
+                container(
+                    row![
+                        icon_send().size(15).color(palette.on_accent),
+                        text("Entrar com o aplicativo Telegram")
+                            .size(13)
+                            .font(FONT_UI_SEMIBOLD)
+                            .color(palette.on_accent),
+                        icon_external_link().size(13).color(palette.on_accent),
+                    ]
+                    .spacing(8)
+                    .align_y(Center),
+                )
+                .width(Length::Fill)
+                .align_x(Center),
             )
             .width(Length::Fill)
             .padding([11, 16])
@@ -1018,6 +1022,31 @@ fn drive_main_panel<'a>(
                 space::horizontal(),
                 button(
                     row![
+                        icon_shield().size(13).color(if state.proxy_enabled {
+                            palette.accent_primary
+                        } else {
+                            palette.text_secondary
+                        }),
+                        text(if state.proxy_enabled {
+                            "Proxy SOCKS5 (ativo)"
+                        } else {
+                            "Proxy SOCKS5"
+                        })
+                        .size(12)
+                        .color(if state.proxy_enabled {
+                            palette.accent_primary
+                        } else {
+                            palette.text_secondary
+                        }),
+                    ]
+                    .spacing(5)
+                    .align_y(Center),
+                )
+                .padding([6, 10])
+                .style(styles::ghost_button(palette, 8.0))
+                .on_press(Message::Telegram(TelegramDriveMsg::ToggleProxyPanel)),
+                button(
+                    row![
                         icon_key_round().size(13).color(palette.text_secondary),
                         text(strings.tg_change_credentials)
                             .size(12)
@@ -1061,6 +1090,51 @@ fn drive_main_panel<'a>(
         .width(Length::Fill)
         .style(card_container_style(palette, 12.0));
         content_col = content_col.push(account_bar);
+
+        if state.proxy_panel_open {
+            let proxy_box = container(
+                row![
+                    button(
+                        row![
+                            icon_check().size(12).color(if state.proxy_enabled {
+                                palette.accent_primary
+                            } else {
+                                palette.text_muted
+                            }),
+                            text(if state.proxy_enabled {
+                                "Ativo"
+                            } else {
+                                "Inativo"
+                            })
+                            .size(12)
+                            .color(palette.text_primary),
+                        ]
+                        .spacing(5)
+                        .align_y(Center),
+                    )
+                    .padding([6, 10])
+                    .style(filter_chip_style(palette, state.proxy_enabled))
+                    .on_press(Message::Telegram(TelegramDriveMsg::ToggleProxyEnabled)),
+                    text_input("socks5://127.0.0.1:1080", &state.proxy_url_input)
+                        .on_input(|v| Message::Telegram(TelegramDriveMsg::ProxyUrlChanged(v)))
+                        .on_submit(Message::Telegram(TelegramDriveMsg::SaveProxyConfig))
+                        .padding([7, 10])
+                        .size(12)
+                        .width(Length::Fill)
+                        .style(styles::search_input_style(palette)),
+                    button(text("Salvar").size(12).color(palette.on_accent))
+                        .padding([7, 12])
+                        .style(styles::pill_primary_button(palette))
+                        .on_press(Message::Telegram(TelegramDriveMsg::SaveProxyConfig)),
+                ]
+                .spacing(8)
+                .align_y(Center),
+            )
+            .padding([8, 12])
+            .width(Length::Fill)
+            .style(card_container_style(palette, 10.0));
+            content_col = content_col.push(proxy_box);
+        }
     }
 
     // Em Split View, exibe barra compacta de seções no topo
@@ -1297,29 +1371,93 @@ fn drive_main_panel<'a>(
         } else {
             "Baixando"
         };
-        let banner = container(
-            row![
-                if xfer.is_upload {
-                    icon_upload().size(15).color(palette.accent_primary)
-                } else {
-                    icon_download().size(15).color(palette.accent_primary)
+        let pct = (xfer.fraction() * 100.0).round() as u32;
+        let speed_txt = if xfer.speed_bps > 1.0 {
+            format!(" • {}/s", format_bytes(xfer.speed_bps as u64))
+        } else {
+            String::new()
+        };
+        let seg_txt = if xfer.segment_total > 1 {
+            format!(" • Parte {}/{}", xfer.segment_index + 1, xfer.segment_total)
+        } else {
+            String::new()
+        };
+        let wait_txt = xfer
+            .flood_wait_secs
+            .map(|s| format!(" • FLOOD_WAIT {s}s"))
+            .unwrap_or_default();
+        let fill_portion = ((xfer.fraction() * 1000.0).round() as u16).clamp(1, 1000);
+        let rem_portion = 1000u16.saturating_sub(fill_portion);
+
+        let progress_track = if rem_portion == 0 {
+            container(Space::new().width(Length::Fill).height(Length::Fixed(5.0)))
+                .width(Length::Fill)
+                .height(Length::Fixed(5.0))
+                .style(move |_| container::Style {
+                    background: Some(Background::Color(palette.accent_primary)),
+                    border: Border {
+                        radius: 999.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+        } else {
+            container(row![
+                container(Space::new().height(Length::Fixed(5.0)))
+                    .width(Length::FillPortion(fill_portion))
+                    .height(Length::Fixed(5.0))
+                    .style(move |_| container::Style {
+                        background: Some(Background::Color(palette.accent_primary)),
+                        border: Border {
+                            radius: 999.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }),
+                Space::new()
+                    .width(Length::FillPortion(rem_portion))
+                    .height(Length::Fixed(5.0)),
+            ])
+            .width(Length::Fill)
+            .height(Length::Fixed(5.0))
+            .style(move |_| container::Style {
+                background: Some(Background::Color(palette.border)),
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Default::default()
                 },
-                text(format!(
-                    "{dir_label}: {} ({})",
-                    sanitize_single_line(&xfer.name),
-                    format_bytes(xfer.total_bytes)
-                ))
-                .size(12)
-                .font(FONT_UI_SEMIBOLD)
-                .color(palette.text_primary),
-                space::horizontal(),
-                button(icon_x().size(13).color(palette.status_error))
-                    .padding([4, 6])
-                    .style(styles::ghost_button(palette, 6.0))
-                    .on_press(Message::Telegram(TelegramDriveMsg::CancelActiveTransfer)),
+                ..Default::default()
+            })
+        };
+
+        let banner = container(
+            column![
+                row![
+                    if xfer.is_upload {
+                        icon_upload().size(15).color(palette.accent_primary)
+                    } else {
+                        icon_download().size(15).color(palette.accent_primary)
+                    },
+                    text(format!(
+                        "{dir_label}: {} ({} / {} — {pct}%{speed_txt}{seg_txt}{wait_txt})",
+                        sanitize_single_line(&xfer.name),
+                        format_bytes(xfer.transferred_bytes),
+                        format_bytes(xfer.total_bytes),
+                    ))
+                    .size(12)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_primary),
+                    space::horizontal(),
+                    button(icon_x().size(13).color(palette.status_error))
+                        .padding([4, 6])
+                        .style(styles::ghost_button(palette, 6.0))
+                        .on_press(Message::Telegram(TelegramDriveMsg::CancelActiveTransfer)),
+                ]
+                .spacing(8)
+                .align_y(Center),
+                progress_track,
             ]
-            .spacing(8)
-            .align_y(Center),
+            .spacing(6),
         )
         .padding([8, 12])
         .width(Length::Fill)
