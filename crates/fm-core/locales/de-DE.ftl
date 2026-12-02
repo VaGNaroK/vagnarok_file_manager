@@ -102,6 +102,7 @@ name-label = Name
 invalid-name = Ungültiger Name.
 confirm-trash-msg = Ausgewählte Elemente in den Papierkorb verschieben?
 confirm-delete-msg = Dies löscht dauerhaft von der Festplatte und kann nicht rückgängig gemacht werden.
+vault-confirm-delete-msg = Elemente in verschlüsselten Tresoren werden dauerhaft gelöscht (ohne den System-Papierkorb), um Datenlecks im Klartext zu verhindern. Dies kann nicht rückgängig gemacht werden.
 conflict-title = Zielkonflikt
 conflict-msg = Einige Elemente existieren bereits am Ziel. Wie möchten Sie fortfahren?
 conflict-rename = Beide behalten (Umbenennen)

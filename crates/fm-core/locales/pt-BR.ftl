@@ -102,6 +102,7 @@ name-label = Nome
 invalid-name = Nome inválido.
 confirm-trash-msg = Deseja enviar os itens selecionados para a lixeira?
 confirm-delete-msg = Esta ação remove permanentemente do disco e não pode ser desfeita.
+vault-confirm-delete-msg = Itens dentro de cofres criptografados são excluídos permanentemente (sem passar pela Lixeira do sistema) para evitar vazamento em texto claro. Esta ação não pode ser desfeita.
 conflict-title = Conflito no Destino
 conflict-msg = Alguns itens já existem no destino. Como deseja continuar?
 conflict-rename = Manter ambos (Renomear)

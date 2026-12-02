@@ -743,6 +743,8 @@ fn action_bar<'a>(
     );
 
     let is_in_trash = app.is_current_tab_trash();
+    let is_in_vault = app.is_current_tab_vault();
+    let force_permanent_delete = is_in_trash || is_in_vault;
     let is_in_recent = app.is_current_tab_recent();
     let is_inside_archive = fm_fs::archive::split_archive_path(&tab.current_path).is_some();
     let sel_count = tab.selection.count();
@@ -884,8 +886,8 @@ fn action_bar<'a>(
                 button(icon_trash_2().size(14).color(palette.status_error))
                     .padding([6, 8])
                     .style(styles::pill_secondary_button(palette))
-                    .on_press(Message::RequestDelete(is_in_trash)),
-                if is_in_trash {
+                    .on_press(Message::RequestDelete(force_permanent_delete)),
+                if force_permanent_delete {
                     strings.delete_permanent
                 } else {
                     strings.move_to_trash

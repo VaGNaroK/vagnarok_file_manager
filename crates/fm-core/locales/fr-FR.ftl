@@ -102,6 +102,7 @@ name-label = Nom
 invalid-name = Nom invalide.
 confirm-trash-msg = Envoyer les éléments sélectionnés à la corbeille ?
 confirm-delete-msg = Cette action supprime définitivement du disque et est irréversible.
+vault-confirm-delete-msg = Les éléments dans un coffre chiffré sont supprimés définitivement (sans passer par la Corbeille système) pour éviter toute fuite en clair. Cette action est irréversible.
 conflict-title = Conflit de destination
 conflict-msg = Certains éléments existent déjà à la destination. Que souhaitez-vous faire ?
 conflict-rename = Conserver les deux (Renommer)

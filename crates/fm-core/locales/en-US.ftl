@@ -102,6 +102,7 @@ name-label = Name
 invalid-name = Invalid name.
 confirm-trash-msg = Send the selected items to the system trash?
 confirm-delete-msg = This permanently deletes items from disk and cannot be undone.
+vault-confirm-delete-msg = Items inside encrypted vaults are permanently deleted (bypassing the system Trash) to prevent plaintext leaks. This cannot be undone.
 conflict-title = Destination Conflict
 conflict-msg = Some items already exist at the destination. How would you like to proceed?
 conflict-rename = Keep both (Rename)

@@ -226,6 +226,7 @@ pub struct Strings {
     pub invalid_name: &'static str,
     pub confirm_trash_msg: &'static str,
     pub confirm_delete_msg: &'static str,
+    pub vault_confirm_delete_msg: &'static str,
     pub clipboard_copy_tag: &'static str,
     pub clipboard_cut_tag: &'static str,
     pub transferring: &'static str,
@@ -1095,6 +1096,7 @@ impl Strings {
         let invalid_name = resolve("invalid-name");
         let confirm_trash_msg = resolve("confirm-trash-msg");
         let confirm_delete_msg = resolve("confirm-delete-msg");
+        let vault_confirm_delete_msg = resolve("vault-confirm-delete-msg");
         let clipboard_copy_tag = resolve("clipboard-copy-tag");
         let clipboard_cut_tag = resolve("clipboard-cut-tag");
         let transferring = resolve("transferring");
@@ -1733,6 +1735,7 @@ impl Strings {
             invalid_name,
             confirm_trash_msg,
             confirm_delete_msg,
+            vault_confirm_delete_msg,
             clipboard_copy_tag,
             clipboard_cut_tag,
             transferring,

@@ -102,6 +102,7 @@ name-label = Nombre
 invalid-name = Nombre no válido.
 confirm-trash-msg = ¿Enviar los elementos seleccionados a la papelera del sistema?
 confirm-delete-msg = Esta acción elimina permanentemente del disco y no se puede deshacer.
+vault-confirm-delete-msg = Los elementos dentro de bóvedas cifradas se eliminan permanentemente (sin pasar por la Papelera del sistema) para evitar fugas en texto plano. Esta acción no se puede deshacer.
 conflict-title = Conflicto en Destino
 conflict-msg = Algunos elementos ya existen en el destino. ¿Cómo deseas continuar?
 conflict-rename = Conservar ambos (Renombrar)

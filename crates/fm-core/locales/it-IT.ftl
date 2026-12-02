@@ -102,6 +102,7 @@ name-label = Nome
 invalid-name = Nome non valido.
 confirm-trash-msg = Inviare gli elementi selezionati nel cestino di sistema?
 confirm-delete-msg = Questa azione elimina definitivamente dal disco e non può essere annullata.
+vault-confirm-delete-msg = Gli elementi nelle casseforti cifrate vengono eliminati definitivamente (senza passare dal Cestino di sistema) per evitare fughe in chiaro. Questa azione non può essere annullata.
 conflict-title = Conflitto di destinazione
 conflict-msg = Alcuni elementi esistono già nella destinazione. Come procedere?
 conflict-rename = Mantieni entrambi (Rinomina)

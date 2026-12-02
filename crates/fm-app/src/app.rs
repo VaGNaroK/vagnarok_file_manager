@@ -308,6 +308,7 @@ pub enum ActiveDialog {
     ConfirmDelete {
         paths: Vec<PathBuf>,
         permanent: bool,
+        in_vault: bool,
     },
     ConfirmEmptyTrash,
     Conflict {
@@ -1665,6 +1666,18 @@ impl App {
     pub fn is_current_tab_recent(&self) -> bool {
         self.current_tab()
             .is_some_and(|tab| fm_core::is_virtual_recent_path(&tab.current_path))
+    }
+
+    pub fn is_current_tab_vault(&self) -> bool {
+        self.current_tab().is_some_and(|tab| {
+            tab.fs_type.as_deref() == Some("VagnarokVault")
+                || self.active_vault_root_for_path(&tab.current_path).is_some()
+        })
+    }
+
+    /// Retorna `true` apenas para itens **internos** de um cofre desbloqueado (excluindo a própria pasta raiz do cofre).
+    pub fn is_path_inside_unlocked_vault(&self, path: &std::path::Path) -> bool {
+        is_path_strictly_inside_vault_roots(path, &self.vault_unlocked_summaries)
     }
 
     pub fn current_tab_mut(&mut self) -> Option<&mut TabState> {
@@ -3934,8 +3947,14 @@ impl App {
                 if paths.is_empty() {
                     return Task::none();
                 }
-                let permanent = permanent || self.is_current_tab_trash();
-                self.active_dialog = Some(ActiveDialog::ConfirmDelete { paths, permanent });
+                let in_vault = self.is_current_tab_vault()
+                    || paths.iter().any(|p| self.is_path_inside_unlocked_vault(p));
+                let permanent = permanent || self.is_current_tab_trash() || in_vault;
+                self.active_dialog = Some(ActiveDialog::ConfirmDelete {
+                    paths,
+                    permanent,
+                    in_vault,
+                });
                 Task::none()
             }
             Message::CloseDialog => {
@@ -4088,8 +4107,14 @@ impl App {
             },
             Message::MoveToTrashFinished { paths, result } => match result {
                 Ok(()) => {
-                    if !paths.is_empty() {
-                        self.push_undo(UndoAction::Trash { paths });
+                    let restorable_paths: Vec<PathBuf> = paths
+                        .into_iter()
+                        .filter(|p| !self.is_path_inside_unlocked_vault(p))
+                        .collect();
+                    if !restorable_paths.is_empty() {
+                        self.push_undo(UndoAction::Trash {
+                            paths: restorable_paths,
+                        });
                         self.status_notice =
                             Some(self.strings().moved_to_trash_undo_hint.to_owned());
                     } else {
@@ -7896,8 +7921,12 @@ impl App {
                     }
                 }
             }
-            ActiveDialog::ConfirmDelete { paths, permanent } => {
-                if permanent {
+            ActiveDialog::ConfirmDelete {
+                paths,
+                permanent,
+                in_vault,
+            } => {
+                if permanent || in_vault {
                     Task::perform(
                         async move { vfs.delete_permanent(&paths).await },
                         |result| Message::FileOpFinished {
@@ -10606,6 +10635,15 @@ fn format_fs_error_for_ui(err: &FsError, strings: Strings) -> String {
     }
 }
 
+fn is_path_strictly_inside_vault_roots(
+    path: &std::path::Path,
+    summaries: &[UnlockedVaultSummary],
+) -> bool {
+    summaries
+        .iter()
+        .any(|s| path.starts_with(&s.root) && path != s.root)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -11493,5 +11531,30 @@ mod tests {
             super::load_app_window_icon().is_some(),
             "ícone PNG embutido da janela deve decodificar com sucesso"
         );
+    }
+
+    #[test]
+    fn vault_inner_path_detection_distinguishes_inner_items_from_vault_root() {
+        let summaries = vec![super::UnlockedVaultSummary {
+            root: std::path::PathBuf::from("/home/user/Cofre"),
+            auto_lock: fm_core::VaultAutoLock::default(),
+            remaining_secs: Some(600),
+        }];
+        assert!(super::is_path_strictly_inside_vault_roots(
+            std::path::Path::new("/home/user/Cofre/segredo.txt"),
+            &summaries
+        ));
+        assert!(super::is_path_strictly_inside_vault_roots(
+            std::path::Path::new("/home/user/Cofre/sub/foto.png"),
+            &summaries
+        ));
+        assert!(!super::is_path_strictly_inside_vault_roots(
+            std::path::Path::new("/home/user/Cofre"),
+            &summaries
+        ));
+        assert!(!super::is_path_strictly_inside_vault_roots(
+            std::path::Path::new("/home/user/Documentos/publico.txt"),
+            &summaries
+        ));
     }
 }

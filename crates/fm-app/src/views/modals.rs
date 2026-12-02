@@ -221,13 +221,20 @@ pub fn dialog_modal<'a>(
             }
             col.push(actions).into()
         }
-        ActiveDialog::ConfirmDelete { paths, permanent } => {
-            let title = if *permanent {
+        ActiveDialog::ConfirmDelete {
+            paths,
+            permanent,
+            in_vault,
+        } => {
+            let effective_permanent = *permanent || *in_vault;
+            let title = if effective_permanent {
                 strings.delete_permanent
             } else {
                 strings.move_to_trash
             };
-            let warn = if *permanent {
+            let warn = if *in_vault {
+                strings.vault_confirm_delete_msg
+            } else if effective_permanent {
                 strings.confirm_delete_msg
             } else {
                 strings.confirm_trash_msg
@@ -271,7 +278,7 @@ pub fn dialog_modal<'a>(
 
             column![
                 row![
-                    icon_trash_2().size(16).color(if *permanent {
+                    icon_trash_2().size(16).color(if effective_permanent {
                         palette.status_error
                     } else {
                         palette.accent_primary
@@ -4521,6 +4528,9 @@ pub fn context_menu_overlay<'a>(
                         close_sub_on_hover,
                     ));
             }
+            let force_permanent = is_in_trash
+                || app.is_current_tab_vault()
+                || app.is_path_inside_unlocked_vault(path);
             items = items
                 .push(ctx_entry_item(
                     icon_info().size(14).color(palette.text_secondary).into(),
@@ -4533,13 +4543,13 @@ pub fn context_menu_overlay<'a>(
                 .push(ctx_divider(palette))
                 .push(ctx_entry_item(
                     icon_trash_2().size(14).color(palette.status_error).into(),
-                    if is_in_trash {
+                    if force_permanent {
                         strings.delete_permanent
                     } else {
                         strings.move_to_trash
                     },
                     palette.status_error,
-                    Message::RequestDelete(is_in_trash),
+                    Message::RequestDelete(force_permanent),
                     palette,
                     close_sub_on_hover,
                 ));

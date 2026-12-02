@@ -66,6 +66,9 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Adicionada detecção de sessão gráfica em runtime (`fm_fs::DisplayServerKind`: Wayland / X11 / Windows) registrada no log de inicialização, evitando `window::move_to` redundante sob Wayland (preservando centralização no Xorg/Windows) e atualizando `open_as_root` (`pkexec`) para encaminhar `WAYLAND_DISPLAY` + `XDG_RUNTIME_DIR` junto ao fallback `DISPLAY` + `XAUTHORITY` em sessões Wayland híbridas ou Xorg.
 
 ### Corrigido
+- **Exclusão explícita e permanente dentro de cofres criptografados (zero vazamento na Lixeira do sistema)**:
+  - Corrigida a interface dentro de cofres desbloqueados (menu de contexto, barra de ferramentas, tecla `Delete` e Command Palette) para exibir e confirmar explicitamente **"Excluir permanentemente"** com aviso dedicado explicando que itens do cofre não passam pela Lixeira do sistema operacional (Linux/Windows) para evitar vazamento em texto claro.
+  - Removido o falso aviso *"Movido para a Lixeira (Ctrl+Z para desfazer)"* e impedida a inserção de ações de desfazer inválidas para arquivos removidos de cofres.
 - **Inicialização do canal `Vagnarok Drive` recém-criado (`MESSAGE_IDS_EMPTY`)**:
   - Tratado o retorno RPC `400 MESSAGE_IDS_EMPTY` / `MSG_ID_INVALID` de `channels.getMessages(InputMessage::Pinned)` como ausência de mensagem fixada (`Ok(None)`), permitindo enviar e fixar o manifesto inicial v1 automaticamente na primeira abertura após o login.
 - **Login por QR Code com 2FA (`SESSION_PASSWORD_NEEDED`) e estabilidade do token QR no Vagnarok Telegram Drive**:
