@@ -88,7 +88,7 @@ pub async fn discover_or_create_drive_channel(
 
     // Prefere o canal que já possui mensagem fixada do catálogo `vagnarok_drive_v1`.
     for &cref in &candidates {
-        if let Ok(Some(pinned)) = client.get_pinned_message(cref.peer_ref()).await
+        if let Ok(Some(pinned)) = get_pinned_message_optional(client, cref.peer_ref()).await
             && is_vagnarok_catalog_message(pinned.text())
         {
             return Ok(cref);
@@ -146,10 +146,7 @@ pub async fn load_or_init_remote_catalog(
 ) -> Result<RemoteCatalogState, TelegramError> {
     let peer = channel.peer_ref();
 
-    if let Some(pinned) = client
-        .get_pinned_message(peer)
-        .await
-        .map_err(TelegramError::from_invocation)?
+    if let Some(pinned) = get_pinned_message_optional(client, peer).await?
         && is_vagnarok_catalog_message(pinned.text())
     {
         let manifest_text = pinned.text().to_owned();
@@ -226,11 +223,7 @@ pub async fn fetch_remote_manifest_revision(
     client: &Client,
     channel: DriveChannelRef,
 ) -> Result<Option<u64>, TelegramError> {
-    let Some(pinned) = client
-        .get_pinned_message(channel.peer_ref())
-        .await
-        .map_err(TelegramError::from_invocation)?
-    else {
+    let Some(pinned) = get_pinned_message_optional(client, channel.peer_ref()).await? else {
         return Ok(None);
     };
     if !is_vagnarok_catalog_message(pinned.text()) {
@@ -308,6 +301,25 @@ pub async fn save_remote_catalog(
     Ok(())
 }
 
+async fn get_pinned_message_optional(
+    client: &Client,
+    peer: PeerRef,
+) -> Result<Option<grammers_client::message::Message>, TelegramError> {
+    match client.get_pinned_message(peer).await {
+        Ok(msg) => Ok(msg),
+        Err(err) if is_no_pinned_message_error(&err) => Ok(None),
+        Err(err) => Err(TelegramError::from_invocation(err)),
+    }
+}
+
+fn is_no_pinned_message_error(err: &grammers_mtsender::InvocationError) -> bool {
+    matches!(
+        err,
+        grammers_mtsender::InvocationError::Rpc(rpc)
+            if rpc.name == "MESSAGE_IDS_EMPTY" || rpc.name == "MSG_ID_INVALID"
+    )
+}
+
 async fn edit_message_text_ignoring_not_modified(
     client: &Client,
     peer: PeerRef,
@@ -323,5 +335,39 @@ async fn edit_message_text_ignoring_not_modified(
             Ok(())
         }
         Err(err) => Err(TelegramError::from_invocation(err)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use grammers_mtsender::{InvocationError, RpcError};
+
+    use super::*;
+
+    #[test]
+    fn treats_message_ids_empty_as_missing_pinned_message() {
+        let empty = InvocationError::Rpc(RpcError {
+            code: 400,
+            name: "MESSAGE_IDS_EMPTY".to_owned(),
+            value: None,
+            caused_by: None,
+        });
+        assert!(is_no_pinned_message_error(&empty));
+
+        let invalid = InvocationError::Rpc(RpcError {
+            code: 400,
+            name: "MSG_ID_INVALID".to_owned(),
+            value: None,
+            caused_by: None,
+        });
+        assert!(is_no_pinned_message_error(&invalid));
+
+        let other = InvocationError::Rpc(RpcError {
+            code: 400,
+            name: "CHANNEL_PRIVATE".to_owned(),
+            value: None,
+            caused_by: None,
+        });
+        assert!(!is_no_pinned_message_error(&other));
     }
 }
