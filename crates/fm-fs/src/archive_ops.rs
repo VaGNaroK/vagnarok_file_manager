@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
@@ -25,7 +25,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
 use zip::{CompressionMethod, ZipArchive, ZipWriter, result::ZipError, write::SimpleFileOptions};
 
-use crate::archive::{ArchiveKind, detect_archive_kind, open_shared_archive};
+use crate::archive::{
+    ArchiveKind, append_volume_ext, detect_archive_kind, open_archive_reader, open_shared_archive,
+};
 use crate::map_io_err;
 
 const PROGRESS_EMIT_INTERVAL_MS: u64 = 60;
@@ -33,7 +35,7 @@ const IO_BUF_BYTES: usize = 64 * 1024;
 /// Limite de dicionário LZMA2 no nível Máximo (32 MiB) para evitar explosão de RAM em desktops.
 const MAX_LZMA2_DICT_BYTES: u32 = 32 * 1024 * 1024;
 
-/// Compacta `sources` em segundo plano no formato e nível escolhidos, emitindo progresso contínuo.
+/// Compacta `sources` em segundo plano no formato, nível e divisão de volumes escolhidos, emitindo progresso contínuo.
 #[allow(clippy::too_many_arguments)]
 pub async fn run_compress_job(
     job_id: u64,
@@ -43,6 +45,7 @@ pub async fn run_compress_job(
     format: ArchiveFormat,
     level: CompressionLevel,
     conflict: ConflictPolicy,
+    split_volume_bytes: Option<u64>,
     cancel: CancellationToken,
     progress_tx: UnboundedSender<ArchiveJobProgress>,
 ) -> Result<PathBuf, FsError> {
@@ -55,6 +58,7 @@ pub async fn run_compress_job(
             format,
             level,
             conflict,
+            split_volume_bytes,
             &cancel,
             &progress_tx,
         )
@@ -144,6 +148,302 @@ impl Drop for TempFileGuard {
     fn drop(&mut self) {
         if self.armed {
             let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// Escritor streaming `Write + Seek` que grava diretamente em volumes sequenciais temporários
+/// (`.001`, `.002`, ...) sem precisar criar uma cópia completa duplicada em disco.
+struct SplitVolumeWriter {
+    base_temp_path: PathBuf,
+    volume_size: u64,
+    pos: u64,
+    len: u64,
+    volume_paths: Vec<PathBuf>,
+    active: Option<(usize, BufWriter<File>, u64)>,
+    cleanup_on_drop: bool,
+}
+
+impl SplitVolumeWriter {
+    fn new(base_temp_path: PathBuf, volume_size: u64) -> Self {
+        Self {
+            base_temp_path,
+            volume_size: volume_size.max(1024),
+            pos: 0,
+            len: 0,
+            volume_paths: Vec::new(),
+            active: None,
+            cleanup_on_drop: true,
+        }
+    }
+
+    fn ensure_volume_at(
+        &mut self,
+        vol_idx: usize,
+        vol_offset: u64,
+    ) -> io::Result<&mut BufWriter<File>> {
+        let need_switch = !matches!(self.active, Some((cur_idx, _, _)) if cur_idx == vol_idx);
+        if need_switch {
+            if let Some((_, mut prev, _)) = self.active.take() {
+                prev.flush()?;
+            }
+            while self.volume_paths.len() <= vol_idx {
+                let next_idx = self.volume_paths.len();
+                let vol_path = append_volume_ext(&self.base_temp_path, next_idx + 1, 3);
+                if !vol_path.exists() {
+                    let _ = File::create(&vol_path)?;
+                }
+                self.volume_paths.push(vol_path);
+            }
+            let path = &self.volume_paths[vol_idx];
+            let file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
+                .open(path)?;
+            self.active = Some((vol_idx, BufWriter::with_capacity(IO_BUF_BYTES, file), 0));
+        }
+
+        let Some((_, writer, file_pos)) = self.active.as_mut() else {
+            return Err(io::Error::other("volume de saída ativo indisponível"));
+        };
+        if *file_pos != vol_offset {
+            writer.seek(SeekFrom::Start(vol_offset))?;
+            *file_pos = vol_offset;
+        }
+        Ok(writer)
+    }
+
+    fn commit(
+        mut self,
+        base_output_path: &Path,
+        conflict: ConflictPolicy,
+    ) -> Result<(PathBuf, usize), FsError> {
+        if let Some((_, mut w, _)) = self.active.take() {
+            w.flush().map_err(|e| map_io_err(base_output_path, e))?;
+        }
+
+        if self.volume_paths.is_empty() {
+            // Arquivo totalmente vazio: cria um único volume vazio.
+            let empty_tmp = append_volume_ext(&self.base_temp_path, 1, 3);
+            File::create(&empty_tmp).map_err(|e| map_io_err(&empty_tmp, e))?;
+            self.volume_paths.push(empty_tmp);
+        }
+
+        if self.volume_paths.len() == 1 {
+            // Todo o arquivo compactado coube em 1 volume: mantém nome único sem `.001`.
+            let only_tmp = &self.volume_paths[0];
+            if conflict == ConflictPolicy::Overwrite && base_output_path.exists() {
+                let _ = fs::remove_file(base_output_path);
+            }
+            fs::rename(only_tmp, base_output_path).map_err(|e| map_io_err(base_output_path, e))?;
+            self.cleanup_on_drop = false;
+            return Ok((base_output_path.to_path_buf(), 1));
+        }
+
+        let mut first_final = None;
+        let parts_count = self.volume_paths.len();
+        for (idx, tmp_path) in self.volume_paths.iter().enumerate() {
+            let final_part = append_volume_ext(base_output_path, idx + 1, 3);
+            if conflict == ConflictPolicy::Overwrite && final_part.exists() {
+                let _ = fs::remove_file(&final_part);
+            }
+            fs::rename(tmp_path, &final_part).map_err(|e| map_io_err(&final_part, e))?;
+            if idx == 0 {
+                first_final = Some(final_part);
+            }
+        }
+        self.cleanup_on_drop = false;
+        let primary = first_final.unwrap_or_else(|| append_volume_ext(base_output_path, 1, 3));
+        Ok((primary, parts_count))
+    }
+}
+
+impl Write for SplitVolumeWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let vol_idx = usize::try_from(self.pos / self.volume_size).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "índice de volume excedido")
+        })?;
+        let vol_offset = self.pos % self.volume_size;
+        let room_in_vol = (self.volume_size - vol_offset).min(buf.len() as u64) as usize;
+        let writer = self.ensure_volume_at(vol_idx, vol_offset)?;
+        let n = writer.write(&buf[..room_in_vol])?;
+        if let Some((_, _, ref mut file_pos)) = self.active {
+            *file_pos = file_pos.saturating_add(n as u64);
+        }
+        self.pos = self.pos.saturating_add(n as u64);
+        self.len = self.len.max(self.pos);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if let Some((_, ref mut w, _)) = self.active {
+            w.flush()?;
+        }
+        Ok(())
+    }
+}
+
+impl Seek for SplitVolumeWriter {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        let target: i128 = match style {
+            SeekFrom::Start(off) => i128::from(off),
+            SeekFrom::Current(delta) => i128::from(self.pos) + i128::from(delta),
+            SeekFrom::End(delta) => i128::from(self.len) + i128::from(delta),
+        };
+        if target < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek antes do início do arquivo dividido",
+            ));
+        }
+        self.pos = u64::try_from(target).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "offset de seek excede limite de 64 bits",
+            )
+        })?;
+        Ok(self.pos)
+    }
+}
+
+impl Drop for SplitVolumeWriter {
+    fn drop(&mut self) {
+        self.active = None;
+        if self.cleanup_on_drop {
+            for p in &self.volume_paths {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+}
+
+struct SingleTempWriter {
+    temp_path: PathBuf,
+    writer: Option<BufWriter<File>>,
+    cleanup_on_drop: bool,
+}
+
+impl SingleTempWriter {
+    fn create(temp_path: PathBuf) -> Result<Self, FsError> {
+        let file = File::create(&temp_path).map_err(|e| map_io_err(&temp_path, e))?;
+        Ok(Self {
+            temp_path,
+            writer: Some(BufWriter::with_capacity(IO_BUF_BYTES, file)),
+            cleanup_on_drop: true,
+        })
+    }
+
+    fn commit(
+        mut self,
+        base_output_path: &Path,
+        conflict: ConflictPolicy,
+    ) -> Result<(PathBuf, usize), FsError> {
+        if let Some(mut w) = self.writer.take() {
+            w.flush().map_err(|e| map_io_err(&self.temp_path, e))?;
+        }
+        if conflict == ConflictPolicy::Overwrite && base_output_path.exists() {
+            let _ = fs::remove_file(base_output_path);
+        }
+        fs::rename(&self.temp_path, base_output_path)
+            .map_err(|e| map_io_err(base_output_path, e))?;
+        self.cleanup_on_drop = false;
+        Ok((base_output_path.to_path_buf(), 1))
+    }
+}
+
+impl Write for SingleTempWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let Some(w) = self.writer.as_mut() else {
+            return Err(io::Error::other("escritor já encerrado"));
+        };
+        w.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if let Some(w) = self.writer.as_mut() {
+            w.flush()?;
+        }
+        Ok(())
+    }
+}
+
+impl Seek for SingleTempWriter {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        let Some(w) = self.writer.as_mut() else {
+            return Err(io::Error::other("escritor já encerrado"));
+        };
+        w.seek(style)
+    }
+}
+
+impl Drop for SingleTempWriter {
+    fn drop(&mut self) {
+        self.writer = None;
+        if self.cleanup_on_drop {
+            let _ = fs::remove_file(&self.temp_path);
+        }
+    }
+}
+
+/// Destino unificado `Write + Seek` para compactação em arquivo único ou volumes divididos.
+enum ArchiveDestWriter {
+    Single(SingleTempWriter),
+    Split(SplitVolumeWriter),
+}
+
+impl ArchiveDestWriter {
+    fn create(
+        dest_dir: &Path,
+        job_id: u64,
+        split_volume_bytes: Option<u64>,
+    ) -> Result<Self, FsError> {
+        if let Some(vol_size) = split_volume_bytes {
+            let base_temp = dest_dir.join(format!(".__vfm_pack_{job_id}__"));
+            Ok(Self::Split(SplitVolumeWriter::new(base_temp, vol_size)))
+        } else {
+            let temp_path = dest_dir.join(format!(".__vfm_pack_{job_id}__.tmp"));
+            Ok(Self::Single(SingleTempWriter::create(temp_path)?))
+        }
+    }
+
+    fn commit(
+        self,
+        base_output_path: &Path,
+        conflict: ConflictPolicy,
+    ) -> Result<(PathBuf, usize), FsError> {
+        match self {
+            Self::Single(s) => s.commit(base_output_path, conflict),
+            Self::Split(sw) => sw.commit(base_output_path, conflict),
+        }
+    }
+}
+
+impl Write for ArchiveDestWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Single(s) => s.write(buf),
+            Self::Split(sw) => sw.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Single(s) => s.flush(),
+            Self::Split(sw) => sw.flush(),
+        }
+    }
+}
+
+impl Seek for ArchiveDestWriter {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        match self {
+            Self::Single(s) => s.seek(style),
+            Self::Split(sw) => sw.seek(style),
         }
     }
 }
@@ -276,6 +576,7 @@ fn compress_blocking(
     format: ArchiveFormat,
     level: CompressionLevel,
     conflict: ConflictPolicy,
+    split_volume_bytes: Option<u64>,
     cancel: &CancellationToken,
     tx: &UnboundedSender<ArchiveJobProgress>,
 ) -> Result<PathBuf, FsError> {
@@ -289,9 +590,11 @@ fn compress_blocking(
         });
     }
 
+    let split_volume_bytes = split_volume_bytes.filter(|&b| b > 0);
     let final_filename = build_archive_filename(archive_name, format)?;
     let raw_target = dest_dir.join(&final_filename);
-    let output_path = resolve_compress_output_path(&raw_target, conflict)?;
+    let output_path =
+        resolve_compress_output_path(&raw_target, conflict, split_volume_bytes.is_some())?;
     let display_name = output_path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -308,6 +611,7 @@ fn compress_blocking(
         ArchiveJobKind::Compress {
             format,
             level: effective_level,
+            split_volume_bytes,
         },
         display_name,
         dest_dir.to_path_buf(),
@@ -327,25 +631,34 @@ fn compress_blocking(
     tracker.bytes_total = pack_entries.iter().map(|e| e.size_bytes).sum();
     tracker.emit_force(JobState::Running);
 
-    let temp_path = dest_dir.join(format!(".__vfm_pack_{job_id}__.tmp"));
-    let mut temp_guard = TempFileGuard::new(temp_path.clone());
+    let dest_writer = ArchiveDestWriter::create(dest_dir, job_id, split_volume_bytes)?;
 
     let write_res = match format {
-        ArchiveFormat::SevenZ => {
-            write_sevenz_archive(&temp_path, &pack_entries, effective_level, &mut tracker)
-        }
-        ArchiveFormat::Zip => {
-            write_zip_archive(&temp_path, &pack_entries, effective_level, &mut tracker)
-        }
+        ArchiveFormat::SevenZ => write_sevenz_archive(
+            dest_writer,
+            &output_path,
+            &pack_entries,
+            effective_level,
+            &mut tracker,
+        ),
+        ArchiveFormat::Zip => write_zip_archive(
+            dest_writer,
+            &output_path,
+            &pack_entries,
+            effective_level,
+            &mut tracker,
+        ),
         ArchiveFormat::Tar => write_tar_archive(
-            &temp_path,
+            dest_writer,
+            &output_path,
             &pack_entries,
             false,
             effective_level,
             &mut tracker,
         ),
         ArchiveFormat::TarGz => write_tar_archive(
-            &temp_path,
+            dest_writer,
+            &output_path,
             &pack_entries,
             true,
             effective_level,
@@ -354,20 +667,28 @@ fn compress_blocking(
     };
 
     match write_res {
-        Ok(()) => {
+        Ok(finished_writer) => {
             if cancel.is_cancelled() {
+                drop(finished_writer);
                 tracker.emit_force(JobState::Cancelled);
                 return Err(FsError::Cancelled);
             }
-            if conflict == ConflictPolicy::Overwrite && output_path.exists() {
-                let _ = fs::remove_file(&output_path);
+            let (final_output_path, parts_count) =
+                finished_writer.commit(&output_path, conflict)?;
+            tracker.output_path = final_output_path.clone();
+            if parts_count > 1
+                && let Some(first_name) = final_output_path.file_name()
+            {
+                tracker.title = CompactString::from(format!(
+                    "{} ({}x)",
+                    first_name.to_string_lossy(),
+                    parts_count
+                ));
             }
-            fs::rename(&temp_path, &output_path).map_err(|e| map_io_err(&output_path, e))?;
-            temp_guard.disarm();
             tracker.bytes_done = tracker.bytes_total;
             tracker.items_done = tracker.items_total;
             tracker.emit_force(JobState::Completed);
-            Ok(output_path)
+            Ok(final_output_path)
         }
         Err(FsError::Cancelled) => {
             tracker.emit_force(JobState::Cancelled);
@@ -401,8 +722,11 @@ fn build_archive_filename(raw_name: &str, format: ArchiveFormat) -> Result<Strin
 fn resolve_compress_output_path(
     target: &Path,
     conflict: ConflictPolicy,
+    is_split: bool,
 ) -> Result<PathBuf, FsError> {
-    if !target.exists() {
+    let split_first = is_split.then(|| append_volume_ext(target, 1, 3));
+    let exists = target.exists() || split_first.as_ref().is_some_and(|p| p.exists());
+    if !exists {
         return Ok(target.to_path_buf());
     }
     match conflict {
@@ -411,7 +735,7 @@ fn resolve_compress_output_path(
             path: target.to_path_buf(),
             message: format!("arquivo de destino já existe: {}", target.to_string_lossy()),
         }),
-        ConflictPolicy::RenameAuto => Ok(unique_sibling_file_path(target)),
+        ConflictPolicy::RenameAuto => Ok(unique_sibling_archive_path(target, is_split)),
     }
 }
 
@@ -478,19 +802,16 @@ fn collect_pack_entries(
 }
 
 fn write_sevenz_archive(
-    dest_file: &Path,
+    dest_writer: ArchiveDestWriter,
+    dest_label: &Path,
     entries: &[PackEntry],
     level: CompressionLevel,
     tracker: &mut ProgressTracker<'_>,
-) -> Result<(), FsError> {
-    let file = File::create(dest_file).map_err(|e| map_io_err(dest_file, e))?;
-    let mut writer =
-        SevenZWriter::new(BufWriter::with_capacity(IO_BUF_BYTES, file)).map_err(|e| {
-            FsError::Io {
-                path: dest_file.to_path_buf(),
-                message: e.to_string(),
-            }
-        })?;
+) -> Result<ArchiveDestWriter, FsError> {
+    let mut writer = SevenZWriter::new(dest_writer).map_err(|e| FsError::Io {
+        path: dest_label.to_path_buf(),
+        message: e.to_string(),
+    })?;
 
     let threads = std::thread::available_parallelism()
         .map(|n| u32::try_from(n.get()).unwrap_or(2).clamp(1, 4))
@@ -555,22 +876,22 @@ fn write_sevenz_archive(
         tracker.items_done += 1;
     }
 
-    writer.finish().map_err(|e| FsError::Io {
-        path: dest_file.to_path_buf(),
+    let inner = writer.finish().map_err(|e| FsError::Io {
+        path: dest_label.to_path_buf(),
         message: e.to_string(),
     })?;
 
-    Ok(())
+    Ok(inner)
 }
 
 fn write_zip_archive(
-    dest_file: &Path,
+    dest_writer: ArchiveDestWriter,
+    dest_label: &Path,
     entries: &[PackEntry],
     level: CompressionLevel,
     tracker: &mut ProgressTracker<'_>,
-) -> Result<(), FsError> {
-    let file = File::create(dest_file).map_err(|e| map_io_err(dest_file, e))?;
-    let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_BYTES, file));
+) -> Result<ArchiveDestWriter, FsError> {
+    let mut writer = ZipWriter::new(dest_writer);
 
     let (method, comp_lvl) = match level {
         CompressionLevel::Store => (CompressionMethod::Stored, None),
@@ -623,24 +944,22 @@ fn write_zip_archive(
         tracker.items_done += 1;
     }
 
-    writer.finish().map_err(|e| FsError::Io {
-        path: dest_file.to_path_buf(),
+    let inner = writer.finish().map_err(|e| FsError::Io {
+        path: dest_label.to_path_buf(),
         message: e.to_string(),
     })?;
 
-    Ok(())
+    Ok(inner)
 }
 
 fn write_tar_archive(
-    dest_file: &Path,
+    dest_writer: ArchiveDestWriter,
+    dest_label: &Path,
     entries: &[PackEntry],
     gzip: bool,
     level: CompressionLevel,
     tracker: &mut ProgressTracker<'_>,
-) -> Result<(), FsError> {
-    let file = File::create(dest_file).map_err(|e| map_io_err(dest_file, e))?;
-    let buffered = BufWriter::with_capacity(IO_BUF_BYTES, file);
-
+) -> Result<ArchiveDestWriter, FsError> {
     if gzip {
         let compression = match level {
             CompressionLevel::Store => Compression::none(),
@@ -648,17 +967,21 @@ fn write_tar_archive(
             CompressionLevel::Normal => Compression::default(),
             CompressionLevel::Maximum => Compression::best(),
         };
-        let mut builder = TarBuilder::new(GzEncoder::new(buffered, compression));
+        let mut builder = TarBuilder::new(GzEncoder::new(dest_writer, compression));
         write_tar_entries(&mut builder, entries, tracker)?;
-        let gz = builder.into_inner().map_err(|e| map_io_err(dest_file, e))?;
-        gz.finish().map_err(|e| map_io_err(dest_file, e))?;
+        let gz = builder
+            .into_inner()
+            .map_err(|e| map_io_err(dest_label, e))?;
+        let inner = gz.finish().map_err(|e| map_io_err(dest_label, e))?;
+        Ok(inner)
     } else {
-        let mut builder = TarBuilder::new(buffered);
+        let mut builder = TarBuilder::new(dest_writer);
         write_tar_entries(&mut builder, entries, tracker)?;
-        builder.finish().map_err(|e| map_io_err(dest_file, e))?;
+        let inner = builder
+            .into_inner()
+            .map_err(|e| map_io_err(dest_label, e))?;
+        Ok(inner)
     }
-
-    Ok(())
 }
 
 fn write_tar_entries<W: Write>(
@@ -1014,12 +1337,11 @@ fn extract_zip(
     password: Option<&str>,
     tracker: &mut ProgressTracker<'_>,
 ) -> Result<(), FsError> {
-    let file = open_shared_archive(archive_path)?;
-    let mut archive =
-        ZipArchive::new(BufReader::with_capacity(IO_BUF_BYTES, file)).map_err(|e| FsError::Io {
-            path: archive_path.to_path_buf(),
-            message: format!("arquivo ZIP inválido: {e}"),
-        })?;
+    let reader = open_archive_reader(archive_path)?;
+    let mut archive = ZipArchive::new(reader).map_err(|e| FsError::Io {
+        path: archive_path.to_path_buf(),
+        message: format!("arquivo ZIP inválido: {e}"),
+    })?;
 
     let mut matched_items = 0usize;
     let mut total_bytes = 0u64;
@@ -1119,8 +1441,7 @@ fn extract_tar(
     conflict: ConflictPolicy,
     tracker: &mut ProgressTracker<'_>,
 ) -> Result<(), FsError> {
-    let file = open_shared_archive(archive_path)?;
-    let reader = BufReader::with_capacity(IO_BUF_BYTES, file);
+    let reader = open_archive_reader(archive_path)?;
     if gzip {
         let mut archive = TarArchive::new(GzDecoder::new(reader));
         extract_tar_stream(
@@ -1234,11 +1555,11 @@ fn extract_sevenz(
     password: Option<&str>,
     tracker: &mut ProgressTracker<'_>,
 ) -> Result<(), FsError> {
-    let file = open_shared_archive(archive_path)?;
+    let source_reader = open_archive_reader(archive_path)?;
     let sz_password = password
         .map(SevenZPassword::from)
         .unwrap_or_else(SevenZPassword::empty);
-    let mut reader = SevenZReader::new(BufReader::with_capacity(IO_BUF_BYTES, file), sz_password)
+    let mut reader = SevenZReader::new(source_reader, sz_password)
         .map_err(|e| map_sevenz_error(e, archive_path, password.is_some(), false))?;
 
     let has_encrypted_blocks = reader.archive().blocks.iter().any(|b| {
@@ -1597,13 +1918,19 @@ fn unique_dir_path(target: &Path, conflict: ConflictPolicy) -> PathBuf {
     parent.join(format!("{base}_ext"))
 }
 
-fn unique_sibling_file_path(target: &Path) -> PathBuf {
+fn unique_sibling_archive_path(target: &Path, check_split: bool) -> PathBuf {
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     let name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "archive".to_owned());
-    let (stem, ext) = if let Some((s, e)) = name.rsplit_once('.')
+    let lower = name.to_ascii_lowercase();
+    let (stem, ext) = if lower.ends_with(".tar.gz") && name.len() > ".tar.gz".len() {
+        (
+            name[..name.len() - ".tar.gz".len()].to_owned(),
+            Some("tar.gz".to_owned()),
+        )
+    } else if let Some((s, e)) = name.rsplit_once('.')
         && !s.is_empty()
         && !e.is_empty()
     {
@@ -1617,11 +1944,16 @@ fn unique_sibling_file_path(target: &Path) -> PathBuf {
             None => format!("{stem} ({idx})"),
         };
         let candidate = parent.join(candidate_name);
-        if !candidate.exists() {
+        let split_conflict = check_split && append_volume_ext(&candidate, 1, 3).exists();
+        if !candidate.exists() && !split_conflict {
             return candidate;
         }
     }
     target.to_path_buf()
+}
+
+fn unique_sibling_file_path(target: &Path) -> PathBuf {
+    unique_sibling_archive_path(target, false)
 }
 
 #[cfg(test)]
@@ -1677,6 +2009,7 @@ mod tests {
                 format,
                 level,
                 ConflictPolicy::Overwrite,
+                None,
                 cancel.clone(),
                 tx.clone(),
             ))
@@ -1771,6 +2104,7 @@ mod tests {
             ArchiveFormat::SevenZ,
             CompressionLevel::Normal,
             ConflictPolicy::RenameAuto,
+            None,
             cancel,
             tx,
         ));
@@ -1959,6 +2293,7 @@ mod tests {
             ArchiveFormat::Zip,
             CompressionLevel::Normal,
             ConflictPolicy::Overwrite,
+            None,
             CancellationToken::new(),
             tx_c,
         ))
@@ -1984,6 +2319,122 @@ mod tests {
             b"extraido no drag"
         );
         assert!(!dest_dir.join("outro.txt").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn split_volume_compress_browse_and_extract_roundtrip_all_formats() {
+        let root = temp_workspace("split_roundtrip");
+        let src_dir = root.join("dados");
+        fs::create_dir_all(src_dir.join("sub")).expect("mkdir sub");
+
+        // Gera payload determinístico pouco compressível (pseudo-aleatório) para garantir > 2 volumes.
+        let mut payload = Vec::with_capacity(24 * 1024);
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        for _ in 0..(24 * 1024) {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            payload.push((state >> 56) as u8);
+        }
+        fs::write(src_dir.join("grande.bin"), &payload).expect("write grande.bin");
+        fs::write(
+            src_dir.join("sub").join("nota.txt"),
+            b"vagnarok split volume ok",
+        )
+        .expect("write nota.txt");
+
+        let split_size = 6 * 1024; // 6 KiB por parte -> gera 4+ volumes
+        for format in [
+            ArchiveFormat::SevenZ,
+            ArchiveFormat::Zip,
+            ArchiveFormat::Tar,
+            ArchiveFormat::TarGz,
+        ] {
+            let out_dir = root.join(format!("out_{}", format.extension()));
+            fs::create_dir_all(&out_dir).expect("mkdir out");
+            let (tx, _rx) = mpsc::unbounded_channel();
+            let cancel = CancellationToken::new();
+
+            let first_part = run_async(run_compress_job(
+                50,
+                vec![src_dir.clone()],
+                out_dir.clone(),
+                "pacote_grande".to_owned(),
+                format,
+                CompressionLevel::Store,
+                ConflictPolicy::Overwrite,
+                Some(split_size),
+                cancel.clone(),
+                tx,
+            ))
+            .expect("split compress ok");
+
+            let expected_first = out_dir.join(format!("pacote_grande.{}.001", format.extension()));
+            let expected_second = out_dir.join(format!("pacote_grande.{}.002", format.extension()));
+            assert_eq!(first_part, expected_first);
+            assert!(expected_first.is_file(), "parte .001 deve existir");
+            assert!(expected_second.is_file(), "parte .002 deve existir");
+            assert_eq!(
+                fs::metadata(&expected_first).expect("meta 001").len(),
+                split_size
+            );
+
+            // Deve listar o conteúdo navegável abrindo a parte .001.
+            let kind = detect_archive_kind(&first_part).expect("detect split archive kind");
+            let snap = crate::archive::list_archive_dir(&first_part, "dados", kind, 1, &cancel)
+                .expect("list split archive");
+            assert!(snap.entries.iter().any(|e| e.name.as_str() == "grande.bin"));
+
+            // Extração iniciando pela parte .002 também resolve automaticamente desde .001.
+            let (tx2, _rx2) = mpsc::unbounded_channel();
+            let extracted_dir = run_async(run_extract_job(
+                51,
+                expected_second,
+                ExtractTargetMode::Subfolder,
+                ConflictPolicy::Overwrite,
+                None,
+                cancel,
+                tx2,
+            ))
+            .expect("split extract ok");
+
+            assert_eq!(
+                extracted_dir.file_name().and_then(|n| n.to_str()),
+                Some("pacote_grande")
+            );
+            assert_eq!(
+                fs::read(extracted_dir.join("dados/grande.bin")).expect("read extracted bin"),
+                payload
+            );
+            assert_eq!(
+                fs::read(extracted_dir.join("dados/sub/nota.txt")).expect("read extracted txt"),
+                b"vagnarok split volume ok"
+            );
+        }
+
+        // Quando o arquivo compactado cabe em 1 único volume, não gera sufixo `.001`.
+        let small_dir = root.join("small_out");
+        fs::create_dir_all(&small_dir).expect("mkdir small");
+        let tiny_file = root.join("tiny.txt");
+        fs::write(&tiny_file, b"curto").expect("write tiny");
+        let (tx3, _rx3) = mpsc::unbounded_channel();
+        let single_out = run_async(run_compress_job(
+            52,
+            vec![tiny_file],
+            small_dir.clone(),
+            "unico".to_owned(),
+            ArchiveFormat::Zip,
+            CompressionLevel::Normal,
+            ConflictPolicy::Overwrite,
+            Some(1024 * 1024),
+            CancellationToken::new(),
+            tx3,
+        ))
+        .expect("single-volume fallback ok");
+        assert_eq!(single_out, small_dir.join("unico.zip"));
+        assert!(!small_dir.join("unico.zip.001").exists());
 
         let _ = fs::remove_dir_all(&root);
     }

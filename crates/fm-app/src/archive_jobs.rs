@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use fm_core::{
     ArchiveFormat, ArchiveJobKind, ArchiveJobProgress, CompressionLevel, ConflictPolicy,
-    ExtractTargetMode, FsError, JobState, is_virtual_trash_path, suggest_archive_base_name,
+    ExtractTargetMode, FsError, JobState, SplitSizeUnit, SplitVolumePreset, is_virtual_trash_path,
+    parse_custom_split_bytes, suggest_archive_base_name,
 };
 use fm_fs::{run_compress_job, run_extract_entries_job, run_extract_job};
 use iced::futures::SinkExt;
@@ -15,7 +16,7 @@ use crate::app::{App, Message, archive_password_input_id};
 use crate::bulk_rename::clamp_modal_pos;
 
 pub const COMPRESS_MODAL_W: f32 = 540.0;
-pub const COMPRESS_MODAL_EST_H: f32 = 430.0;
+pub const COMPRESS_MODAL_EST_H: f32 = 470.0;
 
 #[derive(Debug, Clone)]
 pub struct ArchiveEntriesSelection {
@@ -51,6 +52,9 @@ pub enum ArchiveUiMsg {
     NameChanged(String),
     SetFormat(ArchiveFormat),
     SetLevel(CompressionLevel),
+    SetSplitPreset(SplitVolumePreset),
+    SplitCustomChanged(String),
+    SetSplitUnit(SplitSizeUnit),
     SetConflict(ConflictPolicy),
     StartCompress,
     Progress(ArchiveJobProgress),
@@ -81,6 +85,9 @@ pub struct CompressModalState {
     pub archive_name: String,
     pub format: ArchiveFormat,
     pub level: CompressionLevel,
+    pub split_preset: SplitVolumePreset,
+    pub split_custom_input: String,
+    pub split_custom_unit: SplitSizeUnit,
     pub conflict: ConflictPolicy,
     pub running_job_id: Option<u64>,
     pub minimized: bool,
@@ -102,6 +109,9 @@ impl CompressModalState {
             archive_name,
             format: ArchiveFormat::SevenZ,
             level: CompressionLevel::Normal,
+            split_preset: SplitVolumePreset::None,
+            split_custom_input: "1.5".to_owned(),
+            split_custom_unit: SplitSizeUnit::Gb,
             conflict: ConflictPolicy::RenameAuto,
             running_job_id: None,
             minimized: false,
@@ -118,6 +128,22 @@ impl CompressModalState {
         }
     }
 
+    /// Resolve o tamanho de divisão em bytes:
+    /// - `Ok(None)`: arquivo único sem divisão
+    /// - `Ok(Some(bytes))`: divide em volumes de `bytes`
+    /// - `Err(())`: preset `Custom` com entrada inválida/menor que 1 MB
+    pub fn resolved_split_volume_bytes(&self) -> Result<Option<u64>, ()> {
+        match self.split_preset {
+            SplitVolumePreset::None => Ok(None),
+            SplitVolumePreset::Custom => {
+                parse_custom_split_bytes(&self.split_custom_input, self.split_custom_unit)
+                    .map(Some)
+                    .ok_or(())
+            }
+            preset => Ok(preset.fixed_bytes()),
+        }
+    }
+
     pub fn full_output_filename(&self) -> String {
         let trimmed = self.archive_name.trim();
         let base = if trimmed.is_empty() {
@@ -126,10 +152,15 @@ impl CompressModalState {
             trimmed
         };
         let suffix = format!(".{}", self.format.extension());
-        if base.to_ascii_lowercase().ends_with(&suffix) {
+        let single = if base.to_ascii_lowercase().ends_with(&suffix) {
             base.to_owned()
         } else {
             format!("{base}{suffix}")
+        };
+        if matches!(self.resolved_split_volume_bytes(), Ok(Some(_))) {
+            format!("{single}.001, .002...")
+        } else {
+            single
         }
     }
 }
@@ -193,6 +224,7 @@ pub fn handle_archive_msg(app: &mut App, msg: ArchiveUiMsg) -> Task<Message> {
                 ArchiveFormat::SevenZ,
                 CompressionLevel::Normal,
                 ConflictPolicy::RenameAuto,
+                None,
                 false,
             )
         }
@@ -297,7 +329,7 @@ pub fn handle_archive_msg(app: &mut App, msg: ArchiveUiMsg) -> Task<Message> {
             }
             if let Some(runtime) = app.archive_jobs.get(&job_id) {
                 let (format, level) = match runtime.progress.kind {
-                    ArchiveJobKind::Compress { format, level } => (format, level),
+                    ArchiveJobKind::Compress { format, level, .. } => (format, level),
                     ArchiveJobKind::Extract { .. } => {
                         (ArchiveFormat::Zip, CompressionLevel::Normal)
                     }
@@ -309,6 +341,9 @@ pub fn handle_archive_msg(app: &mut App, msg: ArchiveUiMsg) -> Task<Message> {
                     archive_name: runtime.progress.title.to_string(),
                     format,
                     level,
+                    split_preset: SplitVolumePreset::None,
+                    split_custom_input: "1.5".to_owned(),
+                    split_custom_unit: SplitSizeUnit::Gb,
                     conflict: ConflictPolicy::RenameAuto,
                     running_job_id: Some(job_id),
                     minimized: false,
@@ -352,6 +387,34 @@ pub fn handle_archive_msg(app: &mut App, msg: ArchiveUiMsg) -> Task<Message> {
             }
             Task::none()
         }
+        ArchiveUiMsg::SetSplitPreset(preset) => {
+            if let Some(modal) = &mut app.compress_modal
+                && modal.running_job_id.is_none()
+            {
+                modal.split_preset = preset;
+            }
+            Task::none()
+        }
+        ArchiveUiMsg::SplitCustomChanged(val) => {
+            if let Some(modal) = &mut app.compress_modal
+                && modal.running_job_id.is_none()
+            {
+                modal.split_custom_input = val
+                    .chars()
+                    .filter(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+                    .take(12)
+                    .collect();
+            }
+            Task::none()
+        }
+        ArchiveUiMsg::SetSplitUnit(unit) => {
+            if let Some(modal) = &mut app.compress_modal
+                && modal.running_job_id.is_none()
+            {
+                modal.split_custom_unit = unit;
+            }
+            Task::none()
+        }
         ArchiveUiMsg::SetConflict(policy) => {
             if let Some(modal) = &mut app.compress_modal
                 && modal.running_job_id.is_none()
@@ -361,19 +424,29 @@ pub fn handle_archive_msg(app: &mut App, msg: ArchiveUiMsg) -> Task<Message> {
             Task::none()
         }
         ArchiveUiMsg::StartCompress => {
-            let Some((sources, dest_dir, archive_name, format, level, conflict)) = app
+            let Some((
+                sources,
+                dest_dir,
+                archive_name,
+                format,
+                level,
+                conflict,
+                split_volume_bytes,
+            )) = app
                 .compress_modal
                 .as_ref()
                 .filter(|m| m.running_job_id.is_none() && !m.sources.is_empty())
-                .map(|m| {
-                    (
+                .and_then(|m| {
+                    let split_bytes = m.resolved_split_volume_bytes().ok()?;
+                    Some((
                         m.sources.clone(),
                         m.dest_dir.clone(),
                         m.archive_name.clone(),
                         m.format,
                         m.effective_level(),
                         m.conflict,
-                    )
+                        split_bytes,
+                    ))
                 })
             else {
                 return Task::none();
@@ -385,7 +458,15 @@ pub fn handle_archive_msg(app: &mut App, msg: ArchiveUiMsg) -> Task<Message> {
                 archive_name
             };
             dispatch_compress_job(
-                app, sources, dest_dir, clean_name, format, level, conflict, true,
+                app,
+                sources,
+                dest_dir,
+                clean_name,
+                format,
+                level,
+                conflict,
+                split_volume_bytes,
+                true,
             )
         }
         ArchiveUiMsg::Progress(progress) => {
@@ -699,16 +780,25 @@ fn dispatch_compress_job(
     format: ArchiveFormat,
     level: CompressionLevel,
     conflict: ConflictPolicy,
+    split_volume_bytes: Option<u64>,
     attach_modal: bool,
 ) -> Task<Message> {
     let job_id = app.next_job_id;
     app.next_job_id = app.next_job_id.wrapping_add(1).max(1);
     let cancel = CancellationToken::new();
 
-    let display_title = format!("{}.{}", archive_name.trim(), format.extension());
+    let display_title = if split_volume_bytes.is_some() {
+        format!("{}.{}.001", archive_name.trim(), format.extension())
+    } else {
+        format!("{}.{}", archive_name.trim(), format.extension())
+    };
     let initial = ArchiveJobProgress {
         job_id,
-        kind: ArchiveJobKind::Compress { format, level },
+        kind: ArchiveJobKind::Compress {
+            format,
+            level,
+            split_volume_bytes,
+        },
         title: display_title.into(),
         bytes_done: 0,
         bytes_total: 0,
@@ -743,6 +833,7 @@ fn dispatch_compress_job(
                 format,
                 level,
                 conflict,
+                split_volume_bytes,
                 cancel,
                 tx,
             )
@@ -784,5 +875,23 @@ mod tests {
         modal.format = ArchiveFormat::TarGz;
         assert_eq!(modal.effective_level(), CompressionLevel::Maximum);
         assert_eq!(modal.full_output_filename(), "pasta.tar.gz");
+
+        modal.split_preset = SplitVolumePreset::Gb1_5;
+        assert_eq!(
+            modal.resolved_split_volume_bytes(),
+            Ok(Some(1536 * 1024 * 1024))
+        );
+        assert_eq!(modal.full_output_filename(), "pasta.tar.gz.001, .002...");
+
+        modal.split_preset = SplitVolumePreset::Custom;
+        modal.split_custom_input = "2,5".to_owned();
+        modal.split_custom_unit = SplitSizeUnit::Gb;
+        assert_eq!(
+            modal.resolved_split_volume_bytes(),
+            Ok(Some(2560 * 1024 * 1024))
+        );
+
+        modal.split_custom_input = "0".to_owned();
+        assert!(modal.resolved_split_volume_bytes().is_err());
     }
 }

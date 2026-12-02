@@ -54,6 +54,101 @@ impl CompressionLevel {
     pub const ALL: [Self; 4] = [Self::Store, Self::Minimum, Self::Normal, Self::Maximum];
 }
 
+/// Tamanho mínimo permitido para divisão de volumes na interface (1 MiB).
+pub const MIN_SPLIT_VOLUME_BYTES: u64 = 1024 * 1024;
+/// Tamanho máximo permitido para divisão personalizada (1 TiB).
+pub const MAX_SPLIT_VOLUME_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
+
+/// Unidade usada no campo de tamanho personalizado de divisão em volumes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SplitSizeUnit {
+    #[default]
+    Mb,
+    Gb,
+}
+
+impl SplitSizeUnit {
+    pub const ALL: [Self; 2] = [Self::Mb, Self::Gb];
+
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Mb => "MB",
+            Self::Gb => "GB",
+        }
+    }
+
+    #[must_use]
+    pub const fn bytes_per_unit(self) -> u64 {
+        match self {
+            Self::Mb => 1024 * 1024,
+            Self::Gb => 1024 * 1024 * 1024,
+        }
+    }
+}
+
+/// Opções de divisão em volumes (`.001`, `.002`, ...) na janela "Compactar como...".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SplitVolumePreset {
+    #[default]
+    None,
+    Mb100,
+    Mb700,
+    Gb1_5,
+    Gb1_9,
+    Gb4Fat32,
+    Custom,
+}
+
+impl SplitVolumePreset {
+    pub const ALL: [Self; 7] = [
+        Self::None,
+        Self::Mb100,
+        Self::Mb700,
+        Self::Gb1_5,
+        Self::Gb1_9,
+        Self::Gb4Fat32,
+        Self::Custom,
+    ];
+
+    /// Retorna o tamanho fixo em bytes para presets pré-definidos (`None` para `None` e `Custom`).
+    #[must_use]
+    pub const fn fixed_bytes(self) -> Option<u64> {
+        const MIB: u64 = 1024 * 1024;
+        match self {
+            Self::None | Self::Custom => None,
+            Self::Mb100 => Some(100 * MIB),
+            Self::Mb700 => Some(700 * MIB),
+            Self::Gb1_5 => Some(1536 * MIB),
+            Self::Gb1_9 => Some(1945 * MIB),
+            Self::Gb4Fat32 => Some(4095 * MIB),
+        }
+    }
+}
+
+/// Interpreta o tamanho personalizado de volume (aceita `,` ou `.` como separador decimal).
+///
+/// Retorna `None` quando o texto for vazio, inválido ou inferior a `1 MB`.
+#[must_use]
+pub fn parse_custom_split_bytes(raw: &str, unit: SplitSizeUnit) -> Option<u64> {
+    let normalized = raw.trim().replace(',', ".");
+    if normalized.is_empty() {
+        return None;
+    }
+    let val: f64 = normalized.parse().ok()?;
+    if !val.is_finite() || val <= 0.0 {
+        return None;
+    }
+    let bytes_f = (val * unit.bytes_per_unit() as f64).round();
+    if !bytes_f.is_finite() || bytes_f < MIN_SPLIT_VOLUME_BYTES as f64 {
+        return None;
+    }
+    if bytes_f > MAX_SPLIT_VOLUME_BYTES as f64 {
+        return None;
+    }
+    Some(bytes_f as u64)
+}
+
 /// Modo de destino ao extrair um arquivo compactado via menu de contexto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtractTargetMode {
@@ -67,6 +162,7 @@ pub enum ArchiveJobKind {
     Compress {
         format: ArchiveFormat,
         level: CompressionLevel,
+        split_volume_bytes: Option<u64>,
     },
     Extract {
         mode: ExtractTargetMode,
@@ -122,24 +218,25 @@ pub fn suggest_archive_base_name(sources: &[PathBuf], dest_dir: &Path) -> String
     "archive".to_owned()
 }
 
-/// Remove a extensão conhecida do arquivo compactado (e sufixo `.partN` em `.rar`) para criar subpasta.
+/// Remove a extensão conhecida do arquivo compactado (incluindo sufixos de volumes `.001` e `.partN` em `.rar`).
 #[must_use]
 pub fn strip_known_archive_suffix(file_name: &str) -> String {
     let trimmed = file_name.trim();
-    let lower = trimmed.to_ascii_lowercase();
+    let without_split = strip_numeric_split_suffix(trimmed);
+    let lower = without_split.to_ascii_lowercase();
 
     let stripped = if lower.ends_with(".tar.gz") {
-        &trimmed[..trimmed.len() - ".tar.gz".len()]
+        &without_split[..without_split.len() - ".tar.gz".len()]
     } else if lower.ends_with(".tgz") {
-        &trimmed[..trimmed.len() - ".tgz".len()]
+        &without_split[..without_split.len() - ".tgz".len()]
     } else if lower.ends_with(".zip") {
-        &trimmed[..trimmed.len() - ".zip".len()]
+        &without_split[..without_split.len() - ".zip".len()]
     } else if lower.ends_with(".tar") {
-        &trimmed[..trimmed.len() - ".tar".len()]
+        &without_split[..without_split.len() - ".tar".len()]
     } else if lower.ends_with(".7z") {
-        &trimmed[..trimmed.len() - ".7z".len()]
+        &without_split[..without_split.len() - ".7z".len()]
     } else if lower.ends_with(".rar") {
-        let without_rar = &trimmed[..trimmed.len() - ".rar".len()];
+        let without_rar = &without_split[..without_split.len() - ".rar".len()];
         strip_rar_part_suffix(without_rar)
     } else if let Some((stem, _)) = trimmed.rsplit_once('.')
         && !stem.is_empty()
@@ -155,6 +252,24 @@ pub fn strip_known_archive_suffix(file_name: &str) -> String {
     } else {
         clean.to_owned()
     }
+}
+
+fn strip_numeric_split_suffix(name: &str) -> &str {
+    if let Some((base, ext)) = name.rsplit_once('.')
+        && ext.len() >= 3
+        && ext.bytes().all(|b| b.is_ascii_digit())
+    {
+        let base_lower = base.to_ascii_lowercase();
+        if base_lower.ends_with(".7z")
+            || base_lower.ends_with(".zip")
+            || base_lower.ends_with(".tar")
+            || base_lower.ends_with(".tar.gz")
+            || base_lower.ends_with(".tgz")
+        {
+            return base;
+        }
+    }
+    name
 }
 
 fn strip_rar_part_suffix(base: &str) -> &str {
@@ -252,11 +367,37 @@ mod tests {
     fn strips_archive_and_multipart_rar_suffixes() {
         assert_eq!(strip_known_archive_suffix("backup.tar.gz"), "backup");
         assert_eq!(strip_known_archive_suffix("pacote.7z"), "pacote");
+        assert_eq!(strip_known_archive_suffix("pacote.7z.001"), "pacote");
+        assert_eq!(strip_known_archive_suffix("backup.tar.gz.001"), "backup");
+        assert_eq!(strip_known_archive_suffix("dados.zip.002"), "dados");
         assert_eq!(
             strip_known_archive_suffix("Jogo_Setup.part01.rar"),
             "Jogo_Setup"
         );
         assert_eq!(strip_known_archive_suffix("arquivo.rar"), "arquivo");
+    }
+
+    #[test]
+    fn parses_custom_split_volume_sizes_with_comma_and_dot() {
+        assert_eq!(
+            parse_custom_split_bytes("1,5", SplitSizeUnit::Gb),
+            Some(1536 * 1024 * 1024)
+        );
+        assert_eq!(
+            parse_custom_split_bytes("1.5", SplitSizeUnit::Gb),
+            Some(1536 * 1024 * 1024)
+        );
+        assert_eq!(
+            parse_custom_split_bytes("500", SplitSizeUnit::Mb),
+            Some(500 * 1024 * 1024)
+        );
+        assert_eq!(parse_custom_split_bytes("0", SplitSizeUnit::Gb), None);
+        assert_eq!(parse_custom_split_bytes("0.5", SplitSizeUnit::Mb), None);
+        assert_eq!(parse_custom_split_bytes("abc", SplitSizeUnit::Mb), None);
+        assert_eq!(
+            SplitVolumePreset::Gb1_5.fixed_bytes(),
+            Some(1536 * 1024 * 1024)
+        );
     }
 
     #[test]

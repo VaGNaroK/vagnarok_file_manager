@@ -16,7 +16,9 @@ pub mod vfs;
 
 pub use archive_job::{
     ArchiveFormat, ArchiveJobKind, ArchiveJobProgress, CompressionLevel, ExtractTargetMode,
-    sanitize_archive_rel_path, strip_known_archive_suffix, suggest_archive_base_name,
+    MAX_SPLIT_VOLUME_BYTES, MIN_SPLIT_VOLUME_BYTES, SplitSizeUnit, SplitVolumePreset,
+    parse_custom_split_bytes, sanitize_archive_rel_path, strip_known_archive_suffix,
+    suggest_archive_base_name,
 };
 
 pub use disk_analyzer::{

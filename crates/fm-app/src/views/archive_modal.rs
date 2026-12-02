@@ -1,7 +1,8 @@
 use std::fmt;
 
 use fm_core::{
-    ArchiveFormat, ArchiveJobKind, CompressionLevel, ConflictPolicy, Strings, format_bytes,
+    ArchiveFormat, ArchiveJobKind, CompressionLevel, ConflictPolicy, SplitSizeUnit,
+    SplitVolumePreset, Strings, format_bytes,
 };
 use fm_theme::{FONT_MONO, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD, ThemePalette, styles};
 use iced::Alignment::Center;
@@ -313,6 +314,126 @@ fn config_form_body<'a>(
     ]
     .spacing(4);
 
+    let split_opts = vec![
+        LabeledOption {
+            value: SplitVolumePreset::None,
+            label: strings.arch_split_none,
+        },
+        LabeledOption {
+            value: SplitVolumePreset::Mb100,
+            label: "100 MB",
+        },
+        LabeledOption {
+            value: SplitVolumePreset::Mb700,
+            label: "700 MB (CD)",
+        },
+        LabeledOption {
+            value: SplitVolumePreset::Gb1_5,
+            label: "1,5 GB",
+        },
+        LabeledOption {
+            value: SplitVolumePreset::Gb1_9,
+            label: "1,9 GB (Telegram)",
+        },
+        LabeledOption {
+            value: SplitVolumePreset::Gb4Fat32,
+            label: "4 GB (FAT32)",
+        },
+        LabeledOption {
+            value: SplitVolumePreset::Custom,
+            label: strings.arch_split_custom,
+        },
+    ];
+    let selected_split = split_opts
+        .iter()
+        .copied()
+        .find(|o| o.value == modal.split_preset);
+
+    let split_resolution = modal.resolved_split_volume_bytes();
+    let split_invalid = split_resolution.is_err();
+
+    let mut split_col = column![
+        text(strings.arch_split_label)
+            .size(11)
+            .font(FONT_UI_BOLD)
+            .color(palette.text_secondary),
+        pick_list(split_opts, selected_split, |opt| {
+            Message::Archive(ArchiveUiMsg::SetSplitPreset(opt.value))
+        })
+        .text_size(12)
+        .font(FONT_UI)
+        .padding([7, 10])
+        .width(Length::Fill)
+        .style(styles::pick_list_style(palette))
+        .menu_style(styles::dropdown_menu_style(palette)),
+    ]
+    .spacing(4);
+
+    if modal.split_preset == SplitVolumePreset::Custom {
+        let unit_opts = vec![
+            LabeledOption {
+                value: SplitSizeUnit::Mb,
+                label: "MB",
+            },
+            LabeledOption {
+                value: SplitSizeUnit::Gb,
+                label: "GB",
+            },
+        ];
+        let selected_unit = unit_opts
+            .iter()
+            .copied()
+            .find(|o| o.value == modal.split_custom_unit);
+        let input_border = if split_invalid {
+            palette.status_error
+        } else {
+            palette.border
+        };
+        let custom_row = row![
+            container(
+                text_input(strings.arch_split_placeholder, &modal.split_custom_input)
+                    .on_input(|s| Message::Archive(ArchiveUiMsg::SplitCustomChanged(s)))
+                    .on_submit(Message::Archive(ArchiveUiMsg::StartCompress))
+                    .size(12)
+                    .padding([6, 10])
+                    .style(styles::search_input_style(palette)),
+            )
+            .padding([1, 4])
+            .width(Length::Fill)
+            .style(move |_| styles::panel_surface(
+                palette.surface_lowest,
+                input_border,
+                8.0
+            )),
+            pick_list(unit_opts, selected_unit, |opt| {
+                Message::Archive(ArchiveUiMsg::SetSplitUnit(opt.value))
+            })
+            .text_size(12)
+            .font(FONT_UI_SEMIBOLD)
+            .padding([7, 10])
+            .width(Length::Fixed(86.0))
+            .style(styles::pick_list_style(palette))
+            .menu_style(styles::dropdown_menu_style(palette)),
+        ]
+        .spacing(8)
+        .align_y(Center);
+        split_col = split_col.push(custom_row);
+    }
+
+    if split_invalid {
+        split_col = split_col.push(
+            text(strings.arch_split_invalid)
+                .size(11)
+                .color(palette.status_error),
+        );
+    } else if matches!(split_resolution, Ok(Some(_))) {
+        split_col = split_col.push(
+            text(strings.arch_split_hint)
+                .size(11)
+                .color(palette.text_muted),
+        );
+    }
+
     let conflict_opts = vec![
         LabeledOption {
             value: ConflictPolicy::RenameAuto,
@@ -349,7 +470,8 @@ fn config_form_body<'a>(
     ]
     .spacing(4);
 
-    let can_start = !modal.archive_name.trim().is_empty() && !modal.sources.is_empty();
+    let can_start =
+        !modal.archive_name.trim().is_empty() && !modal.sources.is_empty() && !split_invalid;
     let mut start_btn = button(
         text(strings.arch_start_compress)
             .size(12)
@@ -376,11 +498,17 @@ fn config_form_body<'a>(
     .spacing(8)
     .align_y(Center);
 
+    let format_and_level = row![
+        container(format_field).width(Length::FillPortion(1)),
+        container(level_field).width(Length::FillPortion(1)),
+    ]
+    .spacing(10);
+
     column![
         info_banner,
         name_field,
-        format_field,
-        level_field,
+        format_and_level,
+        split_col,
         conflict_field,
         actions,
     ]

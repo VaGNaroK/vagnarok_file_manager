@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -39,8 +39,21 @@ impl ArchiveKind {
     }
 }
 
-/// Detecta pelo nome se o arquivo é um contêiner suportado (`zip`, `tar`, `tar.gz`, `tgz`, `7z`, `rar`).
+/// Detecta pelo nome se o arquivo é um contêiner suportado (`zip`, `tar`, `tar.gz`, `tgz`, `7z`, `rar`)
+/// ou volume dividido sequencial (`.7z.001`, `.zip.001`, `.tar.001`, `.tar.gz.001`, `.tgz.001`).
 pub fn detect_archive_kind(path: &Path) -> Option<ArchiveKind> {
+    if let Some((base_path, _)) = split_volume_base_and_width(path) {
+        return detect_single_archive_kind(&base_path).filter(|k| {
+            matches!(
+                k,
+                ArchiveKind::Zip | ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::SevenZ
+            )
+        });
+    }
+    detect_single_archive_kind(path)
+}
+
+fn detect_single_archive_kind(path: &Path) -> Option<ArchiveKind> {
     let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
     if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         Some(ArchiveKind::TarGz)
@@ -57,6 +70,31 @@ pub fn detect_archive_kind(path: &Path) -> Option<ArchiveKind> {
         }
         None
     }
+}
+
+/// Se `path` termina em sufixo numérico de volume dividido (ex.: `.001`, `.002`),
+/// retorna `(caminho_base_sem_numero, largura_minima_digitos)`.
+pub(crate) fn split_volume_base_and_width(path: &Path) -> Option<(PathBuf, usize)> {
+    let ext = path.extension()?.to_str()?;
+    if ext.len() < 3 || !ext.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let base = path.with_extension("");
+    let kind = detect_single_archive_kind(&base)?;
+    match kind {
+        ArchiveKind::Zip | ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::SevenZ => {
+            Some((base, ext.len().max(3)))
+        }
+        #[cfg(feature = "rar-extract")]
+        ArchiveKind::Rar => None,
+    }
+}
+
+/// Anexa sufixo numérico de volume (`.001`, `.002`, ...) preservando bytes originais de `OsString`.
+pub(crate) fn append_volume_ext(base: &Path, index_1based: usize, width: usize) -> PathBuf {
+    let mut os = base.as_os_str().to_os_string();
+    os.push(format!(".{index_1based:0width$}"));
+    PathBuf::from(os)
 }
 
 /// Retorna `true` quando `path` aponta para um arquivo compactado suportado existente em disco.
@@ -183,8 +221,8 @@ pub fn list_archive_dir(
 
     match kind {
         ArchiveKind::Zip => {
-            let file = open_shared_archive(archive_path)?;
-            let archive = ZipArchive::new(BufReader::new(file)).map_err(|e| FsError::Io {
+            let reader = open_archive_reader(archive_path)?;
+            let archive = ZipArchive::new(reader).map_err(|e| FsError::Io {
                 path: archive_path.to_path_buf(),
                 message: format!("arquivo ZIP inválido: {e}"),
             })?;
@@ -206,20 +244,20 @@ pub fn list_archive_dir(
             }
         }
         ArchiveKind::Tar => {
-            let file = open_shared_archive(archive_path)?;
-            let mut archive = Archive::new(BufReader::new(file));
+            let reader = open_archive_reader(archive_path)?;
+            let mut archive = Archive::new(reader);
             scan_tar_entries(&mut archive, archive_path, cancel, &mut feed_entry)?;
         }
         ArchiveKind::TarGz => {
-            let file = open_shared_archive(archive_path)?;
-            let gz = GzDecoder::new(BufReader::new(file));
+            let reader = open_archive_reader(archive_path)?;
+            let gz = GzDecoder::new(reader);
             let mut archive = Archive::new(gz);
             scan_tar_entries(&mut archive, archive_path, cancel, &mut feed_entry)?;
         }
         ArchiveKind::SevenZ => {
-            let file = open_shared_archive(archive_path)?;
-            let archive = SevenZReader::new(BufReader::new(file), SevenZPassword::empty())
-                .map_err(|e| FsError::Io {
+            let reader = open_archive_reader(archive_path)?;
+            let archive =
+                SevenZReader::new(reader, SevenZPassword::empty()).map_err(|e| FsError::Io {
                     path: archive_path.to_path_buf(),
                     message: format!("arquivo 7z inválido ou protegido: {e}"),
                 })?;
@@ -331,8 +369,8 @@ pub fn read_archive_bytes(
 
     match kind {
         ArchiveKind::Zip => {
-            let file = open_shared_archive(archive_path)?;
-            let mut archive = ZipArchive::new(BufReader::new(file)).map_err(|e| FsError::Io {
+            let reader = open_archive_reader(archive_path)?;
+            let mut archive = ZipArchive::new(reader).map_err(|e| FsError::Io {
                 path: archive_path.to_path_buf(),
                 message: e.to_string(),
             })?;
@@ -362,20 +400,20 @@ pub fn read_archive_bytes(
             Err(FsError::NotFound(archive_path.join(inner_path)))
         }
         ArchiveKind::Tar => {
-            let file = open_shared_archive(archive_path)?;
-            let mut archive = Archive::new(BufReader::new(file));
+            let reader = open_archive_reader(archive_path)?;
+            let mut archive = Archive::new(reader);
             read_tar_entry_bytes(&mut archive, archive_path, inner_path, max_bytes, cancel)
         }
         ArchiveKind::TarGz => {
-            let file = open_shared_archive(archive_path)?;
-            let gz = GzDecoder::new(BufReader::new(file));
+            let reader = open_archive_reader(archive_path)?;
+            let gz = GzDecoder::new(reader);
             let mut archive = Archive::new(gz);
             read_tar_entry_bytes(&mut archive, archive_path, inner_path, max_bytes, cancel)
         }
         ArchiveKind::SevenZ => {
-            let file = open_shared_archive(archive_path)?;
-            let mut reader = SevenZReader::new(BufReader::new(file), SevenZPassword::empty())
-                .map_err(|e| FsError::Io {
+            let reader = open_archive_reader(archive_path)?;
+            let mut reader =
+                SevenZReader::new(reader, SevenZPassword::empty()).map_err(|e| FsError::Io {
                     path: archive_path.to_path_buf(),
                     message: format!("arquivo 7z inválido ou protegido: {e}"),
                 })?;
@@ -573,6 +611,185 @@ pub(crate) fn open_shared_archive(path: &Path) -> Result<File, FsError> {
         opts.share_mode(0x7);
     }
     opts.open(path).map_err(|e| crate::map_io_err(path, e))
+}
+
+#[derive(Debug, Clone)]
+struct SplitPart {
+    path: PathBuf,
+    start: u64,
+    len: u64,
+}
+
+/// Leitor transparente `Read + Seek` para volumes divididos sequenciais (`.001`, `.002`, ...),
+/// mantendo apenas 1 descritor de arquivo aberto por vez e respeitando `FILE_SHARE_*` no Windows.
+pub(crate) struct SplitVolumeReader {
+    parts: Vec<SplitPart>,
+    total_len: u64,
+    pos: u64,
+    active: Option<(usize, File, u64)>,
+}
+
+impl SplitVolumeReader {
+    fn new(parts: Vec<SplitPart>) -> Self {
+        let total_len = parts
+            .last()
+            .map(|p| p.start.saturating_add(p.len))
+            .unwrap_or(0);
+        Self {
+            parts,
+            total_len,
+            pos: 0,
+            active: None,
+        }
+    }
+
+    fn open_part_at(&mut self, part_idx: usize, rel_offset: u64) -> io::Result<&mut File> {
+        let need_reopen = !matches!(self.active, Some((cur_idx, _, _)) if cur_idx == part_idx);
+        if need_reopen {
+            self.active = None;
+            let path = &self.parts[part_idx].path;
+            let mut opts = std::fs::OpenOptions::new();
+            opts.read(true);
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                opts.share_mode(0x7);
+            }
+            let file = opts.open(path)?;
+            self.active = Some((part_idx, file, 0));
+        }
+
+        let Some((_, file, cur_off)) = self.active.as_mut() else {
+            return Err(io::Error::other("volume ativo indisponível"));
+        };
+        if *cur_off != rel_offset {
+            file.seek(SeekFrom::Start(rel_offset))?;
+            *cur_off = rel_offset;
+        }
+        Ok(file)
+    }
+}
+
+impl Read for SplitVolumeReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() || self.pos >= self.total_len {
+            return Ok(0);
+        }
+        let part_idx = self
+            .parts
+            .partition_point(|p| p.start.saturating_add(p.len) <= self.pos);
+        if part_idx >= self.parts.len() {
+            return Ok(0);
+        }
+        let part_start = self.parts[part_idx].start;
+        let part_len = self.parts[part_idx].len;
+        let rel_offset = self.pos - part_start;
+        let max_read = (part_len - rel_offset).min(buf.len() as u64) as usize;
+        if max_read == 0 {
+            return Ok(0);
+        }
+
+        let file = self.open_part_at(part_idx, rel_offset)?;
+        let n = file.read(&mut buf[..max_read])?;
+        if let Some((_, _, ref mut cur_off)) = self.active {
+            *cur_off = cur_off.saturating_add(n as u64);
+        }
+        self.pos = self.pos.saturating_add(n as u64);
+        Ok(n)
+    }
+}
+
+impl Seek for SplitVolumeReader {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        let target: i128 = match style {
+            SeekFrom::Start(off) => i128::from(off),
+            SeekFrom::Current(delta) => i128::from(self.pos) + i128::from(delta),
+            SeekFrom::End(delta) => i128::from(self.total_len) + i128::from(delta),
+        };
+        if target < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek antes do início do arquivo dividido",
+            ));
+        }
+        self.pos = u64::try_from(target).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "offset de seek excede limite de 64 bits",
+            )
+        })?;
+        Ok(self.pos)
+    }
+}
+
+/// Fonte de leitura unificada para arquivos compactados simples ou divididos em volumes.
+pub(crate) enum ArchiveSourceReader {
+    Single(File),
+    Split(SplitVolumeReader),
+}
+
+impl Read for ArchiveSourceReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Single(f) => f.read(buf),
+            Self::Split(s) => s.read(buf),
+        }
+    }
+}
+
+impl Seek for ArchiveSourceReader {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        match self {
+            Self::Single(f) => f.seek(style),
+            Self::Split(s) => s.seek(style),
+        }
+    }
+}
+
+fn discover_split_volume_parts(path: &Path) -> Result<Option<Vec<SplitPart>>, FsError> {
+    let Some((base, width)) = split_volume_base_and_width(path) else {
+        return Ok(None);
+    };
+    let first = append_volume_ext(&base, 1, width);
+    if !first.is_file() {
+        return Err(FsError::Io {
+            path: path.to_path_buf(),
+            message: format!("primeiro volume (.{:0width$}) não encontrado", 1),
+        });
+    }
+
+    let mut parts = Vec::new();
+    let mut offset = 0u64;
+    for idx in 1usize..=99_999 {
+        let vol_path = append_volume_ext(&base, idx, width);
+        if !vol_path.is_file() {
+            break;
+        }
+        let meta = std::fs::metadata(&vol_path).map_err(|e| crate::map_io_err(&vol_path, e))?;
+        let len = meta.len();
+        parts.push(SplitPart {
+            path: vol_path,
+            start: offset,
+            len,
+        });
+        offset = offset.saturating_add(len);
+    }
+    Ok(Some(parts))
+}
+
+/// Abre um arquivo compactado único ou conjunto multi-volume (`.001`, `.002`, ...) como `BufReader<Read + Seek>`.
+pub(crate) fn open_archive_reader(path: &Path) -> Result<BufReader<ArchiveSourceReader>, FsError> {
+    if let Some(parts) = discover_split_volume_parts(path)? {
+        return Ok(BufReader::with_capacity(
+            64 * 1024,
+            ArchiveSourceReader::Split(SplitVolumeReader::new(parts)),
+        ));
+    }
+    let file = open_shared_archive(path)?;
+    Ok(BufReader::with_capacity(
+        64 * 1024,
+        ArchiveSourceReader::Single(file),
+    ))
 }
 
 fn zip_datetime_to_system_time(dt: zip::DateTime) -> Option<SystemTime> {

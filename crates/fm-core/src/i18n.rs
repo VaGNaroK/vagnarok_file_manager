@@ -488,6 +488,12 @@ pub struct Strings {
     pub arch_conflict_rename: &'static str,
     pub arch_conflict_overwrite: &'static str,
     pub arch_conflict_skip: &'static str,
+    pub arch_split_label: &'static str,
+    pub arch_split_none: &'static str,
+    pub arch_split_custom: &'static str,
+    pub arch_split_placeholder: &'static str,
+    pub arch_split_invalid: &'static str,
+    pub arch_split_hint: &'static str,
     pub arch_start_compress: &'static str,
     pub arch_minimize: &'static str,
     pub arch_restore: &'static str,
@@ -1351,6 +1357,12 @@ impl Strings {
         let arch_conflict_rename = resolve("arch-conflict-rename");
         let arch_conflict_overwrite = resolve("arch-conflict-overwrite");
         let arch_conflict_skip = resolve("arch-conflict-skip");
+        let arch_split_label = resolve("arch-split-label");
+        let arch_split_none = resolve("arch-split-none");
+        let arch_split_custom = resolve("arch-split-custom");
+        let arch_split_placeholder = resolve("arch-split-placeholder");
+        let arch_split_invalid = resolve("arch-split-invalid");
+        let arch_split_hint = resolve("arch-split-hint");
         let arch_start_compress = resolve("arch-start-compress");
         let arch_minimize = resolve("arch-minimize");
         let arch_restore = resolve("arch-restore");
@@ -1983,6 +1995,12 @@ impl Strings {
             arch_conflict_rename,
             arch_conflict_overwrite,
             arch_conflict_skip,
+            arch_split_label,
+            arch_split_none,
+            arch_split_custom,
+            arch_split_placeholder,
+            arch_split_invalid,
+            arch_split_hint,
             arch_start_compress,
             arch_minimize,
             arch_restore,
