@@ -9,7 +9,7 @@
   </p>
 
   <p>
-    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/versão-v0.1.0--alpha.13-blue?style=flat-square" alt="Versão v0.1.0-alpha.13" /></a>
+    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/versão-v0.1.0--alpha.14-blue?style=flat-square" alt="Versão v0.1.0-alpha.14" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/licença-GPL--3.0--or--later-green?style=flat-square" alt="Licença GPL-3.0-or-later" /></a>
     <img src="https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-orange?style=flat-square" alt="Rust 1.88+" />
     <img src="https://img.shields.io/badge/plataformas-Linux%20%7C%20Windows-lightgrey?style=flat-square" alt="Linux e Windows" />
@@ -26,7 +26,7 @@
 
 O **Vagnarok File Manager** (`dev.vagnarok.FileManager`) combina interface reativa acelerada por GPU (`wgpu` via Vulkan/DirectX 12) e drivers nativos de sistema de arquivos para manter a thread de UI sempre livre, mesmo em diretórios com dezenas de milhares de itens.
 
-* **Estágio atual**: `v0.1.0-alpha.13` (prévia alpha funcional com suporte a Linux e Windows).
+* **Estágio atual**: `v0.1.0-alpha.14` (prévia alpha funcional com suporte nativo a Linux Wayland/X11 e Windows).
 * **Requisitos de GPU**: exige placa gráfica com suporte a **Vulkan** (Linux/Windows) ou **DirectX 12** (Windows). **Hardware legado sem suporte a Vulkan/DX12** (ex.: Intel HD Graphics 2000/3000 e GPUs equivalentes da geração D3D10/OpenGL 3.x) **não é suportado no momento**, pois drivers legados e o modo de software (`tiny-skia`) apresentam artefatos visuais em sombras, transparências e overlays.
 * **Temas oficiais**: **Obsidian Flow** (Dark) e **Aether Light** (Light), selecionáveis em runtime ou sincronizados automaticamente com o tema do sistema operacional.
 * **Arquitetura estrita**: toda leitura de disco, geração de miniaturas, cálculo de hash, busca profunda e telemetria Git roda em workers assíncronos canceláveis (`tokio` + `rayon`).
@@ -37,12 +37,13 @@ O **Vagnarok File Manager** (`dev.vagnarok.FileManager`) combina interface reati
 
 ### Navegação, Visualizações, Cofres Criptografados e Arquivos Compactados
 * **Múltiplas abas, Restauração de Sessão e Modo Dividido (`Dual-Pane Split View`, `F3`)**: troca de abas com a roda do mouse, inicialização configurável (Home, última pasta visitada ou **restauração completa de todas as abas e Dual Pane da sessão anterior**), histórico voltar/avançar, breadcrumbs confortáveis, edição direta de caminho (`Ctrl+L`), dois painéis independentes com fechamento de qualquer painel e drag & drop interno entre painéis.
-* **Cofres Criptografados Integrados (100% Rust)**: pastas `.vault` protegidas por senha (**Argon2id** + **XChaCha20-Poly1305** em chunks de 64 KiB com blobs ofuscados e limpeza de chaves em RAM), autenticação direto no canvas, auto-bloqueio (`5 min`, `15 min`, `Ao fechar`), atalho global **`Ctrl+Shift+L`**, conversão de pastas existentes (**Criptografar em Cofre...**), progresso em streaming, proteção contra exclusão acidental de cofres bloqueados/populados, ocultação total de metadados nas Propriedades e no Inspetor quando bloqueado, zero vazamento em caches `redb`/histórico e compatibilidade com sandbox Flatpak e `.deb`/Windows.
+* **Cofres Criptografados Integrados (100% Rust)**: pastas `.vault` protegidas por senha (**Argon2id** + **XChaCha20-Poly1305** em chunks de 64 KiB com blobs ofuscados e limpeza de chaves em RAM), autenticação direto no canvas, auto-bloqueio (`5 min`, `15 min`, `Ao fechar`), atalho global **`Ctrl+Shift+L`**, conversão de pastas existentes (**Criptografar em Cofre...**), progresso em streaming, exclusão explícita permanente sem vazamento para a Lixeira do SO, ocultação total de metadados nas Propriedades e no Inspetor quando bloqueado, zero vazamento em caches `redb`/histórico e compatibilidade com sandbox Flatpak e `.deb`/Windows.
+* **Vagnarok Telegram Drive (`telegram://`, 100% Rust puro)**: armazenamento em nuvem ilimitado direto no canal privado `Vagnarok Drive` via MTProto 2.0 nativo (`grammers` 0.12), com login por **QR Code** ou **Telefone + 2FA**, **criptografia cliente Zero-Knowledge E2EE (`VGE1`: Argon2id + XChaCha20-Poly1305)**, **Backups automáticos de pastas locais** com watcher `notify` e retenção de 5 versões, deduplicação `SHA-256` (0 bytes reenviados), upload multi-segmento (>1,9 GiB / >3,8 GiB Premium) com checkpoints resumíveis, downloader em pipeline (`3 → 1`), **arquitetura anti-flood/anti-spam** (respiro em lotes, retry por bloco e cooldown persistido em `redb`), **seleção múltipla por arraste (marquee)**, ações em lote (`Copiar`, `Recortar`, `Colar`, `Lixeira`), **Grade e Tabela de Detalhes**, **menu de contexto nativo**, reconciliação bidirecional no botão Atualizar (`↻`) e integração completa com **Split View (`F3`)** e **Drag & Drop**.
 * **2 modos de visualização virtualizados** (renderizam apenas a janela visível do scroll):
   * **Grid** (alinhado da esquerda para direita ou centralizado, agrupado por pastas/arquivos ou unificado, com zoom por `Ctrl + Scroll` ou `Ctrl + +` / `-` / `0`, pílulas de tags coloridas e auto-scroll na seleção por caixa).
   * **Tabela de Detalhes** (ordenação por coluna) com seleção em caixa (*marquee*) com auto-scroll próximo às bordas.
-* **Ícones híbridos opcionais**: alternância rápida na barra do canvas entre os ícones vetoriais padrão (`lucide-icons`) e os ícones instalados no sistema hospedeiro (tema Freedesktop + `.desktop` no Linux/Flatpak ou Shell nativo por arquivo `.lnk`/`.exe`/`.ico`/`.url` no Windows), com emblema de seta em symlinks e atalhos e ação **"Abrir local do destino"**.
-* **Arquivos compactados e imagens de disco**: navegação transparente em `.zip`/`.tar`/`.tar.gz`/`.7z`/`.rar`, arrastar/copiar itens de dentro de compactados abertos para outro painel, extração com suporte nativo a senha (`.zip` AES/ZipCrypto, `.7z` AES-256 e `.rar`), compactação em segundo plano e montagem de `.iso`/`.img` em nova aba.
+* **Ícones híbridos opcionais & Plano de Fundo**: alternância rápida na barra do canvas entre os ícones vetoriais padrão (`lucide-icons`) e os ícones instalados no sistema hospedeiro (tema Freedesktop + `.desktop` no Linux/Flatpak ou Shell nativo por arquivo `.lnk`/`.exe`/`.ico`/`.url` no Windows), emblema de seta em symlinks/atalhos, **"Abrir local do destino"** e **"Definir como plano de fundo"** no menu de contexto de imagens (Linux Wayland/X11/Flatpak e Windows Win32).
+* **Arquivos compactados, volumes divididos (`.001`/`.002`) e imagens de disco**: navegação transparente em `.zip`/`.tar`/`.tar.gz`/`.7z`/`.rar` (inclusive volumes divididos `.001`, `.002`, ...), arrastar/copiar itens de dentro de compactados abertos para outro painel, extração com suporte nativo a senha (`.zip` AES/ZipCrypto, `.7z` AES-256 e `.rar`), compactação em segundo plano com **divisão em volumes** (`100 MB`, `700 MB`, `1,5 GB`, `1,9 GB`, `4 GB` ou tamanho personalizado) e montagem de `.iso`/`.img` em nova aba.
 * **Arquivos Recentes (`recent://`), Lixeira e Favoritos**: acesso rápido com opção de privacidade em Preferências, drag-and-drop, restauração/esvaziamento de lixeira e gerenciamento persistente de favoritos em TOML.
 * **Processos externos desacoplados**: aplicativos abertos pelo gerenciador (players, editores, terminais) rodam em sessões/grupos independentes (`setsid` no Linux e `CREATE_NEW_PROCESS_GROUP` no Windows) e permanecem abertos ao encerrar o app.
 
@@ -101,7 +102,7 @@ O **Vagnarok File Manager** (`dev.vagnarok.FileManager`) combina interface reati
 
 ## Arquitetura do Workspace
 
-O repositório é organizado em 7 crates com fronteiras rígidas de dependência (detalhes em [ARCHITECTURE.md](ARCHITECTURE.md)):
+O repositório é organizado em 8 crates com fronteiras rígidas de dependência (detalhes em [ARCHITECTURE.md](ARCHITECTURE.md)):
 
 ```text
 vagnarok_file_manager/
@@ -111,10 +112,11 @@ vagnarok_file_manager/
 │   └── screenshots/         # Capturas de tela para documentação (screenhome.png)
 ├── crates/
 │   ├── fm-core/             # Domínio puro, traits VfsProvider, estado, eventos e i18n (.ftl)
-│   ├── fm-fs/               # LocalFs (Linux rustix / Windows Win32), ArchiveVfs, CopyEngine, config TOML
+│   ├── fm-fs/               # LocalFs (Linux rustix / Windows Win32), ArchiveVfs, volumes .001, CopyEngine, wallpaper, config TOML
 │   ├── fm-index/            # Watchers notify e busca fuzzy/profunda (nucleo-matcher + ignore)
 │   ├── fm-telemetry/        # Workers canceláveis: Git (gix), SHA-256, MIME (infer), cache redb
 │   ├── fm-preview/          # Thumbnails SIMD, SVG (resvg), cache redb e QuickLook (syntect)
+│   ├── fm-telegram/         # Vagnarok Telegram Drive 100% Rust (MTProto 2.0 grammers, E2EE VGE1, Backups, anti-flood)
 │   ├── fm-theme/            # Paletas ObsidianFlow / AetherLight e estilos Iced
 │   └── fm-app/              # Binário vagnarok-file-manager: shell Iced, viewports e janelas
 ├── packaging/
@@ -172,8 +174,8 @@ O projeto possui workflows em [`.github/workflows/ci.yml`](.github/workflows/ci.
 Para preparar uma nova tag localmente após atualizar o [CHANGELOG.md](CHANGELOG.md) e o [README.md](README.md):
 
 ```bash
-./scripts/cut-release.sh 0.1.0-alpha.13
-git push origin main v0.1.0-alpha.13
+./scripts/cut-release.sh 0.1.0-alpha.14
+git push origin main v0.1.0-alpha.14
 ```
 
 ---

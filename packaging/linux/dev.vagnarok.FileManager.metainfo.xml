@@ -31,6 +31,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.1.0-alpha.14" date="2026-12-03">
+      <description>
+        <p>Adds Vagnarok Telegram Drive (telegram://) 100% pure Rust with MTProto 2.0 (QR/Phone+2FA login, private Vagnarok Drive channel, zero-knowledge VGE1 E2EE, automatic folder Backups with notify watcher and 5-version retention, SHA-256 deduplication, multi-segment upload, pipelined downloader, TeleDrive-style anti-flood pacing with persistent redb cooldown, marquee multi-selection, batch operations, synced Detail Table view, native context menus, and bidirectional channel reconciliation); multi-volume split compression and transparent browsing/extraction (.001/.002); Set as Wallpaper context action (Linux/Windows); full native Wayland + Xorg window support; Ctrl+L/Ctrl+A address bar selection; and explicit permanent delete UI inside encrypted vaults.</p>
+      </description>
+    </release>
     <release version="0.1.0-alpha.13" date="2026-11-29">
       <description>
         <p>Adds Integrated Encrypted Vaults (Argon2id + XChaCha20-Poly1305, zero-leakage RAM sessions, Ctrl+Shift+L, real-time streaming transfer progress, accidental deletion protection, and locked-vault Properties privacy), hybrid Notes &amp; Tags (Sidecar .ts/ and redb), explicit OS buffer flush with safe-eject status pill, multi-tab/Dual-Pane session restore, marquee auto-scroll, Ctrl+N New File shortcut, inline dialog collision errors, and improved Properties window sizing.</p>

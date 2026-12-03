@@ -37,10 +37,15 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 | 2026-11-25 | **Pré-Alpha 12, Busca Avançada, "Pesquisar contendo...", Filtros Rápidos (`Ctrl+K`) & Command Palette (`Ctrl+Shift+P`)** | Motor de busca avançada sem indexação (`fm-index`) com **Regex**, filtros por **tamanho**, **data** e **tipo/MIME (magic bytes)**, campo dedicado **"Pesquisar contendo..."** com leitura em streaming, skip de binários, trechos por linha (`L<n>`), anel de progresso animado, atalho no menu de contexto de pastas, tokens instantâneos em memória no filtro rápido (`Ctrl+K`) e **Command Palette (`Ctrl+Shift+P`)** com busca fuzzy e navegação por teclado | 157 unitários |
 | 2026-11-26 | **Alpha 12 (`v0.1.0-alpha.12`), Quick Jump (`Ctrl+P`), Busca Paralela Minimizável, Miniaturas & Ícones por Arquivo** | **Quick Jump (`Ctrl+P`)** em duas camadas (memória + BFS de diretórios), **botão Minimizar + pill no rodapé** e **scan paralelo com `rayon`** na busca de conteúdo, abertura do item selecionado com `Enter` no `Ctrl+K`, apps externos em primeiro plano no Linux, cache FIFO/LRU de miniaturas (`512` itens) em lotes contínuos e **ícones nativos por arquivo** (`.lnk`, `.exe`, `.ico`, `.url`, `.msi`, `.desktop`) | 162 unitários |
 | 2026-11-29 | **Alpha 13 (`v0.1.0-alpha.13`), Cofres Criptografados, Notas & Tags, Ejeção Segura, Sessão Multi-Aba & `Ctrl+N`** | **Cofres Criptografados Integrados** (Argon2id + XChaCha20-Poly1305 em chunks de 64 KiB, sessão RAM zero-leakage, `Ctrl+Shift+L`, progresso em streaming, proteção contra exclusão, privacidade nas Propriedades e compatibilidade Flatpak/nativo), **Notas & Tags** híbridas (Sidecar `.ts/` + `redb` + filtros `tag:`/`nota:`), **sincronização de buffers e status de ejeção segura** (`syncfs`/`FlushFileBuffers`), **restauração de sessão multi-aba/Dual Pane**, auto-scroll no marquee, **atalho `Ctrl+N` para Novo Arquivo**, erros inline nos modais de criação/renomeação e ajuste da janela de Propriedades | 173 unitários |
+| 2026-12-03 | **Alpha 14 (`v0.1.0-alpha.14`), Vagnarok Telegram Drive (`telegram://`), Volumes Divididos (`.001`), Wayland Nativo & Plano de Fundo** | **Vagnarok Telegram Drive (`telegram://`) 100% Rust puro** (`fm-telegram` via `grammers` 0.12 MTProto 2.0, login QR/Telefone+2FA, canal privado `Vagnarok Drive`, E2EE Zero-Knowledge `VGE1`, Backups automáticos com `notify` e retenção de 5 versões, deduplicação `SHA-256`, upload multi-segmento + downloader concorrente `3→1`, arquitetura anti-flood/anti-spam com cooldown persistido em `redb`, seleção múltipla marquee, ações em lote, Tabela de Detalhes sincronizada, menu de contexto nativo e reconciliação bidirecional), **compactação e extração com divisão em volumes (`.001`/`.002`)**, **"Definir como plano de fundo"** (Linux/Windows), **suporte nativo completo a Wayland + Xorg**, `Ctrl+L`/`Ctrl+A` na barra de endereço e exclusão explícita em cofres | 209 unitários |
 
 ---
 
 ## [Não lançado]
+
+---
+
+## [0.1.0-alpha.14] — 2026-12-03
 
 ### Adicionado
 - **Opção "Definir como plano de fundo" no menu de contexto de imagens (Linux e Windows)**:
