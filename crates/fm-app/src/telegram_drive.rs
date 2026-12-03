@@ -50,6 +50,7 @@ pub const TG_GRID_CARD_H: f32 = 224.0;
 pub const TG_GRID_COL_GAP: f32 = 14.0;
 pub const TG_GRID_ROW_GAP: f32 = 12.0;
 pub const TG_GRID_HEADER_H: f32 = 28.0;
+pub const TG_LIST_HEADER_H: f32 = 30.0;
 pub const TG_LIST_ROW_H: f32 = 42.0;
 pub const TG_LIST_ROW_GAP: f32 = 4.0;
 
@@ -2684,7 +2685,7 @@ pub fn telegram_grid_marquee_hits(
     hits
 }
 
-/// Calcula quais itens da lista do Telegram Drive intersectam a faixa vertical do marquee.
+/// Calcula quais itens da tabela de detalhes do Telegram Drive intersectam a faixa vertical do marquee.
 pub fn telegram_list_marquee_hits(entries: &[CloudEntry], rect_y: f32, rect_h: f32) -> Vec<String> {
     if entries.is_empty() || rect_h <= 0.0 {
         return Vec::new();
@@ -2692,7 +2693,8 @@ pub fn telegram_list_marquee_hits(entries: &[CloudEntry], rect_y: f32, rect_h: f
     let r_y1 = rect_y + rect_h;
     let mut hits = Vec::new();
     for (idx, entry) in entries.iter().enumerate() {
-        let y0 = idx as f32 * (TG_LIST_ROW_H + TG_LIST_ROW_GAP);
+        let y0 =
+            TG_LIST_HEADER_H + TG_LIST_ROW_GAP + idx as f32 * (TG_LIST_ROW_H + TG_LIST_ROW_GAP);
         let y1 = y0 + TG_LIST_ROW_H;
         if rect_y < y1 && r_y1 > y0 {
             hits.push(entry.id.clone());
@@ -2734,7 +2736,9 @@ mod tests {
         let grid_hits = telegram_grid_marquee_hits(&entries, 10.0, 40.0, 440.0, 100.0, 700.0);
         assert_eq!(grid_hits, vec!["e0".to_owned(), "e1".to_owned()]);
 
-        let list_hits = telegram_list_marquee_hits(&entries, 50.0, 90.0);
+        // Cabeçalho ocupa TG_LIST_HEADER_H (30) + gap (4) = 34px;
+        // row0 [34..76], row1 [80..122], row2 [126..168], row3 [172..214]
+        let list_hits = telegram_list_marquee_hits(&entries, 85.0, 90.0);
         assert_eq!(
             list_hits,
             vec!["e1".to_owned(), "e2".to_owned(), "e3".to_owned()]

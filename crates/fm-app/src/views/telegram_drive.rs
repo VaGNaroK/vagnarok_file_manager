@@ -32,8 +32,8 @@ use lucide_icons::iced::{
 use crate::app::{App, Message};
 use crate::telegram_drive::{
     PhoneLoginStep, TG_GRID_CARD_H, TG_GRID_CARD_W, TG_GRID_COL_GAP, TG_GRID_ROW_GAP,
-    TG_LIST_ROW_GAP, TG_LIST_ROW_H, TelegramClipboardMode, TelegramDriveMsg, TelegramDriveState,
-    TelegramInlineDialog, TelegramLoginMethod, TelegramPhase,
+    TG_LIST_HEADER_H, TG_LIST_ROW_GAP, TG_LIST_ROW_H, TelegramClipboardMode, TelegramDriveMsg,
+    TelegramDriveState, TelegramInlineDialog, TelegramLoginMethod, TelegramPhase,
 };
 use crate::views::{sanitize_single_line, with_tooltip};
 
@@ -1564,14 +1564,9 @@ fn drive_main_panel<'a>(
         content_col = content_col.push(version_history_panel(entry_name, versions, palette));
     }
 
-    // Barra contextual de seleção múltipla / área de transferência (Copiar, Recortar, Colar, Lixeira, etc.)
-    if state.section != TelegramSection::Backups
-        && (!state.selected_ids.is_empty() || state.clipboard.is_some())
-    {
-        content_col = content_col.push(selection_action_bar(state, palette, strings));
-    }
-
-    // 5. Corpo principal (Backups / Grade de cards / Lista) com seleção em caixa (marquee) e menu de contexto
+    // 5. Corpo principal (Backups / Grade de cards / Tabela de detalhes) com seleção em caixa (marquee)
+    // e menu de contexto. `top_chrome` fica encapsulado no índice 0 e `body` SEMPRE no índice 1,
+    // preservando o estado interno do `TelegramMarqueeSelect` durante todo o arraste!
     let body: Element<'a, Message> = if state.section == TelegramSection::Backups {
         backups_section_view(state, palette, strings)
     } else {
@@ -1671,7 +1666,44 @@ fn drive_main_panel<'a>(
             })
         } else {
             let in_trash = state.section == TelegramSection::Trash;
-            let mut list_col = column![].spacing(TG_LIST_ROW_GAP).width(Length::Fill);
+            let table_header = container(
+                row![
+                    text(strings.col_name)
+                        .size(11)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_muted),
+                    space::horizontal(),
+                    text(strings.col_size)
+                        .size(11)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_muted),
+                    Space::new().width(Length::Fixed(24.0)),
+                    text(strings.col_modified)
+                        .size(11)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_muted),
+                    Space::new().width(Length::Fixed(96.0)),
+                ]
+                .spacing(8)
+                .align_y(Center),
+            )
+            .padding([0, 12])
+            .width(Length::Fill)
+            .height(Length::Fixed(TG_LIST_HEADER_H))
+            .align_y(Center)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(palette.surface_low)),
+                border: Border {
+                    color: palette.border,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            });
+
+            let mut list_col = column![table_header]
+                .spacing(TG_LIST_ROW_GAP)
+                .width(Length::Fill);
             for entry in entries {
                 let is_selected = state.selected_ids.contains(&entry.id);
                 let is_cut = state.is_entry_cut(&entry.id);
@@ -1703,9 +1735,22 @@ fn drive_main_panel<'a>(
         }
     };
 
-    content_col = content_col.push(body);
+    // Barra contextual de seleção múltipla / área de transferência renderizada ABAIXO do corpo
+    // (índice fixo 2) para nunca deslocar o índice nem a coordenada Y do marquee durante o arraste!
+    let bottom_bar: Element<'a, Message> = if state.section != TelegramSection::Backups
+        && (!state.selected_ids.is_empty() || state.clipboard.is_some())
+    {
+        selection_action_bar(state, palette, strings)
+    } else {
+        Space::new().height(Length::Fixed(0.0)).into()
+    };
 
-    container(content_col)
+    let layout_col = column![content_col, body, bottom_bar]
+        .spacing(10)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    container(layout_col)
         .padding(Padding::from([16, 20]))
         .width(Length::Fill)
         .height(Length::Fill)

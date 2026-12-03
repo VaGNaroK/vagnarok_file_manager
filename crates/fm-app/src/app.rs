@@ -2338,8 +2338,15 @@ impl App {
                 Task::none()
             }
             Message::SetViewMode(mode) => {
+                let mut is_telegram_tab = false;
                 if let Some(tab) = self.current_tab_mut() {
                     tab.view_mode = mode;
+                    is_telegram_tab = fm_core::is_virtual_telegram_path(&tab.current_path);
+                }
+                if is_telegram_tab {
+                    self.telegram_drive.grid_mode = matches!(mode, ViewMode::Grid);
+                    self.telegram_drive.scroll_y = 0.0;
+                    return Task::none();
                 }
                 self.set_active_scroll_y(0.0);
                 let scroll_id = self.active_canvas_scroll_id();
@@ -3989,10 +3996,23 @@ impl App {
                         | TelegramDriveMsg::OpenFolder(_)
                         | TelegramDriveMsg::NavigateParentFolder
                 );
+                let view_mode_toggled = matches!(msg, TelegramDriveMsg::ToggleViewMode);
                 let task = self
                     .telegram_drive
                     .update(msg, download_dir)
                     .map(Message::Telegram);
+                if view_mode_toggled {
+                    let synced_mode = if self.telegram_drive.grid_mode {
+                        ViewMode::Grid
+                    } else {
+                        ViewMode::DetailTable
+                    };
+                    if let Some(tab) = self.current_tab_mut()
+                        && fm_core::is_virtual_telegram_path(&tab.current_path)
+                    {
+                        tab.view_mode = synced_mode;
+                    }
+                }
                 if nav_changed {
                     let next_virtual = self.telegram_drive.current_virtual_path();
                     if let Some(tab) = self.current_tab_mut()
@@ -7540,6 +7560,8 @@ impl App {
                 tab.last_error = None;
                 tab.raw_entries.clear();
                 tab.visible_entries.clear();
+                self.telegram_drive.grid_mode = matches!(tab.view_mode, ViewMode::Grid);
+                self.telegram_drive.scroll_y = 0.0;
             }
             self.telegram_drive.sync_from_virtual_path(&path);
             let download_dir = self
