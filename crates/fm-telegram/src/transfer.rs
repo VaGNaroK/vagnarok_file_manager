@@ -1,20 +1,18 @@
-use std::io;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::task::{Context, Poll};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use futures_util::StreamExt;
-use futures_util::stream::FuturesOrdered;
+use futures_util::stream::{FuturesOrdered, FuturesUnordered};
 use grammers_client::Client;
-use grammers_client::media::{Downloadable, Media};
+use grammers_client::media::{Downloadable, Media, Uploaded};
 use grammers_client::message::InputMessage;
 use grammers_mtsender::InvocationError;
 use grammers_tl_types as tl;
+use rand::Rng as _;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf, SeekFrom};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
@@ -29,6 +27,16 @@ use crate::types::{
 
 /// Tamanho de bloco alinhado do Telegram para `upload.getFile` (512 KiB).
 pub const DOWNLOAD_CHUNK_SIZE: i32 = 512 * 1024;
+/// Tamanho máximo de bloco do Telegram para `upload.saveFilePart` / `saveBigFilePart` (512 KiB).
+pub const UPLOAD_CHUNK_SIZE: usize = 512 * 1024;
+/// Limite a partir do qual o Telegram exige `upload.saveBigFilePart` (10 MiB).
+pub const BIG_FILE_THRESHOLD_BYTES: u64 = 10 * 1024 * 1024;
+/// Concorrência inicial para partes de arquivos grandes (`> 10 MiB`); reduz para `1` em `FLOOD_WAIT`.
+pub const DEFAULT_BIG_UPLOAD_CONCURRENCY: usize = 2;
+/// Teto de espera automática em `FLOOD_WAIT` por RPC (5 min — evita retries prematuros que agravam punições).
+pub const FLOOD_WAIT_CAP_SECONDS: u32 = 300;
+/// Máximo de tentativas por RPC individual (`SaveFilePart` / `SaveBigFilePart` / `send_message`).
+pub const MAX_RPC_FLOOD_ATTEMPTS: u32 = 5;
 /// Concorrência máxima inicial do downloader em pipeline (step-down automático 3 -> 1 em FLOOD_WAIT).
 pub const DEFAULT_DOWNLOAD_CONCURRENCY: usize = 3;
 /// Limite de tamanho para calcular `SHA-256` automático em uploads (2 GiB).
@@ -37,6 +45,12 @@ const FILE_MIGRATE_ERROR: i32 = 303;
 
 pub type ProgressCallback = Arc<dyn Fn(TelegramTransferProgress) + Send + Sync>;
 pub type CheckpointSaveFn = Arc<dyn Fn(&UploadCheckpoint) + Send + Sync>;
+pub type FloodWaitReporter = Arc<dyn Fn(u32) + Send + Sync>;
+
+/// Jitter aleatório curto (`0..=250 ms`) para evitar reenvios sincronizados após `FLOOD_WAIT`.
+pub fn flood_jitter_ms() -> u64 {
+    rand::rng().random_range(0..=250)
+}
 
 /// Abre um arquivo local para leitura em background respeitando o Windows File Locking (`AGENTS.md` #5):
 /// usa `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` no Windows para nunca travar outros apps.
@@ -124,66 +138,6 @@ pub async fn clone_channel_messages(
     Ok(ids)
 }
 
-/// Wrapper `AsyncRead` que reporta progresso global de leitura (incluindo offset de segmentos anteriores)
-/// e respeita `CancellationToken`.
-struct ProgressReader<R> {
-    inner: R,
-    transfer_id: u64,
-    name: String,
-    base_offset: u64,
-    total_bytes: u64,
-    transferred_in_seg: u64,
-    segment_index: usize,
-    segment_total: usize,
-    started_at: Instant,
-    last_emit: Instant,
-    cancel: CancellationToken,
-    on_progress: Option<ProgressCallback>,
-}
-
-impl<R: AsyncRead + Unpin> AsyncRead for ProgressReader<R> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        if self.cancel.is_cancelled() {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "transferência cancelada",
-            )));
-        }
-        let before = buf.filled().len();
-        let res = Pin::new(&mut self.inner).poll_read(cx, buf);
-        if let Poll::Ready(Ok(())) = &res {
-            let delta = buf.filled().len().saturating_sub(before) as u64;
-            if delta > 0 {
-                self.transferred_in_seg = self.transferred_in_seg.saturating_add(delta);
-                let global_done = self.base_offset.saturating_add(self.transferred_in_seg);
-                let elapsed_ms = self.last_emit.elapsed().as_millis();
-                if elapsed_ms >= 80 || global_done >= self.total_bytes {
-                    self.last_emit = Instant::now();
-                    if let Some(cb) = &self.on_progress {
-                        let secs = self.started_at.elapsed().as_secs_f64().max(0.001);
-                        cb(TelegramTransferProgress {
-                            id: self.transfer_id,
-                            name: self.name.clone(),
-                            is_upload: true,
-                            transferred_bytes: global_done,
-                            total_bytes: self.total_bytes,
-                            speed_bps: self.transferred_in_seg as f64 / secs,
-                            segment_index: self.segment_index,
-                            segment_total: self.segment_total,
-                            flood_wait_secs: None,
-                        });
-                    }
-                }
-            }
-        }
-        res
-    }
-}
-
 /// Parâmetros de contexto para upload v2 (multi-segmento + checkpoints + dedupe + progresso ao vivo).
 pub struct UploadRequest<'a> {
     pub local_path: &'a Path,
@@ -195,6 +149,7 @@ pub struct UploadRequest<'a> {
     pub precomputed_sha256: Option<String>,
     pub existing_checkpoint: Option<UploadCheckpoint>,
     pub on_checkpoint: Option<CheckpointSaveFn>,
+    pub on_flood_wait: Option<FloodWaitReporter>,
     pub cancel: CancellationToken,
     pub on_progress: Option<ProgressCallback>,
 }
@@ -222,6 +177,12 @@ pub async fn upload_local_file_v2(
         });
     }
     let size_bytes = meta.len();
+    if size_bytes == 0 {
+        return Err(TelegramError::Io {
+            path: req.local_path.to_path_buf(),
+            message: "o Telegram não permite enviar arquivos vazios (0 bytes)".to_owned(),
+        });
+    }
     let mtime_nanos = meta
         .modified()
         .ok()
@@ -312,6 +273,7 @@ pub async fn upload_local_file_v2(
             total_segments,
             &req.cancel,
             req.on_progress.clone(),
+            req.on_flood_wait.clone(),
         )
         .await?;
 
@@ -383,6 +345,368 @@ pub async fn upload_local_file_v2(
     Ok((entry, thumb_bytes, fingerprint))
 }
 
+#[derive(Clone)]
+struct UploadProgressCtx {
+    transfer_id: u64,
+    display_name: String,
+    base_offset: u64,
+    total_bytes: u64,
+    segment_index: usize,
+    segment_total: usize,
+    started_at: Instant,
+    on_progress: Option<ProgressCallback>,
+    on_flood_wait: Option<FloodWaitReporter>,
+}
+
+impl UploadProgressCtx {
+    fn emit_bytes(&self, sent_in_seg: u64) {
+        if let Some(cb) = &self.on_progress {
+            let global_done = self
+                .base_offset
+                .saturating_add(sent_in_seg)
+                .min(self.total_bytes);
+            let secs = self.started_at.elapsed().as_secs_f64().max(0.001);
+            cb(TelegramTransferProgress {
+                id: self.transfer_id,
+                name: self.display_name.clone(),
+                is_upload: true,
+                transferred_bytes: global_done,
+                total_bytes: self.total_bytes,
+                speed_bps: sent_in_seg as f64 / secs,
+                segment_index: self.segment_index,
+                segment_total: self.segment_total,
+                flood_wait_secs: None,
+            });
+        }
+    }
+
+    async fn wait_flood_with_countdown(
+        &self,
+        sent_in_seg: u64,
+        seconds: u32,
+        cancel: &CancellationToken,
+    ) -> Result<(), TelegramError> {
+        if let Some(report) = &self.on_flood_wait {
+            report(seconds);
+        }
+        if seconds > FLOOD_WAIT_CAP_SECONDS {
+            return Err(TelegramError::FloodWait { seconds });
+        }
+        let total_wait = seconds.saturating_add(1);
+        let global_done = self
+            .base_offset
+            .saturating_add(sent_in_seg)
+            .min(self.total_bytes);
+        for rem in (1..=total_wait).rev() {
+            if let Some(cb) = &self.on_progress {
+                cb(TelegramTransferProgress {
+                    id: self.transfer_id,
+                    name: self.display_name.clone(),
+                    is_upload: true,
+                    transferred_bytes: global_done,
+                    total_bytes: self.total_bytes,
+                    speed_bps: 0.0,
+                    segment_index: self.segment_index,
+                    segment_total: self.segment_total,
+                    flood_wait_secs: Some(rem),
+                });
+            }
+            sleep_cancellable(Duration::from_secs(1), cancel).await?;
+        }
+        let jitter = flood_jitter_ms();
+        if jitter > 0 {
+            sleep_cancellable(Duration::from_millis(jitter), cancel).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Envia uma única parte (`SaveFilePart` ou `SaveBigFilePart`) com tratamento explícito de
+/// `FLOOD_WAIT` (até 300s + jitter) e step-down imediato de concorrência para `1`.
+#[allow(clippy::too_many_arguments)]
+async fn invoke_save_part_with_retry(
+    client: &Client,
+    file_id: i64,
+    part_index: i32,
+    total_parts: i32,
+    is_big: bool,
+    bytes: Vec<u8>,
+    concurrency_limit: Option<&Arc<AtomicUsize>>,
+    sent_counter: &Arc<AtomicU64>,
+    ctx: &UploadProgressCtx,
+    cancel: &CancellationToken,
+) -> Result<(), TelegramError> {
+    let mut attempts = 0u32;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(TelegramError::Cancelled);
+        }
+        attempts += 1;
+        let rpc_res = if is_big {
+            client
+                .invoke(&tl::functions::upload::SaveBigFilePart {
+                    file_id,
+                    file_part: part_index,
+                    file_total_parts: total_parts,
+                    bytes: bytes.clone(),
+                })
+                .await
+        } else {
+            client
+                .invoke(&tl::functions::upload::SaveFilePart {
+                    file_id,
+                    file_part: part_index,
+                    bytes: bytes.clone(),
+                })
+                .await
+        };
+
+        match rpc_res {
+            Ok(true) => return Ok(()),
+            Ok(false) => {
+                if attempts < 3 {
+                    let backoff = Duration::from_secs(u64::from(attempts))
+                        + Duration::from_millis(flood_jitter_ms());
+                    sleep_cancellable(backoff, cancel).await?;
+                    continue;
+                }
+                return Err(TelegramError::Rpc(
+                    "servidor do Telegram rejeitou o bloco enviado (SaveFilePart=false)".to_owned(),
+                ));
+            }
+            Err(err) => {
+                if cancel.is_cancelled() {
+                    return Err(TelegramError::Cancelled);
+                }
+                let mapped = TelegramError::from_invocation(err);
+                if let TelegramError::FloodWait { seconds } = mapped {
+                    if let Some(limit) = concurrency_limit {
+                        limit.store(1, Ordering::Relaxed);
+                    }
+                    if attempts < MAX_RPC_FLOOD_ATTEMPTS {
+                        let done = sent_counter.load(Ordering::Relaxed);
+                        ctx.wait_flood_with_countdown(done, seconds, cancel).await?;
+                        continue;
+                    }
+                    return Err(TelegramError::FloodWait { seconds });
+                }
+                if attempts < 3 {
+                    let backoff = Duration::from_secs(u64::from(attempts) * 2)
+                        + Duration::from_millis(flood_jitter_ms());
+                    sleep_cancellable(backoff, cancel).await?;
+                    continue;
+                }
+                return Err(mapped);
+            }
+        }
+    }
+}
+
+/// Envia os bytes de um segmento (arquivo inteiro ou fatia multi-segmento) com controle fino
+/// inspirado no TeleDrive:
+/// - arquivos `<= 10 MiB`: `SaveFilePart` sequencial (`concorrência = 1`);
+/// - arquivos `> 10 MiB`: `SaveBigFilePart` com concorrência inicial `2` e step-down imediato para `1` em `FLOOD_WAIT`;
+/// - retry individual por bloco (sem perder blocos já enviados em caso de `FLOOD_WAIT`).
+#[allow(clippy::too_many_arguments)]
+async fn upload_segment_parts_controlled(
+    client: &Client,
+    local_path: &Path,
+    offset: u64,
+    seg_len: u64,
+    seg_name: &str,
+    ctx: &UploadProgressCtx,
+    cancel: &CancellationToken,
+) -> Result<Uploaded, TelegramError> {
+    let total_parts_u64 = seg_len.div_ceil(UPLOAD_CHUNK_SIZE as u64);
+    let total_parts = i32::try_from(total_parts_u64).map_err(|_| TelegramError::FileTooLarge {
+        limit_mb: seg_len / (1024 * 1024),
+    })?;
+    let is_big = seg_len > BIG_FILE_THRESHOLD_BYTES;
+    let file_id: i64 = rand::random();
+    let safe_name = if seg_name.is_empty() {
+        "a".to_owned()
+    } else {
+        seg_name.to_owned()
+    };
+
+    let mut file = open_local_file_shared(local_path).await?;
+    if offset > 0 {
+        file.seek(SeekFrom::Start(offset))
+            .await
+            .map_err(|e| TelegramError::Io {
+                path: local_path.to_path_buf(),
+                message: e.to_string(),
+            })?;
+    }
+
+    let sent_counter = Arc::new(AtomicU64::new(0));
+    let mut last_emit = Instant::now();
+
+    if !is_big {
+        let mut remaining = seg_len;
+        for part_idx in 0..total_parts {
+            if cancel.is_cancelled() {
+                return Err(TelegramError::Cancelled);
+            }
+            let chunk_len = remaining.min(UPLOAD_CHUNK_SIZE as u64) as usize;
+            let mut buf = vec![0u8; chunk_len];
+            file.read_exact(&mut buf)
+                .await
+                .map_err(|e| TelegramError::Io {
+                    path: local_path.to_path_buf(),
+                    message: e.to_string(),
+                })?;
+            remaining = remaining.saturating_sub(chunk_len as u64);
+
+            invoke_save_part_with_retry(
+                client,
+                file_id,
+                part_idx,
+                total_parts,
+                false,
+                buf,
+                None,
+                &sent_counter,
+                ctx,
+                cancel,
+            )
+            .await?;
+
+            let done =
+                sent_counter.fetch_add(chunk_len as u64, Ordering::Relaxed) + chunk_len as u64;
+            if last_emit.elapsed().as_millis() >= 80 || done >= seg_len {
+                last_emit = Instant::now();
+                ctx.emit_bytes(done);
+            }
+        }
+        drop(file);
+
+        Ok(Uploaded::from_raw(
+            tl::types::InputFile {
+                id: file_id,
+                parts: total_parts,
+                name: safe_name,
+                md5_checksum: String::new(),
+            }
+            .into(),
+        ))
+    } else {
+        let concurrency_limit = Arc::new(AtomicUsize::new(DEFAULT_BIG_UPLOAD_CONCURRENCY));
+        let mut in_flight = FuturesUnordered::new();
+        let mut remaining = seg_len;
+
+        for part_idx in 0..total_parts {
+            if cancel.is_cancelled() {
+                return Err(TelegramError::Cancelled);
+            }
+            while in_flight.len() >= concurrency_limit.load(Ordering::Relaxed).max(1) {
+                if let Some(res) = in_flight.next().await {
+                    let acked_len = res?;
+                    let done = sent_counter.fetch_add(acked_len, Ordering::Relaxed) + acked_len;
+                    if last_emit.elapsed().as_millis() >= 80 || done >= seg_len {
+                        last_emit = Instant::now();
+                        ctx.emit_bytes(done);
+                    }
+                }
+            }
+
+            let chunk_len = remaining.min(UPLOAD_CHUNK_SIZE as u64) as usize;
+            let mut buf = vec![0u8; chunk_len];
+            file.read_exact(&mut buf)
+                .await
+                .map_err(|e| TelegramError::Io {
+                    path: local_path.to_path_buf(),
+                    message: e.to_string(),
+                })?;
+            remaining = remaining.saturating_sub(chunk_len as u64);
+
+            let client_cl = client.clone();
+            let limit_cl = Arc::clone(&concurrency_limit);
+            let sent_cl = Arc::clone(&sent_counter);
+            let ctx_cl = ctx.clone();
+            let cancel_cl = cancel.clone();
+            in_flight.push(async move {
+                invoke_save_part_with_retry(
+                    &client_cl,
+                    file_id,
+                    part_idx,
+                    total_parts,
+                    true,
+                    buf,
+                    Some(&limit_cl),
+                    &sent_cl,
+                    &ctx_cl,
+                    &cancel_cl,
+                )
+                .await?;
+                Ok::<u64, TelegramError>(chunk_len as u64)
+            });
+        }
+        // Libera o handle do arquivo local imediatamente após concluir leitura (Windows-safe).
+        drop(file);
+
+        while let Some(res) = in_flight.next().await {
+            let acked_len = res?;
+            let done = sent_counter.fetch_add(acked_len, Ordering::Relaxed) + acked_len;
+            if last_emit.elapsed().as_millis() >= 80 || done >= seg_len {
+                last_emit = Instant::now();
+                ctx.emit_bytes(done);
+            }
+        }
+
+        Ok(Uploaded::from_raw(
+            tl::types::InputFileBig {
+                id: file_id,
+                parts: total_parts,
+                name: safe_name,
+            }
+            .into(),
+        ))
+    }
+}
+
+/// Envia uma miniatura pequena em memória usando `SaveFilePart` com respeito a `FLOOD_WAIT`.
+async fn upload_small_memory_blob_with_retry(
+    client: &Client,
+    bytes: &[u8],
+    name: &str,
+    ctx: &UploadProgressCtx,
+    cancel: &CancellationToken,
+) -> Result<Uploaded, TelegramError> {
+    let total_parts_u64 = (bytes.len() as u64)
+        .div_ceil(UPLOAD_CHUNK_SIZE as u64)
+        .max(1);
+    let total_parts = total_parts_u64 as i32;
+    let file_id: i64 = rand::random();
+    let sent_counter = Arc::new(AtomicU64::new(0));
+
+    for (idx, chunk) in bytes.chunks(UPLOAD_CHUNK_SIZE).enumerate() {
+        invoke_save_part_with_retry(
+            client,
+            file_id,
+            idx as i32,
+            total_parts,
+            false,
+            chunk.to_vec(),
+            None,
+            &sent_counter,
+            ctx,
+            cancel,
+        )
+        .await?;
+    }
+
+    Ok(Uploaded::from_raw(
+        tl::types::InputFile {
+            id: file_id,
+            parts: total_parts,
+            name: name.to_owned(),
+            md5_checksum: String::new(),
+        }
+        .into(),
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn upload_single_segment_with_retry(
     client: &Client,
@@ -400,90 +724,67 @@ async fn upload_single_segment_with_retry(
     segment_total: usize,
     cancel: &CancellationToken,
     on_progress: Option<ProgressCallback>,
+    on_flood_wait: Option<FloodWaitReporter>,
 ) -> Result<i32, TelegramError> {
+    let ctx = UploadProgressCtx {
+        transfer_id,
+        display_name: display_name.to_owned(),
+        base_offset: offset,
+        total_bytes,
+        segment_index,
+        segment_total,
+        started_at: Instant::now(),
+        on_progress,
+        on_flood_wait,
+    };
+
+    // Fase 1: sobe todos os blocos do arquivo (com retry individual por bloco e step-down em FLOOD_WAIT).
+    let uploaded = upload_segment_parts_controlled(
+        client, local_path, offset, seg_len, seg_name, &ctx, cancel,
+    )
+    .await?;
+
+    // Fase 2: sobe miniatura opcional (também protegida contra FLOOD_WAIT; nunca bloqueia o envio em erro não-flood).
+    let uploaded_thumb = if let Some(thumb) = thumb_bytes
+        && !thumb.is_empty()
+    {
+        match upload_small_memory_blob_with_retry(client, thumb, "thumb.jpg", &ctx, cancel).await {
+            Ok(u) => Some(u),
+            Err(TelegramError::Cancelled) => return Err(TelegramError::Cancelled),
+            Err(TelegramError::FloodWait { seconds }) => {
+                return Err(TelegramError::FloodWait { seconds });
+            }
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+
+    // Fase 3: envia a mensagem no canal reutilizando o `Uploaded` já salvo (nunca reenvia os bytes se der FLOOD_WAIT!).
     let mut attempts = 0u32;
     loop {
-        attempts += 1;
-        let mut file = open_local_file_shared(local_path).await?;
-        if offset > 0 {
-            file.seek(SeekFrom::Start(offset))
-                .await
-                .map_err(|e| TelegramError::Io {
-                    path: local_path.to_path_buf(),
-                    message: e.to_string(),
-                })?;
+        if cancel.is_cancelled() {
+            return Err(TelegramError::Cancelled);
         }
-        let limited = file.take(seg_len);
-        let mut reader = ProgressReader {
-            inner: limited,
-            transfer_id,
-            name: display_name.to_owned(),
-            base_offset: offset,
-            total_bytes,
-            transferred_in_seg: 0,
-            segment_index,
-            segment_total,
-            started_at: Instant::now(),
-            last_emit: Instant::now(),
-            cancel: cancel.clone(),
-            on_progress: on_progress.clone(),
-        };
-
-        let uploaded = match client
-            .upload_stream(&mut reader, seg_len as usize, seg_name.to_owned())
-            .await
-        {
-            Ok(u) => u,
-            Err(err) => {
-                if cancel.is_cancelled() {
-                    return Err(TelegramError::Cancelled);
-                }
-                if attempts < 3 {
-                    sleep_cancellable(Duration::from_secs(2 * u64::from(attempts)), cancel).await?;
-                    continue;
-                }
-                return Err(TelegramError::Rpc(format!(
-                    "falha no upload para o Telegram: {err}"
-                )));
-            }
-        };
-
-        let mut msg = InputMessage::new().document(uploaded).mime_type(mime);
-        if let Some(thumb) = thumb_bytes {
-            let mut cursor = io::Cursor::new(thumb.to_vec());
-            if let Ok(uploaded_thumb) = client
-                .upload_stream(&mut cursor, thumb.len(), "thumb.jpg".to_owned())
-                .await
-            {
-                msg = msg.thumbnail(uploaded_thumb);
-            }
+        attempts += 1;
+        let mut msg = InputMessage::new()
+            .document(uploaded.clone())
+            .mime_type(mime);
+        if let Some(ref thumb) = uploaded_thumb {
+            msg = msg.thumbnail(thumb.clone());
         }
 
         match client.send_message(channel.peer_ref(), msg).await {
             Ok(sent) => return Ok(sent.id()),
             Err(err) => {
                 let mapped = TelegramError::from_invocation(err);
-                if let TelegramError::FloodWait { seconds } = mapped
-                    && attempts <= 5
-                {
-                    let total_wait = seconds.saturating_add(1);
-                    for rem in (1..=total_wait).rev() {
-                        if let Some(cb) = &on_progress {
-                            cb(TelegramTransferProgress {
-                                id: transfer_id,
-                                name: display_name.to_owned(),
-                                is_upload: true,
-                                transferred_bytes: offset.saturating_add(seg_len),
-                                total_bytes,
-                                speed_bps: 0.0,
-                                segment_index,
-                                segment_total,
-                                flood_wait_secs: Some(rem),
-                            });
-                        }
-                        sleep_cancellable(Duration::from_secs(1), cancel).await?;
+                if let TelegramError::FloodWait { seconds } = mapped {
+                    if attempts <= MAX_RPC_FLOOD_ATTEMPTS {
+                        ctx.wait_flood_with_countdown(seg_len, seconds, cancel)
+                            .await?;
+                        continue;
                     }
-                    continue;
+                    return Err(TelegramError::FloodWait { seconds });
                 }
                 return Err(mapped);
             }

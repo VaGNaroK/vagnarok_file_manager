@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -13,7 +13,7 @@ use crate::backup::{
 };
 use crate::cache::{CachedDriveSnapshot, TelegramLocalCache};
 use crate::channel::{
-    DriveChannelRef, RemoteCatalogState, discover_or_create_drive_channel,
+    CHUNK_SEND_DELAY_MS, DriveChannelRef, RemoteCatalogState, discover_or_create_drive_channel,
     fetch_remote_manifest_revision, load_or_init_remote_catalog, reconcile_deleted_channel_entries,
     save_remote_catalog,
 };
@@ -25,10 +25,61 @@ use crate::error::TelegramError;
 use crate::session_store::TelegramStoragePaths;
 use crate::thumbnails::fetch_remote_thumbnail;
 use crate::transfer::{
-    AUTO_HASH_MAX_BYTES, CheckpointSaveFn, ProgressCallback, UploadRequest, clone_channel_messages,
-    compute_file_sha256_streaming, compute_local_file_fingerprint, download_cloud_file_v2,
-    upload_local_file_v2,
+    AUTO_HASH_MAX_BYTES, CheckpointSaveFn, FLOOD_WAIT_CAP_SECONDS, FloodWaitReporter,
+    ProgressCallback, UploadRequest, clone_channel_messages, compute_file_sha256_streaming,
+    compute_local_file_fingerprint, download_cloud_file_v2, flood_jitter_ms, upload_local_file_v2,
 };
+
+/// A cada 3 arquivos enviados em lote/backup aplica um respiro de 2s (ou 4,5s sob rate limit recente),
+/// evitando o limite de rajada (~17–20 mensagens seguidas) em canais do Telegram (padrão TeleDrive).
+pub const BATCH_BREATHER_EVERY: usize = 3;
+pub const BATCH_BREATHER_NORMAL_MS: u64 = 2_000;
+pub const BATCH_BREATHER_ELEVATED_MS: u64 = 4_500;
+/// Espaçamento suave entre arquivos dentro de um mini-lote de 3 arquivos.
+pub const INTRA_BATCH_PACING_NORMAL_MS: u64 = 350;
+pub const INTRA_BATCH_PACING_ELEVATED_MS: u64 = 750;
+/// Janela (2 min) após um `FLOOD_WAIT` durante a qual o pacing permanece elevado.
+pub const RECENT_FLOOD_WINDOW_MS: i64 = 120_000;
+/// Portão duplo de checkpoint intermediário do manifesto (quantidade E tempo mínimo).
+pub const CHECKPOINT_MIN_FILES: usize = 20;
+pub const CHECKPOINT_MIN_INTERVAL_SECS: u64 = 30;
+/// Limite de pausas consecutivas por `FLOOD_WAIT` sem progresso antes de abortar o backup.
+pub const BACKUP_MAX_CONSECUTIVE_FLOOD_PAUSES: u8 = 3;
+
+/// Calcula a pausa recomendada antes do próximo arquivo em uma sequência de uploads.
+pub fn compute_batch_pacing_ms(sent_in_run: usize, elevated: bool) -> u64 {
+    if sent_in_run == 0 {
+        return 0;
+    }
+    if sent_in_run.is_multiple_of(BATCH_BREATHER_EVERY) {
+        if elevated {
+            BATCH_BREATHER_ELEVATED_MS
+        } else {
+            BATCH_BREATHER_NORMAL_MS
+        }
+    } else if elevated {
+        INTRA_BATCH_PACING_ELEVATED_MS
+    } else {
+        INTRA_BATCH_PACING_NORMAL_MS
+    }
+}
+
+/// Portão duplo (padrão TeleDrive `indexSave.ts`): só dispara checkpoint intermediário quando
+/// há `>= 20` arquivos pendentes **E** já se passaram `>= 30s` desde o último flush **E** o canal
+/// não está em cooldown de rate limit.
+pub fn should_flush_intermediate_checkpoint(
+    unsaved_uploads: usize,
+    elapsed_since_flush: Duration,
+    rate_limited: bool,
+) -> bool {
+    !rate_limited
+        && unsaved_uploads >= CHECKPOINT_MIN_FILES
+        && elapsed_since_flush >= Duration::from_secs(CHECKPOINT_MIN_INTERVAL_SECS)
+}
+
+fn now_unix_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
 use crate::types::{
     CloudCatalog, CloudEncryptionMeta, CloudEntry, CloudEntryKind, CloudSegment, QrLoginPayload,
     TelegramAccountInfo, TelegramCredentials, TelegramProxyConfig, TelegramTransferProgress,
@@ -76,6 +127,10 @@ pub struct TelegramDriveService {
     next_transfer_id: Arc<AtomicU64>,
     live_progress: Arc<StdMutex<Option<TelegramTransferProgress>>>,
     live_backup_progress: Arc<StdMutex<Option<BackupRunProgress>>>,
+    /// Deadline global (`unix_ms`) de cooldown `FLOOD_WAIT` ativo do canal (persistido em `redb`).
+    channel_flood_until_ms: Arc<AtomicI64>,
+    /// Último instante (`unix_ms`) em que ocorreu um `FLOOD_WAIT` (mantém pacing elevado por 2 min).
+    last_flood_at_ms: Arc<AtomicI64>,
 }
 
 impl TelegramDriveService {
@@ -106,6 +161,96 @@ impl TelegramDriveService {
             next_transfer_id: Arc::new(AtomicU64::new(1)),
             live_progress: Arc::new(StdMutex::new(None)),
             live_backup_progress: Arc::new(StdMutex::new(None)),
+            channel_flood_until_ms: Arc::new(AtomicI64::new(0)),
+            last_flood_at_ms: Arc::new(AtomicI64::new(0)),
+        })
+    }
+
+    /// Retorna `true` se o canal ainda está dentro da janela de cooldown solicitada pelo Telegram.
+    pub fn is_channel_rate_limited(&self) -> bool {
+        self.remaining_channel_cooldown_ms() > 0
+    }
+
+    /// Retorna `true` se o canal está em cooldown ou sofreu `FLOOD_WAIT` nos últimos 2 minutos.
+    pub fn is_recently_rate_limited(&self) -> bool {
+        if self.is_channel_rate_limited() {
+            return true;
+        }
+        let last = self.last_flood_at_ms.load(Ordering::Relaxed);
+        last > 0 && now_unix_ms().saturating_sub(last) <= RECENT_FLOOD_WINDOW_MS
+    }
+
+    /// Retorna quantos milissegundos faltam para encerrar o cooldown persistido do canal.
+    pub fn remaining_channel_cooldown_ms(&self) -> u64 {
+        let until = self.channel_flood_until_ms.load(Ordering::Relaxed);
+        let now = now_unix_ms();
+        if until > now { (until - now) as u64 } else { 0 }
+    }
+
+    /// Pausa recomendada antes do próximo arquivo em lote (3 arquivos -> 2s, ou 4,5s sob rate limit).
+    pub fn recommended_batch_pacing_ms(&self, sent_in_run: usize) -> u64 {
+        compute_batch_pacing_ms(sent_in_run, self.is_recently_rate_limited())
+    }
+
+    /// Avalia o portão duplo de checkpoint intermediário do manifesto (`>= 20` arquivos E `>= 30s`).
+    pub fn should_flush_batch_checkpoint(
+        &self,
+        unsaved_uploads: usize,
+        elapsed_since_flush: Duration,
+    ) -> bool {
+        should_flush_intermediate_checkpoint(
+            unsaved_uploads,
+            elapsed_since_flush,
+            self.is_channel_rate_limited(),
+        )
+    }
+
+    fn record_channel_flood_wait_sync(
+        flood_until: &AtomicI64,
+        last_flood: &AtomicI64,
+        cache: Option<&TelegramLocalCache>,
+        channel_id: i64,
+        seconds: u32,
+    ) {
+        let now = now_unix_ms();
+        let clamped_secs = i64::from(seconds.min(FLOOD_WAIT_CAP_SECONDS)).saturating_add(2);
+        let target = now.saturating_add(clamped_secs.saturating_mul(1_000));
+        flood_until.fetch_max(target, Ordering::Relaxed);
+        last_flood.store(now, Ordering::Relaxed);
+        if let Some(c) = cache {
+            let _ = c.save_channel_flood_until_ms(channel_id, target);
+        }
+    }
+
+    async fn record_channel_flood_wait(&self, channel_id: i64, seconds: u32) {
+        let cache = {
+            let guard = self.inner.lock().await;
+            guard.cache.clone()
+        };
+        Self::record_channel_flood_wait_sync(
+            &self.channel_flood_until_ms,
+            &self.last_flood_at_ms,
+            cache.as_deref(),
+            channel_id,
+            seconds,
+        );
+    }
+
+    fn make_flood_reporter(
+        &self,
+        cache: Option<Arc<TelegramLocalCache>>,
+        channel_id: i64,
+    ) -> FloodWaitReporter {
+        let flood_until = Arc::clone(&self.channel_flood_until_ms);
+        let last_flood = Arc::clone(&self.last_flood_at_ms);
+        Arc::new(move |seconds: u32| {
+            Self::record_channel_flood_wait_sync(
+                &flood_until,
+                &last_flood,
+                cache.as_deref(),
+                channel_id,
+                seconds,
+            );
         })
     }
 
@@ -256,7 +401,7 @@ impl TelegramDriveService {
         let catalog = remote.catalog.clone();
 
         let mut guard = self.inner.lock().await;
-        if let Some(cache) = &guard.cache {
+        if let Some(cache) = guard.cache.clone() {
             let _ = cache.save_snapshot(
                 account.user_id,
                 &CachedDriveSnapshot {
@@ -268,6 +413,16 @@ impl TelegramDriveService {
             );
             if let Ok(configs) = cache.load_backup_configs(account.user_id) {
                 guard.backup_watcher = BackupWatcher::start(&configs).ok();
+            }
+            if let Ok(Some(until_ms)) = cache.load_channel_flood_until_ms(channel.channel_id) {
+                if until_ms > now_unix_ms() {
+                    self.channel_flood_until_ms
+                        .fetch_max(until_ms, Ordering::Relaxed);
+                    self.last_flood_at_ms
+                        .store(now_unix_ms(), Ordering::Relaxed);
+                } else {
+                    let _ = cache.clear_channel_flood_until(channel.channel_id);
+                }
             }
         }
         guard.remote = Some(remote);
@@ -525,8 +680,9 @@ impl TelegramDriveService {
         let mut skipped_files = 0usize;
         let mut pruned_versions = 0usize;
         let mut unsaved_uploads = 0usize;
-        const BACKUP_MANIFEST_FLUSH_EVERY: usize = 20;
-        const BACKUP_UPLOAD_PACING_MS: u64 = 400;
+        let mut last_remote_flush = Instant::now();
+        let mut pending_pruned_ids: Vec<i32> = Vec::new();
+        let mut consecutive_flood_pauses = 0u8;
 
         for local_file in files {
             if cancel.is_cancelled() {
@@ -565,67 +721,112 @@ impl TelegramDriveService {
                 continue;
             }
 
-            // Pacing suave entre envios em lote para evitar FLOOD_WAIT por rajada no canal.
-            if uploaded_files > 0
-                && !sleep_backup_cancellable(
-                    std::time::Duration::from_millis(BACKUP_UPLOAD_PACING_MS),
-                    &cancel,
-                )
-                .await
-            {
-                if unsaved_uploads > 0 {
-                    let _ = self.flush_remote_catalog().await;
+            // Respeita qualquer cooldown ativo do canal antes de disparar o próximo upload.
+            let cooldown_ms = self.remaining_channel_cooldown_ms();
+            if cooldown_ms > 0 {
+                let wait_secs = cooldown_ms.div_ceil(1_000) as u32;
+                if let Err(err) = self
+                    .wait_backup_flood_limit(
+                        &cfg.id,
+                        &folder_name,
+                        scanned_files,
+                        uploaded_files,
+                        skipped_files,
+                        wait_secs,
+                        &cancel,
+                    )
+                    .await
+                {
+                    if unsaved_uploads > 0 && !self.is_channel_rate_limited() {
+                        let _ = self.flush_remote_catalog().await;
+                    }
+                    self.set_live_backup_progress(None);
+                    return Err(err);
                 }
-                self.set_live_backup_progress(None);
-                return Err(TelegramError::Cancelled);
+            }
+
+            // Respiro em lotes (padrão TeleDrive): 2s a cada 3 arquivos (ou 4,5s sob rate limit recente) + jitter.
+            let breather_ms = self.recommended_batch_pacing_ms(uploaded_files);
+            if breather_ms > 0 {
+                if breather_ms >= BATCH_BREATHER_NORMAL_MS {
+                    self.set_live_backup_progress(Some(BackupRunProgress {
+                        folder_id: cfg.id.clone(),
+                        folder_name: folder_name.clone(),
+                        scanned_files,
+                        uploaded_files,
+                        skipped_files,
+                        current_file: "Pausa anti-flood entre lotes...".to_owned(),
+                    }));
+                }
+                let total_ms = breather_ms.saturating_add(flood_jitter_ms());
+                if !sleep_backup_cancellable(Duration::from_millis(total_ms), &cancel).await {
+                    if unsaved_uploads > 0 && !self.is_channel_rate_limited() {
+                        let _ = self.flush_remote_catalog().await;
+                    }
+                    self.set_live_backup_progress(None);
+                    return Err(TelegramError::Cancelled);
+                }
             }
 
             // 3. Arquivo novo ou modificado: envia sem editar o manifesto a cada arquivo (batching),
-            // com espera cancelável e retentativa automática em caso de FLOOD_WAIT.
+            // com pausa global + retomada no mesmo arquivo em caso de FLOOD_WAIT.
             let dest_cloud_folder =
                 cloud_folder_for_backup_rel_path(&cfg.cloud_root, &local_file.rel_path);
-            let outcome = {
-                let mut attempt = 0u8;
-                loop {
-                    attempt += 1;
-                    match self
-                        .upload_file_inner(
-                            &local_file.abs_path,
-                            &dest_cloud_folder,
-                            cancel.clone(),
-                            None,
-                            false,
-                        )
-                        .await
-                    {
-                        Ok(out) => break out,
-                        Err(TelegramError::FloodWait { seconds }) if attempt <= 6 => {
-                            let wait_res = self
-                                .wait_backup_flood_limit(
-                                    &cfg.id,
-                                    &folder_name,
-                                    scanned_files,
-                                    uploaded_files,
-                                    skipped_files,
-                                    seconds,
-                                    &cancel,
-                                )
-                                .await;
-                            if let Err(err) = wait_res {
-                                if unsaved_uploads > 0 {
-                                    let _ = self.flush_remote_catalog().await;
-                                }
-                                self.set_live_backup_progress(None);
-                                return Err(err);
-                            }
+            let outcome = loop {
+                self.set_live_backup_progress(Some(BackupRunProgress {
+                    folder_id: cfg.id.clone(),
+                    folder_name: folder_name.clone(),
+                    scanned_files,
+                    uploaded_files,
+                    skipped_files,
+                    current_file: local_file.rel_path.clone(),
+                }));
+                match self
+                    .upload_file_inner(
+                        &local_file.abs_path,
+                        &dest_cloud_folder,
+                        cancel.clone(),
+                        None,
+                        false,
+                    )
+                    .await
+                {
+                    Ok(out) => {
+                        consecutive_flood_pauses = 0;
+                        break out;
+                    }
+                    Err(TelegramError::FloodWait { seconds }) => {
+                        self.record_channel_flood_wait(channel.channel_id, seconds)
+                            .await;
+                        consecutive_flood_pauses = consecutive_flood_pauses.saturating_add(1);
+                        if consecutive_flood_pauses > BACKUP_MAX_CONSECUTIVE_FLOOD_PAUSES
+                            || seconds > FLOOD_WAIT_CAP_SECONDS
+                        {
+                            self.set_live_backup_progress(None);
+                            return Err(TelegramError::FloodWait { seconds });
                         }
-                        Err(err) => {
-                            if unsaved_uploads > 0 {
-                                let _ = self.flush_remote_catalog().await;
-                            }
+                        let wait_res = self
+                            .wait_backup_flood_limit(
+                                &cfg.id,
+                                &folder_name,
+                                scanned_files,
+                                uploaded_files,
+                                skipped_files,
+                                seconds.saturating_add(1),
+                                &cancel,
+                            )
+                            .await;
+                        if let Err(err) = wait_res {
                             self.set_live_backup_progress(None);
                             return Err(err);
                         }
+                    }
+                    Err(err) => {
+                        if unsaved_uploads > 0 && !self.is_channel_rate_limited() {
+                            let _ = self.flush_remote_catalog().await;
+                        }
+                        self.set_live_backup_progress(None);
+                        return Err(err);
                     }
                 }
             };
@@ -652,15 +853,14 @@ impl TelegramDriveService {
             // Persiste manifesto local imediatamente (journaled) para retomada segura!
             let _ = cache.save_backup_manifest(user_id, &manifest);
 
+            // Acumula versões antigas podadas para apagar em lote único ao final (não no meio da rajada!).
             if !pruned_ids.is_empty() {
                 pruned_versions += pruned_ids.len();
-                let _ = client
-                    .delete_messages(channel.peer_ref(), &pruned_ids)
-                    .await;
+                pending_pruned_ids.extend(pruned_ids);
             }
 
-            // Edita o manifesto remoto em lotes (a cada 15 envios) para evitar FLOOD_WAIT de editMessage!
-            if unsaved_uploads >= BACKUP_MANIFEST_FLUSH_EVERY {
+            // Portão duplo (padrão TeleDrive): >= 20 arquivos E >= 30s desde o último flush E sem cooldown!
+            if self.should_flush_batch_checkpoint(unsaved_uploads, last_remote_flush.elapsed()) {
                 if let Err(err) = self
                     .flush_backup_catalog_with_retry(
                         &cfg.id,
@@ -676,6 +876,7 @@ impl TelegramDriveService {
                     return Err(err);
                 }
                 unsaved_uploads = 0;
+                last_remote_flush = Instant::now();
             }
         }
 
@@ -693,6 +894,18 @@ impl TelegramDriveService {
         {
             self.set_live_backup_progress(None);
             return Err(err);
+        }
+
+        // Remove versões antigas acumuladas somente após finalizar os envios e gravar o manifesto.
+        if !pending_pruned_ids.is_empty() && !cancel.is_cancelled() {
+            for batch in pending_pruned_ids.chunks(100) {
+                let _ = sleep_backup_cancellable(
+                    Duration::from_millis(CHUNK_SEND_DELAY_MS + flood_jitter_ms()),
+                    &cancel,
+                )
+                .await;
+                let _ = client.delete_messages(channel.peer_ref(), batch).await;
+            }
         }
 
         self.set_live_backup_progress(None);
@@ -895,7 +1108,7 @@ impl TelegramDriveService {
         let catalog = remote.catalog.clone();
 
         let mut guard = self.inner.lock().await;
-        if let Some(cache) = &guard.cache {
+        if let Some(cache) = guard.cache.clone() {
             let _ = cache.save_snapshot(
                 user_id,
                 &CachedDriveSnapshot {
@@ -911,6 +1124,10 @@ impl TelegramDriveService {
     }
 
     pub async fn poll_remote_changes(&self) -> Result<Option<CloudCatalog>, TelegramError> {
+        // Nunca toca no canal enquanto houver cooldown de FLOOD_WAIT ativo.
+        if self.is_channel_rate_limited() {
+            return Ok(None);
+        }
         let (client, channel, local_rev) = {
             let guard = self.inner.lock().await;
             let client = guard
@@ -923,8 +1140,15 @@ impl TelegramDriveService {
             (client, remote.channel, remote.catalog.revision)
         };
 
-        let Some(remote_rev) = fetch_remote_manifest_revision(&client, channel).await? else {
-            return Ok(None);
+        let remote_rev = match fetch_remote_manifest_revision(&client, channel).await {
+            Ok(Some(rev)) => rev,
+            Ok(None) => return Ok(None),
+            Err(TelegramError::FloodWait { seconds }) => {
+                self.record_channel_flood_wait(channel.channel_id, seconds)
+                    .await;
+                return Ok(None);
+            }
+            Err(err) => return Err(err),
         };
         if remote_rev <= local_rev {
             return Ok(None);
@@ -1007,17 +1231,29 @@ impl TelegramDriveService {
         flush_remote_now: bool,
         pace_before_ms: u64,
     ) -> Result<UploadOutcome, TelegramError> {
-        if pace_before_ms > 0
-            && !sleep_backup_cancellable(std::time::Duration::from_millis(pace_before_ms), &cancel)
-                .await
-        {
-            return Err(TelegramError::Cancelled);
-        }
-
         let display_name = local_path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "arquivo".to_owned());
+
+        let cooldown_ms = self.remaining_channel_cooldown_ms();
+        if cooldown_ms > 0 {
+            let wait_secs = cooldown_ms.div_ceil(1_000) as u32;
+            self.wait_transfer_flood_limit(&display_name, wait_secs, &cancel)
+                .await?;
+        }
+
+        if pace_before_ms > 0 {
+            let total_ms = pace_before_ms.saturating_add(flood_jitter_ms());
+            if !sleep_backup_cancellable(Duration::from_millis(total_ms), &cancel).await {
+                return Err(TelegramError::Cancelled);
+            }
+        }
+
+        let channel_id = {
+            let guard = self.inner.lock().await;
+            guard.remote.as_ref().map(|r| r.channel.channel_id)
+        };
 
         let mut outcome = {
             let mut attempt = 0u8;
@@ -1034,11 +1270,27 @@ impl TelegramDriveService {
                     .await
                 {
                     Ok(out) => break out,
-                    Err(TelegramError::FloodWait { seconds }) if attempt <= 6 => {
-                        self.wait_transfer_flood_limit(&display_name, seconds, &cancel)
-                            .await?;
+                    Err(TelegramError::FloodWait { seconds })
+                        if attempt <= 4 && seconds <= FLOOD_WAIT_CAP_SECONDS =>
+                    {
+                        if let Some(cid) = channel_id {
+                            self.record_channel_flood_wait(cid, seconds).await;
+                        }
+                        self.wait_transfer_flood_limit(
+                            &display_name,
+                            seconds.saturating_add(1),
+                            &cancel,
+                        )
+                        .await?;
                     }
-                    Err(err) => return Err(err),
+                    Err(err) => {
+                        if let TelegramError::FloodWait { seconds } = err
+                            && let Some(cid) = channel_id
+                        {
+                            self.record_channel_flood_wait(cid, seconds).await;
+                        }
+                        return Err(err);
+                    }
                 }
             }
         };
@@ -1058,14 +1310,26 @@ impl TelegramDriveService {
         let mut attempt = 0u8;
         loop {
             attempt += 1;
+            let cooldown_ms = self.remaining_channel_cooldown_ms();
+            if cooldown_ms > 0 {
+                let wait_secs = cooldown_ms.div_ceil(1_000) as u32;
+                self.wait_transfer_flood_limit("Sincronizando manifesto...", wait_secs, &cancel)
+                    .await?;
+            }
             match self.flush_remote_catalog().await {
                 Ok(catalog) => {
                     self.set_live_progress(None);
                     return Ok(catalog);
                 }
-                Err(TelegramError::FloodWait { seconds }) if attempt <= 6 => {
-                    self.wait_transfer_flood_limit("Sincronizando manifesto...", seconds, &cancel)
-                        .await?;
+                Err(TelegramError::FloodWait { seconds })
+                    if attempt <= 4 && seconds <= FLOOD_WAIT_CAP_SECONDS =>
+                {
+                    self.wait_transfer_flood_limit(
+                        "Sincronizando manifesto...",
+                        seconds.saturating_add(1),
+                        &cancel,
+                    )
+                    .await?;
                 }
                 Err(err) => {
                     self.set_live_progress(None);
@@ -1285,6 +1549,7 @@ impl TelegramDriveService {
             Some(original_name.clone())
         };
 
+        let flood_reporter = self.make_flood_reporter(cache_arc.clone(), channel.channel_id);
         let res = upload_local_file_v2(
             &client,
             channel,
@@ -1298,6 +1563,7 @@ impl TelegramDriveService {
                 precomputed_sha256: sha256,
                 existing_checkpoint,
                 on_checkpoint,
+                on_flood_wait: Some(flood_reporter),
                 cancel,
                 on_progress: Some(progress_cb),
             },
@@ -1727,8 +1993,18 @@ impl TelegramDriveService {
             return Err(err);
         }
 
+        let channel_id = remote.channel.channel_id;
         if let Err(err) = save_remote_catalog(&client, remote).await {
             remote.catalog = backup;
+            if let TelegramError::FloodWait { seconds } = err {
+                Self::record_channel_flood_wait_sync(
+                    &self.channel_flood_until_ms,
+                    &self.last_flood_at_ms,
+                    guard.cache.as_deref(),
+                    channel_id,
+                    seconds,
+                );
+            }
             return Err(err);
         }
 
@@ -1790,7 +2066,19 @@ impl TelegramDriveService {
             .remote
             .as_mut()
             .ok_or_else(|| TelegramError::Channel("catálogo não inicializado".to_owned()))?;
-        save_remote_catalog(&client, remote).await?;
+        let channel_id = remote.channel.channel_id;
+        if let Err(err) = save_remote_catalog(&client, remote).await {
+            if let TelegramError::FloodWait { seconds } = err {
+                Self::record_channel_flood_wait_sync(
+                    &self.channel_flood_until_ms,
+                    &self.last_flood_at_ms,
+                    guard.cache.as_deref(),
+                    channel_id,
+                    seconds,
+                );
+            }
+            return Err(err);
+        }
         let catalog = remote.catalog.clone();
         let snap = CachedDriveSnapshot {
             channel_id: remote.channel.channel_id,
@@ -1817,6 +2105,20 @@ impl TelegramDriveService {
         let mut attempt = 0u8;
         loop {
             attempt += 1;
+            let cooldown_ms = self.remaining_channel_cooldown_ms();
+            if cooldown_ms > 0 {
+                let wait_secs = cooldown_ms.div_ceil(1_000) as u32;
+                self.wait_backup_flood_limit(
+                    folder_id,
+                    folder_name,
+                    scanned_files,
+                    uploaded_files,
+                    skipped_files,
+                    wait_secs,
+                    cancel,
+                )
+                .await?;
+            }
             self.set_live_backup_progress(Some(BackupRunProgress {
                 folder_id: folder_id.to_owned(),
                 folder_name: folder_name.to_owned(),
@@ -1827,14 +2129,16 @@ impl TelegramDriveService {
             }));
             match self.flush_remote_catalog().await {
                 Ok(_) => return Ok(()),
-                Err(TelegramError::FloodWait { seconds }) if attempt <= 6 => {
+                Err(TelegramError::FloodWait { seconds })
+                    if attempt <= 4 && seconds <= FLOOD_WAIT_CAP_SECONDS =>
+                {
                     self.wait_backup_flood_limit(
                         folder_id,
                         folder_name,
                         scanned_files,
                         uploaded_files,
                         skipped_files,
-                        seconds,
+                        seconds.saturating_add(1),
                         cancel,
                     )
                     .await?;
@@ -1921,5 +2225,55 @@ fn collect_entry_msg_ids(entry: &CloudEntry, out: &mut Vec<i32>) {
         if seg.message_id > 0 && !out.contains(&seg.message_id) {
             out.push(seg.message_id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_pacing_follows_teledrive_3_file_breather_and_elevates_after_flood() {
+        assert_eq!(compute_batch_pacing_ms(0, false), 0);
+        assert_eq!(
+            compute_batch_pacing_ms(1, false),
+            INTRA_BATCH_PACING_NORMAL_MS
+        );
+        assert_eq!(
+            compute_batch_pacing_ms(2, false),
+            INTRA_BATCH_PACING_NORMAL_MS
+        );
+        assert_eq!(compute_batch_pacing_ms(3, false), BATCH_BREATHER_NORMAL_MS);
+        assert_eq!(compute_batch_pacing_ms(6, false), BATCH_BREATHER_NORMAL_MS);
+
+        assert_eq!(
+            compute_batch_pacing_ms(1, true),
+            INTRA_BATCH_PACING_ELEVATED_MS
+        );
+        assert_eq!(compute_batch_pacing_ms(3, true), BATCH_BREATHER_ELEVATED_MS);
+    }
+
+    #[test]
+    fn checkpoint_dual_gate_requires_both_count_and_elapsed_time_and_no_rate_limit() {
+        assert!(!should_flush_intermediate_checkpoint(
+            19,
+            Duration::from_secs(60),
+            false
+        ));
+        assert!(!should_flush_intermediate_checkpoint(
+            20,
+            Duration::from_secs(10),
+            false
+        ));
+        assert!(!should_flush_intermediate_checkpoint(
+            25,
+            Duration::from_secs(45),
+            true
+        ));
+        assert!(should_flush_intermediate_checkpoint(
+            20,
+            Duration::from_secs(30),
+            false
+        ));
     }
 }

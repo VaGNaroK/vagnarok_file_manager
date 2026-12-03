@@ -13,6 +13,8 @@ const CHECKPOINTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("up
 const BACKUP_CONFIGS_TABLE: TableDefinition<i64, &[u8]> = TableDefinition::new("backup_configs");
 const BACKUP_MANIFESTS_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("backup_manifests");
+const FLOOD_COOLDOWNS_TABLE: TableDefinition<i64, i64> =
+    TableDefinition::new("channel_flood_cooldowns");
 
 /// Snapshot salvo localmente em `redb` para renderização instantânea (< 5 ms) no cold boot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,6 +61,9 @@ impl TelegramLocalCache {
                 .map_err(|e| TelegramError::Cache(e.to_string()))?;
             let _ = write_txn
                 .open_table(BACKUP_MANIFESTS_TABLE)
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+            let _ = write_txn
+                .open_table(FLOOD_COOLDOWNS_TABLE)
                 .map_err(|e| TelegramError::Cache(e.to_string()))?;
         }
         write_txn
@@ -352,6 +357,63 @@ impl TelegramLocalCache {
         Ok(())
     }
 
+    pub fn load_channel_flood_until_ms(
+        &self,
+        channel_id: i64,
+    ) -> Result<Option<i64>, TelegramError> {
+        let read_txn = self
+            .db
+            .begin_read()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        let table = read_txn
+            .open_table(FLOOD_COOLDOWNS_TABLE)
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        let value = table
+            .get(channel_id)
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        Ok(value.map(|v| v.value()))
+    }
+
+    pub fn save_channel_flood_until_ms(
+        &self,
+        channel_id: i64,
+        retry_at_ms: i64,
+    ) -> Result<(), TelegramError> {
+        let write_txn = self
+            .db
+            .begin_write()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        {
+            let mut table = write_txn
+                .open_table(FLOOD_COOLDOWNS_TABLE)
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+            table
+                .insert(channel_id, retry_at_ms)
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        }
+        write_txn
+            .commit()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn clear_channel_flood_until(&self, channel_id: i64) -> Result<(), TelegramError> {
+        let write_txn = self
+            .db
+            .begin_write()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        {
+            let mut table = write_txn
+                .open_table(FLOOD_COOLDOWNS_TABLE)
+                .map_err(|e| TelegramError::Cache(e.to_string()))?;
+            let _ = table.remove(channel_id);
+        }
+        write_txn
+            .commit()
+            .map_err(|e| TelegramError::Cache(e.to_string()))?;
+        Ok(())
+    }
+
     pub fn clear_user(&self, user_id: i64) -> Result<(), TelegramError> {
         let prefix = format!("{user_id}:");
         let write_txn = self
@@ -441,6 +503,25 @@ mod tests {
                 .load_thumbnail(77, 100)
                 .expect("thumb cleared")
                 .is_none()
+        );
+
+        cache
+            .save_channel_flood_until_ms(999_001, 1_796_225_000_000)
+            .expect("save cooldown");
+        assert_eq!(
+            cache
+                .load_channel_flood_until_ms(999_001)
+                .expect("load cooldown"),
+            Some(1_796_225_000_000)
+        );
+        cache
+            .clear_channel_flood_until(999_001)
+            .expect("clear cooldown");
+        assert_eq!(
+            cache
+                .load_channel_flood_until_ms(999_001)
+                .expect("after clear cooldown"),
+            None
         );
     }
 }

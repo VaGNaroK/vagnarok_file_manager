@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::time::Duration;
 
 use grammers_client::Client;
 use grammers_client::message::InputMessage;
@@ -12,7 +13,12 @@ use crate::catalog::{
     reassemble_catalog,
 };
 use crate::error::TelegramError;
+use crate::transfer::flood_jitter_ms;
 use crate::types::{CloudCatalog, CloudEntryKind};
+
+/// Intervalo mínimo entre envios/edições estruturais de múltiplos chunks do catálogo
+/// (inspirado no `CHUNK_SEND_DELAY_MS = 1100` do TeleDrive para evitar rajada em canais).
+pub const CHUNK_SEND_DELAY_MS: u64 = 1_100;
 
 /// Referência resolvida para o canal privado exclusivo `Vagnarok Drive`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,9 +253,16 @@ pub async fn save_remote_catalog(
 
     let buckets = partition_entries_append_stable(&state.catalog, &state.layout)?;
     let needed_continuations = buckets.len().saturating_sub(1);
+    let mut structural_writes = 0usize;
 
-    // Cria mensagens extras de continuação se o catálogo cresceu.
+    // Cria mensagens extras de continuação se o catálogo cresceu, com respiro entre chunks.
     while state.continuation_msg_ids.len() < needed_continuations {
+        if structural_writes > 0 {
+            tokio::time::sleep(Duration::from_millis(
+                CHUNK_SEND_DELAY_MS + flood_jitter_ms(),
+            ))
+            .await;
+        }
         let placeholder = format!(
             "vagnarok_drive_v1:reservado:{}",
             state.continuation_msg_ids.len() + 1
@@ -259,6 +272,7 @@ pub async fn save_remote_catalog(
             .await
             .map_err(TelegramError::from_invocation)?;
         state.continuation_msg_ids.push(sent.id());
+        structural_writes += 1;
     }
 
     // Se o catálogo encolheu, remove excedentes após atualizar o manifesto.
@@ -279,10 +293,23 @@ pub async fn save_remote_catalog(
         if unchanged {
             continue;
         }
+        if structural_writes > 0 {
+            tokio::time::sleep(Duration::from_millis(
+                CHUNK_SEND_DELAY_MS + flood_jitter_ms(),
+            ))
+            .await;
+        }
         let msg_id = state.continuation_msg_ids[idx - 1];
         edit_message_text_ignoring_not_modified(client, peer, msg_id, &encoded_chunks[idx]).await?;
+        structural_writes += 1;
     }
 
+    if structural_writes > 0 {
+        tokio::time::sleep(Duration::from_millis(
+            CHUNK_SEND_DELAY_MS + flood_jitter_ms(),
+        ))
+        .await;
+    }
     edit_message_text_ignoring_not_modified(
         client,
         peer,
@@ -292,6 +319,10 @@ pub async fn save_remote_catalog(
     .await?;
 
     if !obsolete_ids.is_empty() {
+        tokio::time::sleep(Duration::from_millis(
+            CHUNK_SEND_DELAY_MS + flood_jitter_ms(),
+        ))
+        .await;
         let _ = client.delete_messages(peer, &obsolete_ids).await;
     }
 

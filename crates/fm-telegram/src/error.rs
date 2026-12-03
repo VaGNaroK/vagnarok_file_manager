@@ -62,7 +62,10 @@ impl TelegramError {
     pub fn from_invocation(err: grammers_mtsender::InvocationError) -> Self {
         match err {
             grammers_mtsender::InvocationError::Rpc(rpc) => {
-                if rpc.name == "FLOOD_WAIT" || rpc.name == "SLOWMODE_WAIT" {
+                if rpc.name == "FLOOD_WAIT"
+                    || rpc.name == "SLOWMODE_WAIT"
+                    || rpc.name == "FLOOD_PREMIUM_WAIT"
+                {
                     let seconds = rpc.value.unwrap_or(5);
                     return Self::FloodWait { seconds };
                 }
@@ -91,9 +94,59 @@ impl TelegramError {
                 }
                 Self::Rpc(format!("{} (código {})", rpc.name, rpc.code))
             }
-            other => Self::Rpc(other.to_string()),
+            other => {
+                let text = other.to_string();
+                if let Some(seconds) = extract_flood_wait_from_text(&text) {
+                    return Self::FloodWait { seconds };
+                }
+                Self::Rpc(text)
+            }
         }
     }
+
+    /// Extrai `FLOOD_WAIT` ou erro RPC encapsulado em `std::io::Error` (ex.: `upload_stream`).
+    pub fn from_upload_io_error(err: std::io::Error) -> Self {
+        let fallback_text = err.to_string();
+        if let Some(inner) = err.into_inner()
+            && let Ok(inv) = inner.downcast::<grammers_mtsender::InvocationError>()
+        {
+            return Self::from_invocation(*inv);
+        }
+        if let Some(seconds) = extract_flood_wait_from_text(&fallback_text) {
+            return Self::FloodWait { seconds };
+        }
+        Self::Rpc(format!("falha no upload para o Telegram: {fallback_text}"))
+    }
+
+    /// Retorna o tempo de espera em segundos se este erro for um `FLOOD_WAIT`.
+    pub fn flood_wait_seconds(&self) -> Option<u32> {
+        match self {
+            Self::FloodWait { seconds } => Some(*seconds),
+            _ => None,
+        }
+    }
+}
+
+/// Faz parsing defensivo de `FLOOD_WAIT_X`, `FLOOD_PREMIUM_WAIT_X` ou `SLOWMODE_WAIT_X` em texto.
+pub fn extract_flood_wait_from_text(text: &str) -> Option<u32> {
+    let upper = text.to_ascii_uppercase();
+    for marker in [
+        "FLOOD_PREMIUM_WAIT_",
+        "FLOOD_WAIT_",
+        "SLOWMODE_WAIT_",
+        "FLOOD_WAIT (",
+    ] {
+        if let Some(pos) = upper.find(marker) {
+            let tail = &upper[pos + marker.len()..];
+            let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(secs) = digits.parse::<u32>()
+                && secs > 0
+            {
+                return Some(secs);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -128,5 +181,34 @@ mod tests {
             TelegramError::from_invocation(err),
             TelegramError::NotAuthorized
         ));
+    }
+
+    #[test]
+    fn maps_flood_premium_wait_and_wrapped_io_flood_wait() {
+        let premium = InvocationError::Rpc(RpcError {
+            code: 420,
+            name: "FLOOD_PREMIUM_WAIT".to_owned(),
+            value: Some(45),
+            caused_by: None,
+        });
+        assert_eq!(
+            TelegramError::from_invocation(premium).flood_wait_seconds(),
+            Some(45)
+        );
+
+        let wrapped = std::io::Error::other(InvocationError::Rpc(RpcError {
+            code: 420,
+            name: "FLOOD_WAIT".to_owned(),
+            value: Some(266),
+            caused_by: None,
+        }));
+        assert_eq!(
+            TelegramError::from_upload_io_error(wrapped).flood_wait_seconds(),
+            Some(266)
+        );
+        assert_eq!(
+            extract_flood_wait_from_text("rpc error: FLOOD_WAIT_19 on SaveFilePart"),
+            Some(19)
+        );
     }
 }

@@ -269,6 +269,7 @@ pub struct TelegramDriveState {
     pub upload_queue: Vec<PathBuf>,
     pub upload_batch_unsaved: usize,
     pub upload_batch_sent_in_run: usize,
+    pub upload_batch_last_flush: Option<std::time::Instant>,
 
     // Cache GPU de thumbnails (chaveado por `message_id`)
     pub thumbnails: HashMap<i32, image::Handle>,
@@ -334,6 +335,7 @@ impl Default for TelegramDriveState {
             upload_queue: Vec::new(),
             upload_batch_unsaved: 0,
             upload_batch_sent_in_run: 0,
+            upload_batch_last_flush: None,
             thumbnails: HashMap::new(),
             thumbnails_requested: HashSet::new(),
         }
@@ -1010,9 +1012,14 @@ impl TelegramDriveState {
                 if generation != self.sync_generation || self.phase != TelegramPhase::Ready {
                     return Task::none();
                 }
-                // Evita competir com transferências ou salvamentos ativos
+                // Evita competir com transferências, backups ativos, salvamentos ou cooldown FLOOD_WAIT
                 if self.active_transfer.is_some()
+                    || self.active_backup.is_some()
                     || matches!(self.sync_status, TelegramSyncStatus::Saving)
+                    || self
+                        .service
+                        .as_ref()
+                        .is_some_and(|s| s.is_channel_rate_limited())
                 {
                     return self.schedule_remote_sync(generation);
                 }
@@ -1106,6 +1113,7 @@ impl TelegramDriveState {
                             self.upload_batch_sent_in_run.saturating_add(1);
                         if flushed_remote {
                             self.upload_batch_unsaved = 0;
+                            self.upload_batch_last_flush = Some(std::time::Instant::now());
                         } else {
                             self.upload_batch_unsaved = self.upload_batch_unsaved.saturating_add(1);
                         }
@@ -1126,6 +1134,7 @@ impl TelegramDriveState {
                         self.error_banner = None;
                         if remaining == 0 {
                             self.upload_batch_sent_in_run = 0;
+                            self.upload_batch_last_flush = None;
                         }
                         let next_upload = self.start_next_queued_upload();
                         Task::batch([next_upload, self.queue_missing_thumbnails()])
@@ -1135,6 +1144,7 @@ impl TelegramDriveState {
                         self.error_banner = Some(err);
                         self.upload_queue.clear();
                         self.upload_batch_sent_in_run = 0;
+                        self.upload_batch_last_flush = None;
                         self.flush_unsaved_upload_batch_if_needed()
                     }
                 }
@@ -1751,9 +1761,6 @@ impl TelegramDriveState {
     }
 
     fn start_next_queued_upload(&mut self) -> Task<TelegramDriveMsg> {
-        const UPLOAD_QUEUE_MANIFEST_FLUSH_EVERY: usize = 20;
-        const UPLOAD_QUEUE_PACING_MS: u64 = 400;
-
         if self.upload_queue.is_empty() {
             return Task::none();
         }
@@ -1781,14 +1788,19 @@ impl TelegramDriveState {
             flood_wait_secs: None,
         });
         self.sync_status = TelegramSyncStatus::Saving;
+        let last_flush = *self
+            .upload_batch_last_flush
+            .get_or_insert_with(std::time::Instant::now);
         let is_last_in_queue = self.upload_queue.is_empty();
+        // Portão duplo (padrão TeleDrive): salva o manifesto ao esvaziar a fila OU somente quando
+        // acumular >= 20 arquivos E >= 30s desde o último salvamento sem cooldown ativo.
         let flushed_remote = is_last_in_queue
-            || self.upload_batch_unsaved.saturating_add(1) >= UPLOAD_QUEUE_MANIFEST_FLUSH_EVERY;
-        let pace_before_ms = if self.upload_batch_sent_in_run > 0 {
-            UPLOAD_QUEUE_PACING_MS
-        } else {
-            0
-        };
+            || service.should_flush_batch_checkpoint(
+                self.upload_batch_unsaved.saturating_add(1),
+                last_flush.elapsed(),
+            );
+        // Respiro em lotes (padrão TeleDrive): 2s a cada 3 arquivos (ou 4,5s sob rate limit recente).
+        let pace_before_ms = service.recommended_batch_pacing_ms(self.upload_batch_sent_in_run);
         let poll_task = self.start_progress_polling();
 
         Task::batch([
@@ -1819,10 +1831,15 @@ impl TelegramDriveState {
         if self.upload_batch_unsaved == 0 {
             return Task::none();
         }
-        self.upload_batch_unsaved = 0;
         let Some(service) = self.service.clone() else {
             return Task::none();
         };
+        // Se o canal está em cooldown longo de FLOOD_WAIT, não martela o Telegram imediatamente
+        // (o snapshot já está persistido localmente em redb e será sincronizado após o cooldown).
+        if service.is_channel_rate_limited() {
+            return Task::none();
+        }
+        self.upload_batch_unsaved = 0;
         Task::perform(
             async move {
                 service
