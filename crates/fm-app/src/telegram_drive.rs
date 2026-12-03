@@ -44,6 +44,29 @@ pub enum PhoneLoginStep {
     },
 }
 
+/// Constantes geométricas compartilhadas entre a renderização e o hit-testing do marquee.
+pub const TG_GRID_CARD_W: f32 = 220.0;
+pub const TG_GRID_CARD_H: f32 = 224.0;
+pub const TG_GRID_COL_GAP: f32 = 14.0;
+pub const TG_GRID_ROW_GAP: f32 = 12.0;
+pub const TG_GRID_HEADER_H: f32 = 28.0;
+pub const TG_LIST_ROW_H: f32 = 42.0;
+pub const TG_LIST_ROW_GAP: f32 = 4.0;
+
+/// Modo da área de transferência interna do Telegram Drive (`Copiar` vs `Recortar`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelegramClipboardMode {
+    Copy,
+    Cut,
+}
+
+/// Itens copiados ou recortados dentro do Telegram Drive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TelegramClipboard {
+    pub mode: TelegramClipboardMode,
+    pub entry_ids: Vec<String>,
+}
+
 /// Sub-diálogo inline dentro da aba do Telegram Drive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TelegramInlineDialog {
@@ -51,6 +74,7 @@ pub enum TelegramInlineDialog {
     Rename { entry_id: String, name: String },
     ManualUpload { path: String },
     ConfirmDelete { entry_id: String, name: String },
+    ConfirmDeleteMany { entry_ids: Vec<String> },
 }
 
 /// Mensagens encapsuladas do subsistema Telegram Drive (roteadas por `Message::Telegram`).
@@ -153,6 +177,35 @@ pub enum TelegramDriveMsg {
     DismissInlineDialog,
     CancelActiveTransfer,
     DismissNotice,
+
+    // Seleção múltipla, caixa de arraste (marquee), área de transferência e ações em lote
+    ContentScrolled(f32),
+    EntryClicked {
+        entry_id: String,
+        ctrl: bool,
+        shift: bool,
+    },
+    MarqueeSelect {
+        rect_x: f32,
+        rect_y: f32,
+        rect_w: f32,
+        rect_h: f32,
+        viewport_width: f32,
+        additive: bool,
+        is_initial: bool,
+    },
+    MarqueeFinished,
+    ClearSelection,
+    SelectAll,
+    CopySelected,
+    CutSelected,
+    PasteTelegramClipboard,
+    DownloadSelected,
+    TrashSelected,
+    RestoreSelected,
+    RequestDeleteSelectedPermanent,
+    SetStarSelected(bool),
+    SetArchiveSelected(bool),
 
     // Fase 3: Criptografia Zero-Knowledge (E2EE VGE1)
     ToggleE2eePanel,
@@ -270,6 +323,15 @@ pub struct TelegramDriveState {
     pub upload_batch_unsaved: usize,
     pub upload_batch_sent_in_run: usize,
     pub upload_batch_last_flush: Option<std::time::Instant>,
+    pub download_queue: Vec<(String, PathBuf)>,
+
+    // Seleção múltipla, clique duplo, marquee e área de transferência interna
+    pub selected_ids: HashSet<String>,
+    pub selection_anchor: Option<String>,
+    pub marquee_base_selection: HashSet<String>,
+    pub last_click: Option<(String, std::time::Instant)>,
+    pub scroll_y: f32,
+    pub clipboard: Option<TelegramClipboard>,
 
     // Cache GPU de thumbnails (chaveado por `message_id`)
     pub thumbnails: HashMap<i32, image::Handle>,
@@ -336,6 +398,13 @@ impl Default for TelegramDriveState {
             upload_batch_unsaved: 0,
             upload_batch_sent_in_run: 0,
             upload_batch_last_flush: None,
+            download_queue: Vec::new(),
+            selected_ids: HashSet::new(),
+            selection_anchor: None,
+            marquee_base_selection: HashSet::new(),
+            last_click: None,
+            scroll_y: 0.0,
+            clipboard: None,
             thumbnails: HashMap::new(),
             thumbnails_requested: HashSet::new(),
         }
@@ -354,6 +423,48 @@ impl TelegramDriveState {
     /// Retorna o caminho virtual atual (`telegram://drive/...`, `telegram://starred`, etc.).
     pub fn current_virtual_path(&self) -> PathBuf {
         PathBuf::from(self.section.to_virtual_path(&self.current_folder))
+    }
+
+    /// Seleciona apenas `entry_id` se ele ainda não estiver na seleção múltipla (usado ao abrir menu de contexto).
+    pub fn ensure_entry_selected_for_context_menu(&mut self, entry_id: &str) {
+        if !self.selected_ids.contains(entry_id) {
+            self.selected_ids.clear();
+            self.selected_ids.insert(entry_id.to_owned());
+            self.selection_anchor = Some(entry_id.to_owned());
+        }
+    }
+
+    /// Retorna os IDs efetivos da seleção na ordem visível atual.
+    pub fn ordered_selected_ids(&self) -> Vec<String> {
+        let visible = self.visible_entries();
+        visible
+            .into_iter()
+            .filter(|e| self.selected_ids.contains(&e.id))
+            .map(|e| e.id)
+            .collect()
+    }
+
+    /// Retorna `true` se o item estiver recortado na área de transferência interna do Telegram Drive.
+    pub fn is_entry_cut(&self, entry_id: &str) -> bool {
+        self.clipboard.as_ref().is_some_and(|cb| {
+            cb.mode == TelegramClipboardMode::Cut && cb.entry_ids.iter().any(|id| id == entry_id)
+        })
+    }
+
+    fn prune_stale_selection(&mut self) {
+        let live: HashSet<&str> = self.catalog.entries.iter().map(|e| e.id.as_str()).collect();
+        self.selected_ids.retain(|id| live.contains(id.as_str()));
+        if let Some(ref anchor) = self.selection_anchor
+            && !live.contains(anchor.as_str())
+        {
+            self.selection_anchor = None;
+        }
+        if let Some(ref mut cb) = self.clipboard {
+            cb.entry_ids.retain(|id| live.contains(id.as_str()));
+            if cb.entry_ids.is_empty() {
+                self.clipboard = None;
+            }
+        }
     }
 
     /// Retorna os itens visíveis após aplicar seção, subpasta, busca, chips e ordenação.
@@ -807,6 +918,9 @@ impl TelegramDriveState {
                 if sec != TelegramSection::MyDrive {
                     self.current_folder = "/".to_owned();
                 }
+                self.selected_ids.clear();
+                self.selection_anchor = None;
+                self.scroll_y = 0.0;
                 self.new_menu_open = false;
                 self.account_menu_open = false;
                 self.queue_missing_thumbnails()
@@ -814,12 +928,18 @@ impl TelegramDriveState {
             TelegramDriveMsg::OpenFolder(folder) => {
                 self.section = TelegramSection::MyDrive;
                 self.current_folder = normalize_cloud_folder_path(&folder);
+                self.selected_ids.clear();
+                self.selection_anchor = None;
+                self.scroll_y = 0.0;
                 self.new_menu_open = false;
                 self.queue_missing_thumbnails()
             }
             TelegramDriveMsg::NavigateParentFolder => {
                 if let Some(parent) = fm_telegram::parent_cloud_path(&self.current_folder) {
                     self.current_folder = parent;
+                    self.selected_ids.clear();
+                    self.selection_anchor = None;
+                    self.scroll_y = 0.0;
                 }
                 self.queue_missing_thumbnails()
             }
@@ -895,6 +1015,7 @@ impl TelegramDriveState {
             TelegramDriveMsg::CatalogRefreshed(res) => match res {
                 Ok((catalog, pruned)) => {
                     self.catalog = catalog;
+                    self.prune_stale_selection();
                     self.sync_status = TelegramSyncStatus::Idle;
                     self.error_banner = None;
                     if pruned > 0 {
@@ -929,6 +1050,7 @@ impl TelegramDriveState {
                         );
                     }
                     self.catalog = catalog;
+                    self.prune_stale_selection();
                     self.sync_status = TelegramSyncStatus::Idle;
                     self.error_banner = None;
                     self.queue_missing_thumbnails()
@@ -1169,12 +1291,24 @@ impl TelegramDriveState {
                         if open_after {
                             let _ = open::that_detached(&path);
                             self.notice = Some(format!("Aberto: {entry_name}"));
+                        } else if !self.download_queue.is_empty() {
+                            self.notice = Some(format!(
+                                "Baixado: {entry_name} ({} restante(s) na fila)",
+                                self.download_queue.len()
+                            ));
                         } else {
                             self.notice = Some(format!("Baixado em: {}", path.to_string_lossy()));
                         }
                         self.error_banner = None;
                     }
-                    Err(err) => self.error_banner = Some(err),
+                    Err(err) => {
+                        self.error_banner = Some(err);
+                        self.download_queue.clear();
+                    }
+                }
+                if let Some((next_id, next_dir)) = self.download_queue.first().cloned() {
+                    self.download_queue.remove(0);
+                    return self.start_download(next_id, next_dir, false);
                 }
                 Task::none()
             }
@@ -1243,24 +1377,43 @@ impl TelegramDriveState {
                 Task::none()
             }
             TelegramDriveMsg::ConfirmDeletePermanent => {
-                let Some(TelegramInlineDialog::ConfirmDelete { entry_id, .. }) =
-                    self.inline_dialog.take()
-                else {
+                let Some(dialog) = self.inline_dialog.take() else {
                     return Task::none();
                 };
                 let Some(service) = self.service.clone() else {
                     return Task::none();
                 };
-                self.sync_status = TelegramSyncStatus::Saving;
-                Task::perform(
-                    async move {
-                        service
-                            .delete_permanently(&entry_id)
-                            .await
-                            .map_err(|e| e.to_string())
-                    },
-                    TelegramDriveMsg::CatalogUpdated,
-                )
+                match dialog {
+                    TelegramInlineDialog::ConfirmDelete { entry_id, .. } => {
+                        self.selected_ids.remove(&entry_id);
+                        self.sync_status = TelegramSyncStatus::Saving;
+                        Task::perform(
+                            async move {
+                                service
+                                    .delete_permanently(&entry_id)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            },
+                            TelegramDriveMsg::CatalogUpdated,
+                        )
+                    }
+                    TelegramInlineDialog::ConfirmDeleteMany { entry_ids } => {
+                        for id in &entry_ids {
+                            self.selected_ids.remove(id);
+                        }
+                        self.sync_status = TelegramSyncStatus::Saving;
+                        Task::perform(
+                            async move {
+                                service
+                                    .delete_permanently_many(&entry_ids)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            },
+                            TelegramDriveMsg::CatalogUpdated,
+                        )
+                    }
+                    _ => Task::none(),
+                }
             }
             TelegramDriveMsg::EmptyTrash => {
                 let Some(service) = self.service.clone() else {
@@ -1328,11 +1481,27 @@ impl TelegramDriveState {
                         self.enqueue_uploads(vec![p])
                     }
                     TelegramInlineDialog::ConfirmDelete { entry_id, .. } => {
+                        self.selected_ids.remove(&entry_id);
                         self.sync_status = TelegramSyncStatus::Saving;
                         Task::perform(
                             async move {
                                 service
                                     .delete_permanently(&entry_id)
+                                    .await
+                                    .map_err(|e| e.to_string())
+                            },
+                            TelegramDriveMsg::CatalogUpdated,
+                        )
+                    }
+                    TelegramInlineDialog::ConfirmDeleteMany { entry_ids } => {
+                        for id in &entry_ids {
+                            self.selected_ids.remove(id);
+                        }
+                        self.sync_status = TelegramSyncStatus::Saving;
+                        Task::perform(
+                            async move {
+                                service
+                                    .delete_permanently_many(&entry_ids)
                                     .await
                                     .map_err(|e| e.to_string())
                             },
@@ -1350,13 +1519,347 @@ impl TelegramDriveState {
                     cancel.cancel();
                 }
                 self.upload_queue.clear();
+                self.download_queue.clear();
                 self.upload_batch_sent_in_run = 0;
+                self.upload_batch_last_flush = None;
                 self.flush_unsaved_upload_batch_if_needed()
             }
             TelegramDriveMsg::DismissNotice => {
                 self.notice = None;
                 self.error_banner = None;
                 Task::none()
+            }
+
+            // Seleção múltipla, caixa de arraste (marquee), área de transferência e ações em lote
+            TelegramDriveMsg::ContentScrolled(y) => {
+                self.scroll_y = y.max(0.0);
+                Task::none()
+            }
+            TelegramDriveMsg::EntryClicked {
+                entry_id,
+                ctrl,
+                shift,
+            } => {
+                let now = std::time::Instant::now();
+                let is_double_click = !ctrl
+                    && !shift
+                    && self.last_click.as_ref().is_some_and(|(prev_id, prev_at)| {
+                        prev_id == &entry_id && now.duration_since(*prev_at).as_millis() <= 420
+                    });
+
+                if is_double_click {
+                    self.last_click = None;
+                    if let Some(entry) = self
+                        .catalog
+                        .entries
+                        .iter()
+                        .find(|e| e.id == entry_id)
+                        .cloned()
+                    {
+                        if entry.is_folder() {
+                            return self.update(
+                                TelegramDriveMsg::OpenFolder(entry.full_cloud_path()),
+                                default_download_dir,
+                            );
+                        }
+                        if !entry.trashed {
+                            return self.start_download(entry_id, default_download_dir, true);
+                        }
+                    }
+                    return Task::none();
+                }
+
+                self.last_click = Some((entry_id.clone(), now));
+
+                if shift {
+                    let visible = self.visible_entries();
+                    let anchor_idx = self
+                        .selection_anchor
+                        .as_deref()
+                        .and_then(|aid| visible.iter().position(|e| e.id == aid));
+                    let target_idx = visible.iter().position(|e| e.id == entry_id);
+                    if let (Some(a), Some(b)) = (anchor_idx, target_idx) {
+                        if !ctrl {
+                            self.selected_ids.clear();
+                        }
+                        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                        for entry in &visible[lo..=hi] {
+                            self.selected_ids.insert(entry.id.clone());
+                        }
+                    } else {
+                        self.selected_ids.insert(entry_id.clone());
+                        self.selection_anchor = Some(entry_id);
+                    }
+                } else if ctrl {
+                    if !self.selected_ids.remove(&entry_id) {
+                        self.selected_ids.insert(entry_id.clone());
+                    }
+                    self.selection_anchor = Some(entry_id);
+                } else {
+                    self.selected_ids.clear();
+                    self.selected_ids.insert(entry_id.clone());
+                    self.selection_anchor = Some(entry_id);
+                }
+                Task::none()
+            }
+            TelegramDriveMsg::MarqueeSelect {
+                rect_x,
+                rect_y,
+                rect_w,
+                rect_h,
+                viewport_width,
+                additive,
+                is_initial,
+            } => {
+                if is_initial {
+                    self.marquee_base_selection = if additive {
+                        self.selected_ids.clone()
+                    } else {
+                        HashSet::new()
+                    };
+                }
+                let visible = self.visible_entries();
+                let hits = if self.grid_mode {
+                    telegram_grid_marquee_hits(
+                        &visible,
+                        rect_x,
+                        rect_y,
+                        rect_w,
+                        rect_h,
+                        viewport_width,
+                    )
+                } else {
+                    telegram_list_marquee_hits(&visible, rect_y, rect_h)
+                };
+                self.selected_ids = self.marquee_base_selection.clone();
+                for id in hits {
+                    self.selected_ids.insert(id);
+                }
+                Task::none()
+            }
+            TelegramDriveMsg::MarqueeFinished => {
+                self.marquee_base_selection.clear();
+                Task::none()
+            }
+            TelegramDriveMsg::ClearSelection => {
+                self.selected_ids.clear();
+                self.selection_anchor = None;
+                self.last_click = None;
+                Task::none()
+            }
+            TelegramDriveMsg::SelectAll => {
+                if self.section == TelegramSection::Backups {
+                    return Task::none();
+                }
+                let visible = self.visible_entries();
+                self.selected_ids = visible.into_iter().map(|e| e.id).collect();
+                Task::none()
+            }
+            TelegramDriveMsg::CopySelected => {
+                let ids = self.ordered_selected_ids();
+                if ids.is_empty() {
+                    return Task::none();
+                }
+                let count = ids.len();
+                self.clipboard = Some(TelegramClipboard {
+                    mode: TelegramClipboardMode::Copy,
+                    entry_ids: ids,
+                });
+                self.notice = Some(if count == 1 {
+                    "1 item copiado no Telegram Drive — abra a pasta destino e clique em Colar (Ctrl+V)."
+                        .to_owned()
+                } else {
+                    format!(
+                        "{count} itens copiados no Telegram Drive — abra a pasta destino e clique em Colar (Ctrl+V)."
+                    )
+                });
+                self.error_banner = None;
+                Task::none()
+            }
+            TelegramDriveMsg::CutSelected => {
+                let ids = self.ordered_selected_ids();
+                if ids.is_empty() {
+                    return Task::none();
+                }
+                let count = ids.len();
+                self.clipboard = Some(TelegramClipboard {
+                    mode: TelegramClipboardMode::Cut,
+                    entry_ids: ids,
+                });
+                self.notice = Some(if count == 1 {
+                    "1 item recortado no Telegram Drive — abra a pasta destino e clique em Colar (Ctrl+V)."
+                        .to_owned()
+                } else {
+                    format!(
+                        "{count} itens recortados no Telegram Drive — abra a pasta destino e clique em Colar (Ctrl+V)."
+                    )
+                });
+                self.error_banner = None;
+                Task::none()
+            }
+            TelegramDriveMsg::PasteTelegramClipboard => {
+                let Some(cb) = self.clipboard.clone() else {
+                    return Task::none();
+                };
+                if cb.entry_ids.is_empty() {
+                    self.clipboard = None;
+                    return Task::none();
+                }
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                let dest_folder = if self.section == TelegramSection::MyDrive {
+                    self.current_folder.clone()
+                } else {
+                    "/".to_owned()
+                };
+                let count = cb.entry_ids.len();
+                if cb.mode == TelegramClipboardMode::Cut {
+                    self.clipboard = None;
+                    self.selected_ids.clear();
+                    self.sync_status = TelegramSyncStatus::Saving;
+                    self.notice = Some(format!("Movendo {count} item(ns) para {dest_folder}..."));
+                    Task::perform(
+                        async move {
+                            service
+                                .move_entries_to_folder(&cb.entry_ids, &dest_folder)
+                                .await
+                                .map_err(format_tg_error)
+                        },
+                        TelegramDriveMsg::CatalogUpdated,
+                    )
+                } else {
+                    self.sync_status = TelegramSyncStatus::Saving;
+                    self.notice = Some(format!("Copiando {count} item(ns) para {dest_folder}..."));
+                    Task::perform(
+                        async move {
+                            service
+                                .copy_entries_to_folder(&cb.entry_ids, &dest_folder)
+                                .await
+                                .map_err(format_tg_error)
+                        },
+                        TelegramDriveMsg::CatalogUpdated,
+                    )
+                }
+            }
+            TelegramDriveMsg::DownloadSelected => {
+                let file_ids: Vec<String> = self
+                    .visible_entries()
+                    .into_iter()
+                    .filter(|e| self.selected_ids.contains(&e.id) && !e.is_folder())
+                    .map(|e| e.id)
+                    .collect();
+                if file_ids.is_empty() {
+                    return Task::none();
+                }
+                for id in file_ids {
+                    self.download_queue.push((id, default_download_dir.clone()));
+                }
+                if self.active_transfer.is_some() {
+                    return Task::none();
+                }
+                if let Some((first_id, first_dir)) = self.download_queue.first().cloned() {
+                    self.download_queue.remove(0);
+                    return self.start_download(first_id, first_dir, false);
+                }
+                Task::none()
+            }
+            TelegramDriveMsg::TrashSelected => {
+                let ids = self.ordered_selected_ids();
+                if ids.is_empty() {
+                    return Task::none();
+                }
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                self.selected_ids.clear();
+                self.sync_status = TelegramSyncStatus::Saving;
+                Task::perform(
+                    async move {
+                        service
+                            .move_to_trash_many(&ids)
+                            .await
+                            .map_err(format_tg_error)
+                    },
+                    TelegramDriveMsg::CatalogUpdated,
+                )
+            }
+            TelegramDriveMsg::RestoreSelected => {
+                let ids = self.ordered_selected_ids();
+                if ids.is_empty() {
+                    return Task::none();
+                }
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                self.selected_ids.clear();
+                self.sync_status = TelegramSyncStatus::Saving;
+                Task::perform(
+                    async move {
+                        service
+                            .restore_from_trash_many(&ids)
+                            .await
+                            .map_err(format_tg_error)
+                    },
+                    TelegramDriveMsg::CatalogUpdated,
+                )
+            }
+            TelegramDriveMsg::RequestDeleteSelectedPermanent => {
+                let ids = self.ordered_selected_ids();
+                if ids.is_empty() {
+                    return Task::none();
+                }
+                if ids.len() == 1
+                    && let Some(entry) = self.catalog.entries.iter().find(|e| e.id == ids[0])
+                {
+                    self.inline_dialog = Some(TelegramInlineDialog::ConfirmDelete {
+                        entry_id: entry.id.clone(),
+                        name: entry.name.clone(),
+                    });
+                } else {
+                    self.inline_dialog =
+                        Some(TelegramInlineDialog::ConfirmDeleteMany { entry_ids: ids });
+                }
+                Task::none()
+            }
+            TelegramDriveMsg::SetStarSelected(starred) => {
+                let ids = self.ordered_selected_ids();
+                if ids.is_empty() {
+                    return Task::none();
+                }
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                self.sync_status = TelegramSyncStatus::Saving;
+                Task::perform(
+                    async move {
+                        service
+                            .set_starred_many(&ids, starred)
+                            .await
+                            .map_err(format_tg_error)
+                    },
+                    TelegramDriveMsg::CatalogUpdated,
+                )
+            }
+            TelegramDriveMsg::SetArchiveSelected(archived) => {
+                let ids = self.ordered_selected_ids();
+                if ids.is_empty() {
+                    return Task::none();
+                }
+                let Some(service) = self.service.clone() else {
+                    return Task::none();
+                };
+                self.selected_ids.clear();
+                self.sync_status = TelegramSyncStatus::Saving;
+                Task::perform(
+                    async move {
+                        service
+                            .set_archived_many(&ids, archived)
+                            .await
+                            .map_err(format_tg_error)
+                    },
+                    TelegramDriveMsg::CatalogUpdated,
+                )
             }
             TelegramDriveMsg::ToggleE2eePanel => {
                 self.e2ee_panel_open = !self.e2ee_panel_open;
@@ -2145,5 +2648,96 @@ fn pick_folder_native_os() -> Option<PathBuf> {
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         None
+    }
+}
+
+/// Calcula quais itens da grade do Telegram Drive intersectam o retângulo de seleção em caixa (marquee).
+pub fn telegram_grid_marquee_hits(
+    entries: &[CloudEntry],
+    rect_x: f32,
+    rect_y: f32,
+    rect_w: f32,
+    rect_h: f32,
+    viewport_width: f32,
+) -> Vec<String> {
+    if entries.is_empty() || rect_w <= 0.0 || rect_h <= 0.0 {
+        return Vec::new();
+    }
+    let cols = ((viewport_width + TG_GRID_COL_GAP) / (TG_GRID_CARD_W + TG_GRID_COL_GAP))
+        .floor()
+        .max(1.0) as usize;
+    let r_x1 = rect_x + rect_w;
+    let r_y1 = rect_y + rect_h;
+    let mut hits = Vec::new();
+
+    for (idx, entry) in entries.iter().enumerate() {
+        let row = idx / cols;
+        let col = idx % cols;
+        let x0 = col as f32 * (TG_GRID_CARD_W + TG_GRID_COL_GAP);
+        let y0 = TG_GRID_HEADER_H + row as f32 * (TG_GRID_CARD_H + TG_GRID_ROW_GAP);
+        let x1 = x0 + TG_GRID_CARD_W;
+        let y1 = y0 + TG_GRID_CARD_H;
+        if rect_x < x1 && r_x1 > x0 && rect_y < y1 && r_y1 > y0 {
+            hits.push(entry.id.clone());
+        }
+    }
+    hits
+}
+
+/// Calcula quais itens da lista do Telegram Drive intersectam a faixa vertical do marquee.
+pub fn telegram_list_marquee_hits(entries: &[CloudEntry], rect_y: f32, rect_h: f32) -> Vec<String> {
+    if entries.is_empty() || rect_h <= 0.0 {
+        return Vec::new();
+    }
+    let r_y1 = rect_y + rect_h;
+    let mut hits = Vec::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        let y0 = idx as f32 * (TG_LIST_ROW_H + TG_LIST_ROW_GAP);
+        let y1 = y0 + TG_LIST_ROW_H;
+        if rect_y < y1 && r_y1 > y0 {
+            hits.push(entry.id.clone());
+        }
+    }
+    hits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fm_telegram::CloudEntryKind;
+
+    fn sample_entry(id: &str) -> CloudEntry {
+        CloudEntry {
+            id: id.to_owned(),
+            name: format!("{id}.jpg"),
+            folder_path: "/".to_owned(),
+            kind: CloudEntryKind::File,
+            size_bytes: 1024,
+            mime: "image/jpeg".to_owned(),
+            message_id: 1,
+            segments: Vec::new(),
+            sha256: None,
+            enc: None,
+            uploaded_at: 1,
+            last_opened_at: None,
+            starred: false,
+            archived: false,
+            trashed: false,
+            trashed_at: None,
+        }
+    }
+
+    #[test]
+    fn telegram_marquee_hits_select_expected_cards_and_rows() {
+        let entries: Vec<CloudEntry> = (0..6).map(|i| sample_entry(&format!("e{i}"))).collect();
+        // Largura 700px comporta 3 colunas: col0 [0..220], col1 [234..454], col2 [468..688]
+        let grid_hits = telegram_grid_marquee_hits(&entries, 10.0, 40.0, 440.0, 100.0, 700.0);
+        assert_eq!(grid_hits, vec!["e0".to_owned(), "e1".to_owned()]);
+
+        let list_hits = telegram_list_marquee_hits(&entries, 50.0, 90.0);
+        assert_eq!(
+            list_hits,
+            vec!["e1".to_owned(), "e2".to_owned(), "e3".to_owned()]
+        );
     }
 }

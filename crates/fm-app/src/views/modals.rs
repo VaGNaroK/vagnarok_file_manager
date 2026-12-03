@@ -15,13 +15,14 @@ use iced::widget::{
 };
 use iced::{Background, Border, Color, Element, Length, Padding, border::Radius, mouse, window};
 use lucide_icons::iced::{
-    icon_arrow_left, icon_arrow_up_from_line, icon_check, icon_check_square, icon_chevron_right,
-    icon_clipboard_copy, icon_clipboard_paste, icon_copy, icon_disc_3, icon_external_link,
-    icon_eye, icon_file_archive, icon_file_plus, icon_file_text, icon_filter, icon_folder,
-    icon_folder_plus, icon_hard_drive, icon_image, icon_info, icon_link_2, icon_lock, icon_monitor,
-    icon_pencil, icon_plug, icon_plus, icon_power, icon_rotate_ccw, icon_scissors, icon_search,
-    icon_send, icon_settings, icon_shield_alert, icon_shield_check, icon_sliders_horizontal,
-    icon_star_off, icon_terminal, icon_trash_2, icon_x,
+    icon_archive, icon_arrow_left, icon_arrow_up_from_line, icon_check, icon_check_square,
+    icon_chevron_right, icon_clipboard_copy, icon_clipboard_paste, icon_clock, icon_copy,
+    icon_disc_3, icon_download, icon_external_link, icon_eye, icon_file_archive, icon_file_plus,
+    icon_file_text, icon_filter, icon_folder, icon_folder_plus, icon_hard_drive, icon_image,
+    icon_info, icon_link_2, icon_lock, icon_monitor, icon_pencil, icon_plug, icon_plus, icon_power,
+    icon_refresh_cw, icon_rotate_ccw, icon_scissors, icon_search, icon_send, icon_settings,
+    icon_shield_alert, icon_shield_check, icon_sliders_horizontal, icon_star, icon_star_off,
+    icon_terminal, icon_trash_2, icon_upload, icon_x,
 };
 
 use crate::app::{
@@ -33,6 +34,7 @@ use crate::app::{
 use crate::archive_jobs::ArchiveUiMsg;
 use crate::disk_analyzer::DiskAnalyzerMsg;
 use crate::duplicate_finder::DuplicateFinderMsg;
+use crate::telegram_drive::{TelegramClipboardMode, TelegramDriveMsg};
 use crate::views::{
     floating_window_at, modal_overlay_backdrop, render_entry_icon, sanitize_single_line,
     with_tooltip, wrap_text_input_context_menu,
@@ -4003,7 +4005,10 @@ pub fn context_menu_overlay<'a>(
             posix_mode: Some(_),
             ..
         } => 278.0_f32,
-        ContextMenuKind::Entry { is_dir: true, .. } | ContextMenuKind::Background => 256.0_f32,
+        ContextMenuKind::Entry { is_dir: true, .. }
+        | ContextMenuKind::Background
+        | ContextMenuKind::TelegramEntry { .. }
+        | ContextMenuKind::TelegramBackground => 256.0_f32,
         _ => 236.0_f32,
     };
     let mut max_label_chars: usize = 0;
@@ -5052,6 +5057,315 @@ pub fn context_menu_overlay<'a>(
                 ));
             }
         }
+        ContextMenuKind::TelegramEntry { entry_id } => {
+            let tg = &app.telegram_drive;
+            let sel_ids = tg.ordered_selected_ids();
+            let sel_count = sel_ids.len().max(1);
+            let multi = sel_count > 1;
+            let in_trash = tg.section == fm_telegram::TelegramSection::Trash;
+            let entry_opt = tg.catalog.entries.iter().find(|e| e.id == *entry_id);
+
+            if let Some(entry) = entry_opt {
+                let is_folder = entry.is_folder();
+                let count_suffix = if multi {
+                    format!(" ({sel_count})")
+                } else {
+                    String::new()
+                };
+
+                if in_trash {
+                    items = items
+                        .push(ctx_item_owned(
+                            icon_rotate_ccw()
+                                .size(14)
+                                .color(palette.accent_primary)
+                                .into(),
+                            format!("{}{count_suffix}", strings.tg_restore),
+                            palette.text_primary,
+                            Message::Telegram(TelegramDriveMsg::RestoreSelected),
+                            palette,
+                        ))
+                        .push(ctx_divider(palette))
+                        .push(ctx_item_owned(
+                            icon_trash_2().size(14).color(palette.status_error).into(),
+                            format!("{}{count_suffix}", strings.delete_permanent),
+                            palette.status_error,
+                            Message::Telegram(TelegramDriveMsg::RequestDeleteSelectedPermanent),
+                            palette,
+                        ));
+                } else {
+                    if !multi {
+                        let open_msg = if is_folder {
+                            Message::Telegram(TelegramDriveMsg::OpenFolder(entry.full_cloud_path()))
+                        } else {
+                            Message::Telegram(TelegramDriveMsg::OpenEntry(entry.id.clone()))
+                        };
+                        items = items.push(ctx_item(
+                            icon_external_link()
+                                .size(14)
+                                .color(palette.accent_primary)
+                                .into(),
+                            strings.open_item,
+                            palette.text_primary,
+                            open_msg,
+                            palette,
+                        ));
+                    }
+
+                    let has_downloadable = if multi {
+                        tg.visible_entries()
+                            .iter()
+                            .any(|e| tg.selected_ids.contains(&e.id) && !e.is_folder())
+                    } else {
+                        !is_folder
+                    };
+                    if has_downloadable {
+                        items = items.push(ctx_item_owned(
+                            icon_download()
+                                .size(14)
+                                .color(palette.accent_primary)
+                                .into(),
+                            format!("{}{count_suffix}", strings.tg_download),
+                            palette.text_primary,
+                            if multi {
+                                Message::Telegram(TelegramDriveMsg::DownloadSelected)
+                            } else {
+                                Message::Telegram(TelegramDriveMsg::DownloadEntry(entry.id.clone()))
+                            },
+                            palette,
+                        ));
+                    }
+
+                    items = items
+                        .push(ctx_divider(palette))
+                        .push(ctx_item_owned(
+                            icon_copy().size(14).color(palette.text_secondary).into(),
+                            format!("{}{count_suffix}", strings.copy),
+                            palette.text_primary,
+                            Message::Telegram(TelegramDriveMsg::CopySelected),
+                            palette,
+                        ))
+                        .push(ctx_item_owned(
+                            icon_scissors()
+                                .size(14)
+                                .color(palette.text_secondary)
+                                .into(),
+                            format!("{}{count_suffix}", strings.cut),
+                            palette.text_primary,
+                            Message::Telegram(TelegramDriveMsg::CutSelected),
+                            palette,
+                        ));
+
+                    if let Some(cb) = &tg.clipboard
+                        && !cb.entry_ids.is_empty()
+                    {
+                        let paste_label = match cb.mode {
+                            TelegramClipboardMode::Copy => {
+                                format!("{} ({})", strings.paste, cb.entry_ids.len())
+                            }
+                            TelegramClipboardMode::Cut => {
+                                format!("Mover aqui ({})", cb.entry_ids.len())
+                            }
+                        };
+                        items = items.push(ctx_item_owned(
+                            icon_clipboard_paste()
+                                .size(14)
+                                .color(palette.accent_primary)
+                                .into(),
+                            paste_label,
+                            palette.text_primary,
+                            Message::Telegram(TelegramDriveMsg::PasteTelegramClipboard),
+                            palette,
+                        ));
+                    }
+
+                    items = items.push(ctx_divider(palette));
+
+                    if !multi {
+                        items = items.push(ctx_item(
+                            icon_pencil().size(14).color(palette.text_secondary).into(),
+                            strings.rename,
+                            palette.text_primary,
+                            Message::Telegram(TelegramDriveMsg::OpenRenameDialog(
+                                entry.id.clone(),
+                                entry.name.clone(),
+                            )),
+                            palette,
+                        ));
+                    }
+
+                    let all_starred = if multi {
+                        tg.visible_entries()
+                            .iter()
+                            .filter(|e| tg.selected_ids.contains(&e.id))
+                            .all(|e| e.starred)
+                    } else {
+                        entry.starred
+                    };
+                    items = items.push(ctx_item_owned(
+                        if all_starred {
+                            icon_star_off()
+                                .size(14)
+                                .color(palette.text_secondary)
+                                .into()
+                        } else {
+                            icon_star()
+                                .size(14)
+                                .color(Color::from_rgb8(0xF5, 0x9E, 0x0B))
+                                .into()
+                        },
+                        if all_starred {
+                            format!("Remover estrela{count_suffix}")
+                        } else {
+                            format!("Favoritar com estrela{count_suffix}")
+                        },
+                        palette.text_primary,
+                        Message::Telegram(TelegramDriveMsg::SetStarSelected(!all_starred)),
+                        palette,
+                    ));
+
+                    let all_archived = if multi {
+                        tg.visible_entries()
+                            .iter()
+                            .filter(|e| tg.selected_ids.contains(&e.id))
+                            .all(|e| e.archived)
+                    } else {
+                        entry.archived
+                    };
+                    items = items.push(ctx_item_owned(
+                        icon_archive().size(14).color(palette.text_secondary).into(),
+                        if all_archived {
+                            format!("{}{count_suffix}", strings.tg_unarchive)
+                        } else {
+                            format!("{}{count_suffix}", strings.tg_archive)
+                        },
+                        palette.text_primary,
+                        Message::Telegram(TelegramDriveMsg::SetArchiveSelected(!all_archived)),
+                        palette,
+                    ));
+
+                    if !multi && !is_folder && entry.folder_path.starts_with("/Backups") {
+                        items = items.push(ctx_item(
+                            icon_clock().size(14).color(palette.text_secondary).into(),
+                            "Versões anteriores",
+                            palette.text_primary,
+                            Message::Telegram(TelegramDriveMsg::InspectEntryVersions {
+                                entry_id: entry.id.clone(),
+                                entry_name: entry.name.clone(),
+                            }),
+                            palette,
+                        ));
+                    }
+
+                    items = items
+                        .push(ctx_divider(palette))
+                        .push(ctx_item_owned(
+                            icon_trash_2().size(14).color(palette.status_error).into(),
+                            format!("{}{count_suffix}", strings.move_to_trash),
+                            palette.status_error,
+                            Message::Telegram(TelegramDriveMsg::TrashSelected),
+                            palette,
+                        ))
+                        .push(ctx_item_owned(
+                            icon_trash_2().size(14).color(palette.status_error).into(),
+                            format!("{}{count_suffix}", strings.delete_permanent),
+                            palette.status_error,
+                            Message::Telegram(TelegramDriveMsg::RequestDeleteSelectedPermanent),
+                            palette,
+                        ));
+                }
+            }
+        }
+        ContextMenuKind::TelegramBackground => {
+            let tg = &app.telegram_drive;
+            let in_trash = tg.section == fm_telegram::TelegramSection::Trash;
+
+            if !in_trash {
+                items = items
+                    .push(ctx_item(
+                        icon_folder_plus()
+                            .size(14)
+                            .color(palette.accent_primary)
+                            .into(),
+                        strings.tg_new_folder,
+                        palette.text_primary,
+                        Message::Telegram(TelegramDriveMsg::OpenNewFolderDialog),
+                        palette,
+                    ))
+                    .push(ctx_item(
+                        icon_upload().size(14).color(palette.accent_primary).into(),
+                        strings.tg_upload_file,
+                        palette.text_primary,
+                        Message::Telegram(TelegramDriveMsg::PickLocalFileForUpload),
+                        palette,
+                    ));
+
+                if let Some(cb) = &tg.clipboard
+                    && !cb.entry_ids.is_empty()
+                {
+                    let paste_label = match cb.mode {
+                        TelegramClipboardMode::Copy => {
+                            format!("{} ({})", strings.paste, cb.entry_ids.len())
+                        }
+                        TelegramClipboardMode::Cut => {
+                            format!("Mover aqui ({})", cb.entry_ids.len())
+                        }
+                    };
+                    items = items.push(ctx_divider(palette)).push(ctx_item_owned(
+                        icon_clipboard_paste()
+                            .size(14)
+                            .color(palette.accent_primary)
+                            .into(),
+                        paste_label,
+                        palette.text_primary,
+                        Message::Telegram(TelegramDriveMsg::PasteTelegramClipboard),
+                        palette,
+                    ));
+                } else if has_clipboard {
+                    items = items.push(ctx_divider(palette)).push(ctx_item(
+                        icon_clipboard_paste()
+                            .size(14)
+                            .color(palette.accent_primary)
+                            .into(),
+                        strings.paste,
+                        palette.text_primary,
+                        Message::PasteClipboard,
+                        palette,
+                    ));
+                }
+            } else if tg.catalog.trashed_count() > 0 {
+                items = items.push(ctx_item(
+                    icon_trash_2().size(14).color(palette.status_error).into(),
+                    strings.empty_trash,
+                    palette.status_error,
+                    Message::Telegram(TelegramDriveMsg::EmptyTrash),
+                    palette,
+                ));
+            }
+
+            items = items
+                .push(ctx_divider(palette))
+                .push(ctx_item(
+                    icon_check_square()
+                        .size(14)
+                        .color(palette.text_secondary)
+                        .into(),
+                    strings.select_all,
+                    palette.text_primary,
+                    Message::Telegram(TelegramDriveMsg::SelectAll),
+                    palette,
+                ))
+                .push(ctx_item(
+                    icon_refresh_cw()
+                        .size(14)
+                        .color(palette.text_secondary)
+                        .into(),
+                    strings.tg_refresh,
+                    palette.text_primary,
+                    Message::Telegram(TelegramDriveMsg::RefreshCatalog),
+                    palette,
+                ));
+        }
     }
 
     let root_extra = if show_open_as_root { 30.0 } else { 0.0 };
@@ -5164,6 +5478,26 @@ pub fn context_menu_overlay<'a>(
             }
         }
         ContextMenuKind::Background => 326.0 + clipboard_extra + root_extra + undo_extra,
+        ContextMenuKind::TelegramEntry { .. } => {
+            if app.telegram_drive.section == fm_telegram::TelegramSection::Trash {
+                86.0
+            } else {
+                let paste_extra = if app.telegram_drive.clipboard.is_some() {
+                    30.0
+                } else {
+                    0.0
+                };
+                320.0 + paste_extra
+            }
+        }
+        ContextMenuKind::TelegramBackground => {
+            let tg_paste = if app.telegram_drive.clipboard.is_some() || has_clipboard {
+                38.0
+            } else {
+                0.0
+            };
+            156.0 + tg_paste
+        }
         ContextMenuKind::FilterMenu => 128.0,
         ContextMenuKind::LanguageMenu => 246.0,
         ContextMenuKind::PreferencesMenu => 84.0,

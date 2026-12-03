@@ -1938,9 +1938,362 @@ impl TelegramDriveService {
             })
             .await?;
         if !msg_ids.is_empty() {
-            let _ = client.delete_messages(channel.peer_ref(), &msg_ids).await;
+            for (idx, chunk) in msg_ids.chunks(100).enumerate() {
+                if idx > 0 {
+                    tokio::time::sleep(Duration::from_millis(
+                        CHUNK_SEND_DELAY_MS + flood_jitter_ms(),
+                    ))
+                    .await;
+                }
+                let _ = client.delete_messages(channel.peer_ref(), chunk).await;
+            }
         }
         Ok(catalog)
+    }
+
+    /// Define estrela em lote para múltiplos itens em **1 única** gravação do manifesto remoto.
+    pub async fn set_starred_many(
+        &self,
+        entry_ids: &[String],
+        starred: bool,
+    ) -> Result<CloudCatalog, TelegramError> {
+        let id_set: std::collections::HashSet<String> = entry_ids.iter().cloned().collect();
+        if id_set.is_empty() {
+            return self.current_catalog_snapshot().await;
+        }
+        self.mutate_and_save_catalog(move |cat| {
+            for entry in &mut cat.entries {
+                if id_set.contains(&entry.id) {
+                    entry.starred = starred;
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Arquiva ou desarquiva múltiplos itens em **1 única** gravação do manifesto remoto.
+    pub async fn set_archived_many(
+        &self,
+        entry_ids: &[String],
+        archived: bool,
+    ) -> Result<CloudCatalog, TelegramError> {
+        let id_set: std::collections::HashSet<String> = entry_ids.iter().cloned().collect();
+        if id_set.is_empty() {
+            return self.current_catalog_snapshot().await;
+        }
+        self.mutate_and_save_catalog(move |cat| {
+            for entry in &mut cat.entries {
+                if id_set.contains(&entry.id) {
+                    entry.archived = archived;
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Move múltiplos itens (e descendentes de pastas selecionadas) para a Lixeira em **1 único** salvamento.
+    pub async fn move_to_trash_many(
+        &self,
+        entry_ids: &[String],
+    ) -> Result<CloudCatalog, TelegramError> {
+        let id_set: std::collections::HashSet<String> = entry_ids.iter().cloned().collect();
+        if id_set.is_empty() {
+            return self.current_catalog_snapshot().await;
+        }
+        let now = chrono::Utc::now().timestamp();
+        self.mutate_and_save_catalog(move |cat| {
+            let folder_paths: Vec<String> = cat
+                .entries
+                .iter()
+                .filter(|e| id_set.contains(&e.id) && e.is_folder())
+                .map(CloudEntry::full_cloud_path)
+                .collect();
+            for entry in &mut cat.entries {
+                let inside_folder = folder_paths.iter().any(|fp| {
+                    entry.folder_path == *fp
+                        || entry
+                            .folder_path
+                            .strip_prefix(fp.as_str())
+                            .is_some_and(|rest| rest.starts_with('/'))
+                });
+                if id_set.contains(&entry.id) || inside_folder {
+                    entry.trashed = true;
+                    entry.trashed_at = Some(now);
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Restaura múltiplos itens da Lixeira em **1 único** salvamento do manifesto.
+    pub async fn restore_from_trash_many(
+        &self,
+        entry_ids: &[String],
+    ) -> Result<CloudCatalog, TelegramError> {
+        let id_set: std::collections::HashSet<String> = entry_ids.iter().cloned().collect();
+        if id_set.is_empty() {
+            return self.current_catalog_snapshot().await;
+        }
+        self.mutate_and_save_catalog(move |cat| {
+            let folder_paths: Vec<String> = cat
+                .entries
+                .iter()
+                .filter(|e| id_set.contains(&e.id) && e.is_folder())
+                .map(CloudEntry::full_cloud_path)
+                .collect();
+            for entry in &mut cat.entries {
+                let inside_folder = folder_paths.iter().any(|fp| {
+                    entry.folder_path == *fp
+                        || entry
+                            .folder_path
+                            .strip_prefix(fp.as_str())
+                            .is_some_and(|rest| rest.starts_with('/'))
+                });
+                if id_set.contains(&entry.id) || inside_folder {
+                    entry.trashed = false;
+                    entry.trashed_at = None;
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Remove permanentemente múltiplos itens (e descendentes de pastas selecionadas) em **1 único**
+    /// salvamento do manifesto + remoção em lotes de 100 mensagens no canal.
+    pub async fn delete_permanently_many(
+        &self,
+        entry_ids: &[String],
+    ) -> Result<CloudCatalog, TelegramError> {
+        let id_set: std::collections::HashSet<String> = entry_ids.iter().cloned().collect();
+        if id_set.is_empty() {
+            return self.current_catalog_snapshot().await;
+        }
+        let (client, channel, _, _) = self.require_ready_handles().await?;
+        let mut msg_ids_to_delete: Vec<i32> = Vec::new();
+
+        let catalog = self
+            .mutate_and_save_catalog(|cat| {
+                let folder_paths: Vec<String> = cat
+                    .entries
+                    .iter()
+                    .filter(|e| id_set.contains(&e.id) && e.is_folder())
+                    .map(CloudEntry::full_cloud_path)
+                    .collect();
+                cat.entries.retain(|entry| {
+                    let inside_folder = folder_paths.iter().any(|fp| {
+                        entry.folder_path == *fp
+                            || entry
+                                .folder_path
+                                .strip_prefix(fp.as_str())
+                                .is_some_and(|rest| rest.starts_with('/'))
+                    });
+                    if id_set.contains(&entry.id) || inside_folder {
+                        collect_entry_msg_ids(entry, &mut msg_ids_to_delete);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                Ok(())
+            })
+            .await?;
+
+        if !msg_ids_to_delete.is_empty() {
+            for (idx, chunk) in msg_ids_to_delete.chunks(100).enumerate() {
+                if idx > 0 {
+                    tokio::time::sleep(Duration::from_millis(
+                        CHUNK_SEND_DELAY_MS + flood_jitter_ms(),
+                    ))
+                    .await;
+                }
+                let _ = client.delete_messages(channel.peer_ref(), chunk).await;
+            }
+        }
+        Ok(catalog)
+    }
+
+    /// Move múltiplos arquivos/pastas para `dest_folder` (Recortar + Colar) em **1 único** salvamento,
+    /// sem reenviar nenhum byte.
+    pub async fn move_entries_to_folder(
+        &self,
+        entry_ids: &[String],
+        dest_folder: &str,
+    ) -> Result<CloudCatalog, TelegramError> {
+        if entry_ids.is_empty() {
+            return self.current_catalog_snapshot().await;
+        }
+        let norm_dest = normalize_cloud_folder_path(dest_folder);
+        let ids_owned = entry_ids.to_vec();
+        self.mutate_and_save_catalog(move |cat| {
+            apply_move_entries_to_catalog(cat, &ids_owned, &norm_dest)
+        })
+        .await
+    }
+
+    /// Copia múltiplos arquivos/pastas para `dest_folder` (Copiar + Colar) clonando mensagens no
+    /// próprio canal `Vagnarok Drive` (0 bytes reenviados) e gravando o manifesto **1 única** vez.
+    pub async fn copy_entries_to_folder(
+        &self,
+        entry_ids: &[String],
+        dest_folder: &str,
+    ) -> Result<CloudCatalog, TelegramError> {
+        if entry_ids.is_empty() {
+            return self.current_catalog_snapshot().await;
+        }
+        let (client, channel, _, _) = self.require_ready_handles().await?;
+        let norm_dest = normalize_cloud_folder_path(dest_folder);
+        let id_set: std::collections::HashSet<String> = entry_ids.iter().cloned().collect();
+
+        // Snapshot dos itens selecionados + descendentes (se houver pastas selecionadas).
+        let (top_items, all_snapshot) = {
+            let guard = self.inner.lock().await;
+            let remote = guard.remote.as_ref().ok_or(TelegramError::NotAuthorized)?;
+            let tops: Vec<CloudEntry> = remote
+                .catalog
+                .entries
+                .iter()
+                .filter(|e| !e.trashed && id_set.contains(&e.id))
+                .cloned()
+                .collect();
+            (tops, remote.catalog.entries.clone())
+        };
+        if top_items.is_empty() {
+            return self.current_catalog_snapshot().await;
+        }
+
+        // Planeja todas as entradas novas a criar (arquivos + subpastas) e coleta IDs de mensagens a clonar.
+        let mut planned_new: Vec<CloudEntry> = Vec::new();
+        let mut occupied_names_by_folder: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for existing in &all_snapshot {
+            if !existing.trashed {
+                occupied_names_by_folder
+                    .entry(existing.folder_path.clone())
+                    .or_default()
+                    .push(existing.name.clone());
+            }
+        }
+
+        let now = chrono::Utc::now().timestamp();
+        for item in &top_items {
+            if item.is_folder() {
+                let old_full = item.full_cloud_path();
+                if norm_dest == old_full
+                    || norm_dest
+                        .strip_prefix(old_full.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+                {
+                    return Err(TelegramError::Catalog(format!(
+                        "não é possível copiar a pasta '{}' para dentro dela mesma",
+                        item.name
+                    )));
+                }
+                let dest_names = occupied_names_by_folder
+                    .entry(norm_dest.clone())
+                    .or_default();
+                let new_folder_name = resolve_unique_cloud_name(&item.name, dest_names, true);
+                dest_names.push(new_folder_name.clone());
+                let new_full = join_cloud_path(&norm_dest, &new_folder_name);
+
+                let mut folder_clone = item.clone();
+                folder_clone.id = generate_entry_id();
+                folder_clone.name = new_folder_name;
+                folder_clone.folder_path = norm_dest.clone();
+                folder_clone.uploaded_at = now;
+                planned_new.push(folder_clone);
+
+                let old_prefix = format!("{old_full}/");
+                for child in &all_snapshot {
+                    if child.trashed {
+                        continue;
+                    }
+                    let new_child_folder = if child.folder_path == old_full {
+                        Some(new_full.clone())
+                    } else {
+                        child
+                            .folder_path
+                            .strip_prefix(&old_prefix)
+                            .map(|rest| format!("{new_full}/{rest}"))
+                    };
+                    if let Some(target_dir) = new_child_folder {
+                        let mut c = child.clone();
+                        c.id = generate_entry_id();
+                        c.folder_path = target_dir;
+                        c.uploaded_at = now;
+                        planned_new.push(c);
+                    }
+                }
+            } else {
+                let dest_names = occupied_names_by_folder
+                    .entry(norm_dest.clone())
+                    .or_default();
+                let new_name = resolve_unique_cloud_name(&item.name, dest_names, false);
+                dest_names.push(new_name.clone());
+
+                let mut file_clone = item.clone();
+                file_clone.id = generate_entry_id();
+                file_clone.name = new_name;
+                file_clone.folder_path = norm_dest.clone();
+                file_clone.uploaded_at = now;
+                planned_new.push(file_clone);
+            }
+        }
+
+        // Clona as mensagens reais no canal em lotes seguros (respeitando anti-flood).
+        let mut cloned_entries = Vec::with_capacity(planned_new.len());
+        let mut clone_rpc_count = 0usize;
+        for mut entry in planned_new {
+            if !entry.is_folder() {
+                let src_ids: Vec<i32> = if !entry.segments.is_empty() {
+                    entry.segments.iter().map(|s| s.message_id).collect()
+                } else if entry.message_id > 0 {
+                    vec![entry.message_id]
+                } else {
+                    Vec::new()
+                };
+                if !src_ids.is_empty() {
+                    if clone_rpc_count > 0 {
+                        let delay_ms = if clone_rpc_count.is_multiple_of(BATCH_BREATHER_EVERY) {
+                            BATCH_BREATHER_NORMAL_MS
+                        } else {
+                            INTRA_BATCH_PACING_NORMAL_MS
+                        };
+                        tokio::time::sleep(Duration::from_millis(delay_ms + flood_jitter_ms()))
+                            .await;
+                    }
+                    let cloned_ids = clone_channel_messages(&client, channel, &src_ids).await?;
+                    clone_rpc_count += 1;
+                    if let Some(&first_id) = cloned_ids.first() {
+                        entry.message_id = first_id;
+                    }
+                    if !entry.segments.is_empty() && cloned_ids.len() == entry.segments.len() {
+                        for (seg, &new_id) in entry.segments.iter_mut().zip(cloned_ids.iter()) {
+                            seg.message_id = new_id;
+                        }
+                    }
+                }
+            }
+            cloned_entries.push(entry);
+        }
+
+        self.mutate_and_save_catalog(move |cat| {
+            cat.entries.extend(cloned_entries);
+            Ok(())
+        })
+        .await
+    }
+
+    async fn current_catalog_snapshot(&self) -> Result<CloudCatalog, TelegramError> {
+        let guard = self.inner.lock().await;
+        Ok(guard
+            .remote
+            .as_ref()
+            .map(|r| r.catalog.clone())
+            .unwrap_or_default())
     }
 
     async fn mark_opened(&self, entry_id: &str) -> Result<(), TelegramError> {
@@ -2217,6 +2570,98 @@ async fn sleep_backup_cancellable(dur: std::time::Duration, cancel: &Cancellatio
     }
 }
 
+fn resolve_unique_cloud_name(desired: &str, existing_names: &[String], is_folder: bool) -> String {
+    let exists = |cand: &str| existing_names.iter().any(|n| n.eq_ignore_ascii_case(cand));
+    if !exists(desired) {
+        return desired.to_owned();
+    }
+    let (stem, ext) = if is_folder {
+        (desired, "")
+    } else if let Some((s, e)) = desired.rsplit_once('.')
+        && !s.is_empty()
+    {
+        (s, e)
+    } else {
+        (desired, "")
+    };
+    for idx in 1u32..=999 {
+        let suffix = if idx == 1 {
+            " (cópia)".to_owned()
+        } else {
+            format!(" (cópia {idx})")
+        };
+        let candidate = if ext.is_empty() {
+            format!("{stem}{suffix}")
+        } else {
+            format!("{stem}{suffix}.{ext}")
+        };
+        if !exists(&candidate) {
+            return candidate;
+        }
+    }
+    format!("{desired}_{}", generate_entry_id())
+}
+
+fn apply_move_entries_to_catalog(
+    cat: &mut CloudCatalog,
+    entry_ids: &[String],
+    norm_dest: &str,
+) -> Result<(), TelegramError> {
+    let id_set: std::collections::HashSet<&str> = entry_ids.iter().map(String::as_str).collect();
+    let indices: Vec<usize> = cat
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| !e.trashed && id_set.contains(e.id.as_str()))
+        .map(|(i, _)| i)
+        .collect();
+
+    for idx in indices {
+        let current_folder = cat.entries[idx].folder_path.clone();
+        if current_folder == norm_dest {
+            continue;
+        }
+        let is_folder = cat.entries[idx].is_folder();
+        let old_full = cat.entries[idx].full_cloud_path();
+        if is_folder
+            && (norm_dest == old_full
+                || norm_dest
+                    .strip_prefix(old_full.as_str())
+                    .is_some_and(|rest| rest.starts_with('/')))
+        {
+            return Err(TelegramError::Catalog(format!(
+                "não é possível mover a pasta '{}' para dentro dela mesma",
+                cat.entries[idx].name
+            )));
+        }
+        let existing_in_dest: Vec<String> = cat
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| *i != idx && !e.trashed && e.folder_path == norm_dest)
+            .map(|(_, e)| e.name.clone())
+            .collect();
+        let new_name =
+            resolve_unique_cloud_name(&cat.entries[idx].name, &existing_in_dest, is_folder);
+        let new_full = join_cloud_path(norm_dest, &new_name);
+
+        cat.entries[idx].name = new_name;
+        cat.entries[idx].folder_path = norm_dest.to_owned();
+
+        if is_folder {
+            let old_prefix = format!("{old_full}/");
+            for child in &mut cat.entries {
+                if child.folder_path == old_full {
+                    child.folder_path = new_full.clone();
+                } else if let Some(rest) = child.folder_path.strip_prefix(&old_prefix) {
+                    child.folder_path = format!("{new_full}/{rest}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn collect_entry_msg_ids(entry: &CloudEntry, out: &mut Vec<i32>) {
     if entry.message_id > 0 && !out.contains(&entry.message_id) {
         out.push(entry.message_id);
@@ -2275,5 +2720,64 @@ mod tests {
             Duration::from_secs(30),
             false
         ));
+    }
+
+    #[test]
+    fn resolves_unique_cloud_names_and_moves_folders_with_descendants() {
+        let names = vec!["foto.jpg".to_owned(), "foto (cópia).jpg".to_owned()];
+        assert_eq!(
+            resolve_unique_cloud_name("foto.jpg", &names, false),
+            "foto (cópia 2).jpg"
+        );
+        assert_eq!(
+            resolve_unique_cloud_name("nova.jpg", &names, false),
+            "nova.jpg"
+        );
+
+        let mut cat = CloudCatalog::default();
+        cat.entries.push(CloudEntry {
+            id: "f1".to_owned(),
+            name: "PastaA".to_owned(),
+            folder_path: "/".to_owned(),
+            kind: CloudEntryKind::Folder,
+            size_bytes: 0,
+            mime: "inode/directory".to_owned(),
+            message_id: 0,
+            segments: Vec::new(),
+            sha256: None,
+            enc: None,
+            uploaded_at: 1,
+            last_opened_at: None,
+            starred: false,
+            archived: false,
+            trashed: false,
+            trashed_at: None,
+        });
+        cat.entries.push(CloudEntry {
+            id: "c1".to_owned(),
+            name: "doc.txt".to_owned(),
+            folder_path: "/PastaA".to_owned(),
+            kind: CloudEntryKind::File,
+            size_bytes: 10,
+            mime: "text/plain".to_owned(),
+            message_id: 10,
+            segments: Vec::new(),
+            sha256: None,
+            enc: None,
+            uploaded_at: 1,
+            last_opened_at: None,
+            starred: false,
+            archived: false,
+            trashed: false,
+            trashed_at: None,
+        });
+
+        // Impede mover pasta para dentro dela mesma
+        assert!(apply_move_entries_to_catalog(&mut cat, &["f1".to_owned()], "/PastaA").is_err());
+
+        // Move pasta e atualiza caminho do filho
+        apply_move_entries_to_catalog(&mut cat, &["f1".to_owned()], "/Destino").expect("move ok");
+        assert_eq!(cat.entries[0].folder_path, "/Destino");
+        assert_eq!(cat.entries[1].folder_path, "/Destino/PastaA");
     }
 }

@@ -145,6 +145,10 @@ pub enum ContextMenuKind {
         is_disk_image: bool,
     },
     Background,
+    TelegramEntry {
+        entry_id: String,
+    },
+    TelegramBackground,
     NewMenu,
     FilterMenu,
     LanguageMenu,
@@ -914,6 +918,8 @@ pub enum Message {
         index: usize,
     },
     OpenCanvasContextMenu(SplitPane),
+    OpenTelegramEntryContextMenu(String),
+    OpenTelegramBackgroundContextMenu,
     CloseContextMenu,
     OpenTextInputContextMenu {
         window_id: window::Id,
@@ -2299,6 +2305,12 @@ impl App {
             }
             Message::SelectAll => {
                 self.context_menu = None;
+                if self
+                    .current_tab()
+                    .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path))
+                {
+                    return self.update(Message::Telegram(TelegramDriveMsg::SelectAll));
+                }
                 let mut single_entry = None;
                 if let Some(tab) = self.current_tab_mut() {
                     tab.selection.select_all(&tab.visible_entries);
@@ -3866,6 +3878,26 @@ impl App {
             }
             Message::OpenRenameDialog => {
                 self.context_menu = None;
+                if self
+                    .current_tab()
+                    .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path))
+                {
+                    let sel = self.telegram_drive.ordered_selected_ids();
+                    if sel.len() == 1
+                        && let Some(entry) = self
+                            .telegram_drive
+                            .catalog
+                            .entries
+                            .iter()
+                            .find(|e| e.id == sel[0])
+                    {
+                        return self.update(Message::Telegram(TelegramDriveMsg::OpenRenameDialog(
+                            entry.id.clone(),
+                            entry.name.clone(),
+                        )));
+                    }
+                    return Task::none();
+                }
                 let selected_count = self
                     .current_tab()
                     .map(|t| t.selection.selected_ids.len())
@@ -3908,13 +3940,15 @@ impl App {
             Message::DiskAnalyzer(msg) => crate::disk_analyzer::handle_disk_analyzer_msg(self, msg),
             Message::Telegram(msg) => {
                 // Em Split View (F3), qualquer interação do usuário dentro do painel do Telegram Drive
-                // ativa automaticamente esse painel (sem depender de clicar na barra de título do painel).
-                if is_user_interaction_telegram_msg(&msg)
-                    && let Some(tg_pane) = self.telegram_pane_in_split()
-                    && let Some(split) = &mut self.split_view
-                    && split.active_pane != tg_pane
-                {
-                    split.active_pane = tg_pane;
+                // ativa automaticamente esse painel e fecha menus de contexto abertos.
+                if is_user_interaction_telegram_msg(&msg) {
+                    self.context_menu = None;
+                    if let Some(tg_pane) = self.telegram_pane_in_split()
+                        && let Some(split) = &mut self.split_view
+                        && split.active_pane != tg_pane
+                    {
+                        split.active_pane = tg_pane;
+                    }
                 }
 
                 // Em Split View (F3), se o painel oposto ao Telegram Drive for uma pasta local real,
@@ -3976,6 +4010,23 @@ impl App {
             }
             Message::RequestDelete(permanent) => {
                 self.context_menu = None;
+                if self
+                    .current_tab()
+                    .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path))
+                {
+                    if self.telegram_drive.selected_ids.is_empty() {
+                        return Task::none();
+                    }
+                    let perm = permanent
+                        || self.telegram_drive.section == fm_telegram::TelegramSection::Trash;
+                    return if perm {
+                        self.update(Message::Telegram(
+                            TelegramDriveMsg::RequestDeleteSelectedPermanent,
+                        ))
+                    } else {
+                        self.update(Message::Telegram(TelegramDriveMsg::TrashSelected))
+                    };
+                }
                 let paths = self.selected_paths();
                 if paths.is_empty() {
                     return Task::none();
@@ -4018,6 +4069,13 @@ impl App {
             Message::SubmitDialog => self.execute_active_dialog(),
             Message::CopySelected => {
                 self.context_menu = None;
+                if self
+                    .current_tab()
+                    .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path))
+                {
+                    self.clipboard = None;
+                    return self.update(Message::Telegram(TelegramDriveMsg::CopySelected));
+                }
                 let paths = self.selected_paths();
                 if !paths.is_empty() {
                     self.clipboard = Some(ClipboardTransfer {
@@ -4029,6 +4087,13 @@ impl App {
             }
             Message::CutSelected => {
                 self.context_menu = None;
+                if self
+                    .current_tab()
+                    .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path))
+                {
+                    self.clipboard = None;
+                    return self.update(Message::Telegram(TelegramDriveMsg::CutSelected));
+                }
                 let paths = self.selected_paths();
                 if !paths.is_empty() {
                     self.clipboard = Some(ClipboardTransfer {
@@ -4517,6 +4582,32 @@ impl App {
                 self.focus_split_pane(pane);
                 self.context_menu = Some(ContextMenuState {
                     kind: ContextMenuKind::Background,
+                    position: self.cursor_position,
+                    send_to_open: false,
+                });
+                Task::none()
+            }
+            Message::OpenTelegramEntryContextMenu(entry_id) => {
+                self.breadcrumb_menu = None;
+                if let Some(tg_pane) = self.telegram_pane_in_split() {
+                    self.focus_split_pane(tg_pane);
+                }
+                self.telegram_drive
+                    .ensure_entry_selected_for_context_menu(&entry_id);
+                self.context_menu = Some(ContextMenuState {
+                    kind: ContextMenuKind::TelegramEntry { entry_id },
+                    position: self.cursor_position,
+                    send_to_open: false,
+                });
+                Task::none()
+            }
+            Message::OpenTelegramBackgroundContextMenu => {
+                self.breadcrumb_menu = None;
+                if let Some(tg_pane) = self.telegram_pane_in_split() {
+                    self.focus_split_pane(tg_pane);
+                }
+                self.context_menu = Some(ContextMenuState {
+                    kind: ContextMenuKind::TelegramBackground,
                     position: self.cursor_position,
                     send_to_open: false,
                 });
@@ -7993,13 +8084,16 @@ impl App {
     }
 
     fn start_clipboard_paste(&mut self) -> Task<Message> {
+        let on_telegram = self
+            .current_tab()
+            .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path));
+        if on_telegram && self.telegram_drive.clipboard.is_some() {
+            return self.update(Message::Telegram(TelegramDriveMsg::PasteTelegramClipboard));
+        }
         let Some(transfer) = self.clipboard.clone() else {
             return clipboard::read().map(Message::SystemClipboardPasteRead);
         };
-        if self
-            .current_tab()
-            .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path))
-        {
+        if on_telegram {
             self.clipboard = None;
             return self.update(Message::Telegram(TelegramDriveMsg::UploadLocalPaths(
                 transfer.paths,
@@ -9253,6 +9347,13 @@ impl App {
                     self.update(Message::CloseQuickLook)
                 } else {
                     self.clipboard = None;
+                    if self
+                        .current_tab()
+                        .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path))
+                    {
+                        self.telegram_drive.selected_ids.clear();
+                        self.telegram_drive.clipboard = None;
+                    }
                     self.clear_active_canvas_filters()
                 }
             }
@@ -10786,6 +10887,7 @@ fn is_user_interaction_telegram_msg(msg: &TelegramDriveMsg) -> bool {
             | TelegramDriveMsg::BackupWatchChecked { .. }
             | TelegramDriveMsg::EntryVersionsLoaded { .. }
             | TelegramDriveMsg::ThumbnailLoaded { .. }
+            | TelegramDriveMsg::ContentScrolled(_)
     )
 }
 
