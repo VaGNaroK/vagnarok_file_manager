@@ -56,6 +56,8 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Clicar nas seções laterais (`Meu Drive`, `Recentes`, `Com estrela`, `Arquivados`, `Lixeira` e `Backups`) agora dispara automaticamente uma atualização + reconciliação remota em segundo plano (`refresh_and_reconcile_catalog`) com debounce anti-flood de `5s`, respeitando transferências/backups ativos e cooldown do canal, mantendo o botão manual de atualizar (`↻`) no canto superior direito para forçar sincronização imediata a qualquer momento.
 
 ### Corrigido
+- **Padronização de cores do Analisador de Espaço em Disco ao tema do aplicativo**:
+  - Substituído o destaque laranja (`status_warning`) pelos tokens primários do tema (`accent_primary`, `accent_surface` e `accent_border`) na janela de scan (ícone circular, subtítulo *"Analisando"* e barra de progresso), no cabeçalho da tela de resultados, na pill minimizada do rodapé e no botão contextual *"Analisar espaço"* da barra de ações.
 - **Cores uniformes de ícones e rolagem limpa (sem barra visível) nos menus de contexto**:
   - Padronizados todos os ícones de ações normais nos menus de contexto (arquivos, pastas, barra lateral, unidades, fundo, submenu *Enviar para...*, Telegram Drive e campos de texto) para seguirem uniformemente o token temático `palette.text_secondary` (mantendo `palette.status_error` apenas nas ações destrutivas com texto vermelho).
   - Recalibrada a altura estimada e o limite vertical útil abaixo da origem do clique (`max_card_h`), envolvendo sempre o conteúdo do menu em um `scrollable` vertical com `Scrollbar::hidden()` para que, em janelas ou resoluções menores, o menu nunca corte itens fora da tela e possa ser rolado suavemente com a roda do mouse/touchpad sem exibir barra de rolagem visual.

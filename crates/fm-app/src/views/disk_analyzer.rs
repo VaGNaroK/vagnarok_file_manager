@@ -69,18 +69,15 @@ fn render_scanning_view<'a>(
 
     let header_drag = mouse_area(
         row![
-            container(icon_search().size(22).color(palette.status_warning))
+            container(icon_search().size(22).color(palette.accent_primary))
                 .width(Length::Fixed(52.0))
                 .height(Length::Fixed(52.0))
                 .align_x(Center)
                 .align_y(Center)
                 .style(move |_| container::Style {
-                    background: Some(Background::Color(Color {
-                        a: 0.14,
-                        ..palette.status_warning
-                    })),
+                    background: Some(Background::Color(palette.accent_surface)),
                     border: Border {
-                        color: palette.status_warning,
+                        color: palette.accent_primary,
                         width: 2.0,
                         radius: 26.0.into(),
                     },
@@ -90,7 +87,7 @@ fn render_scanning_view<'a>(
                 text(strings.disk_scan_eyebrow)
                     .size(12)
                     .font(FONT_UI_SEMIBOLD)
-                    .color(palette.status_warning),
+                    .color(palette.accent_primary),
                 text(strings.disk_scan_title)
                     .size(18)
                     .font(FONT_UI_SEMIBOLD)
@@ -146,7 +143,7 @@ fn render_scanning_view<'a>(
 
     let progress_strip = container(
         container(Space::new().width(Length::FillPortion(38)).height(5))
-            .style(move |_| styles::panel_surface(palette.status_warning, Color::TRANSPARENT, 3.0)),
+            .style(move |_| styles::panel_surface(palette.accent_primary, Color::TRANSPARENT, 3.0)),
     )
     .width(Length::Fill)
     .height(Length::Fixed(5.0))
@@ -319,14 +316,11 @@ fn render_results_view<'a>(
 
     let header_drag = mouse_area(
         row![
-            container(icon_pie_chart().size(16).color(palette.status_warning))
+            container(icon_pie_chart().size(16).color(palette.accent_primary))
                 .padding(7)
                 .style(move |_| styles::panel_surface(
-                    Color {
-                        a: 0.14,
-                        ..palette.status_warning
-                    },
-                    palette.status_warning,
+                    palette.accent_surface,
+                    palette.accent_border,
                     8.0
                 )),
             text(format!(
@@ -1006,7 +1000,7 @@ pub fn disk_analyzer_minimized_pill<'a>(
 
     button(
         row![
-            icon_hard_drive().size(13).color(palette.status_warning),
+            icon_hard_drive().size(13).color(palette.accent_primary),
             text(label)
                 .size(11)
                 .font(FONT_UI_SEMIBOLD)

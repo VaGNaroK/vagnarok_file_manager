@@ -1076,27 +1076,21 @@ fn action_bar<'a>(
         let analyze_btn = with_tooltip(
             button(
                 row![
-                    icon_pie_chart().size(13).color(palette.status_warning),
+                    icon_pie_chart().size(13).color(palette.accent_primary),
                     text(strings.analyze_space)
                         .size(12)
                         .font(FONT_UI_SEMIBOLD)
-                        .color(palette.status_warning),
+                        .color(palette.accent_primary),
                 ]
                 .spacing(5)
                 .align_y(Center),
             )
             .padding([6, 11])
             .style(move |_, _| button::Style {
-                background: Some(Background::Color(Color {
-                    a: 0.14,
-                    ..palette.status_warning
-                })),
-                text_color: palette.status_warning,
+                background: Some(Background::Color(palette.accent_surface)),
+                text_color: palette.accent_primary,
                 border: Border {
-                    color: Color {
-                        a: 0.45,
-                        ..palette.status_warning
-                    },
+                    color: palette.accent_border,
                     width: 1.0,
                     radius: 9999.0.into(),
                 },
