@@ -916,22 +916,32 @@ fn drive_main_panel<'a>(
     let marquee_enabled =
         app.context_menu.is_none() && app.active_dialog.is_none() && state.inline_dialog.is_none();
     // 1. Barra de pesquisa central + botões de sync e conta
-    let search_box = container(
-        row![
-            icon_search().size(15).color(palette.text_muted),
-            text_input(strings.tg_search_placeholder, &state.search_query)
-                .on_input(|v| Message::Telegram(TelegramDriveMsg::SearchChanged(v)))
-                .padding([6, 4])
-                .size(13)
-                .width(Length::Fill)
-                .style(borderless_input_style(palette)),
-        ]
-        .spacing(8)
-        .align_y(Center),
-    )
-    .padding([4, 14])
-    .width(Length::FillPortion(3))
-    .style(search_pill_style(palette));
+    let mut search_row = row![
+        icon_search().size(15).color(palette.text_muted),
+        text_input(strings.tg_search_placeholder, &state.search_query)
+            .id(crate::app::telegram_search_input_id())
+            .on_input(|v| Message::Telegram(TelegramDriveMsg::SearchChanged(v)))
+            .padding([6, 4])
+            .size(13)
+            .width(Length::Fill)
+            .style(borderless_input_style(palette)),
+    ]
+    .spacing(8)
+    .align_y(Center);
+    if !state.search_query.is_empty() {
+        search_row = search_row.push(
+            button(icon_x().size(13).color(palette.text_muted))
+                .padding([3, 5])
+                .style(styles::ghost_button(palette, 6.0))
+                .on_press(Message::Telegram(TelegramDriveMsg::SearchChanged(
+                    String::new(),
+                ))),
+        );
+    }
+    let search_box = container(search_row)
+        .padding([4, 14])
+        .width(Length::FillPortion(3))
+        .style(search_pill_style(palette));
 
     let sync_pill: Element<'a, Message> = match &state.sync_status {
         TelegramSyncStatus::Idle => Space::new().width(Length::Fixed(0.0)).into(),

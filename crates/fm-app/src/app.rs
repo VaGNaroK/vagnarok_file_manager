@@ -52,6 +52,10 @@ pub fn search_input_id() -> Id {
     Id::new("fm_search_input")
 }
 
+pub fn telegram_search_input_id() -> Id {
+    Id::new("fm_telegram_search_input")
+}
+
 pub fn deep_search_input_id() -> Id {
     Id::new("fm_deep_search_input")
 }
@@ -9402,7 +9406,14 @@ impl App {
                 self.update(Message::ToggleInspector)
             }
             keyboard::Key::Character("k") if modifiers.control() => {
-                operation::focus(search_input_id())
+                if self
+                    .current_tab()
+                    .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path))
+                {
+                    operation::focus(telegram_search_input_id())
+                } else {
+                    operation::focus(search_input_id())
+                }
             }
             keyboard::Key::Character("f") if modifiers.control() && modifiers.shift() => {
                 self.update(Message::OpenDeepSearch)
@@ -9455,8 +9466,30 @@ impl App {
                         .current_tab()
                         .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path))
                     {
+                        if self.telegram_drive.inline_dialog.is_some() {
+                            return self
+                                .update(Message::Telegram(TelegramDriveMsg::DismissInlineDialog));
+                        }
+                        if self.telegram_drive.version_history.is_some() {
+                            self.telegram_drive.version_history = None;
+                            return Task::none();
+                        }
+                        if self.telegram_drive.new_menu_open
+                            || self.telegram_drive.account_menu_open
+                        {
+                            self.telegram_drive.new_menu_open = false;
+                            self.telegram_drive.account_menu_open = false;
+                            return Task::none();
+                        }
                         self.telegram_drive.selected_ids.clear();
+                        self.telegram_drive.selection_anchor = None;
                         self.telegram_drive.clipboard = None;
+                        if !self.telegram_drive.search_query.is_empty() {
+                            self.telegram_drive.scroll_y = 0.0;
+                            return self.update(Message::Telegram(
+                                TelegramDriveMsg::SearchChanged(String::new()),
+                            ));
+                        }
                     }
                     self.clear_active_canvas_filters()
                 }

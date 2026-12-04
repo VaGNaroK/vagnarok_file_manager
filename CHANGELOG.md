@@ -54,6 +54,8 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Clicar nas seções laterais (`Meu Drive`, `Recentes`, `Com estrela`, `Arquivados`, `Lixeira` e `Backups`) agora dispara automaticamente uma atualização + reconciliação remota em segundo plano (`refresh_and_reconcile_catalog`) com debounce anti-flood de `5s`, respeitando transferências/backups ativos e cooldown do canal, mantendo o botão manual de atualizar (`↻`) no canto superior direito para forçar sincronização imediata a qualquer momento.
 
 ### Corrigido
+- **Atalho `Esc` e botão limpar na busca do Vagnarok Telegram Drive**:
+  - Pressionar `Esc` dentro do Telegram Drive (Linux e Windows) agora limpa o campo de busca (`search_query`), zera o scroll e restaura as miniaturas visíveis — além de fechar diálogos inline, histórico de versões e menus suspensos abertos —, com botão `×` inline para limpar a busca e suporte ao atalho `Ctrl+K` para focar o campo de pesquisa do Drive.
 - **Telegram Drive preso em "Carregando diretório..." ao abrir em nova aba**:
   - Corrigido o fluxo de `OpenInNewTab` (`open_tabs_at`), troca de abas (`TabSelect`), abertura de Dual-Pane (`F3`) e atualização (`F5`) para caminhos virtuais `telegram://`: agora disparam `activate_telegram_tab` (`TelegramDriveMsg::EnsureBootstrapped` / `RefreshCatalog`) em vez de consultar o `LocalFs`, definindo também o título correto da aba (`Telegram Drive`) desde a criação.
 
