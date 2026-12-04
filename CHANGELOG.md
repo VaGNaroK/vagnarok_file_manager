@@ -43,6 +43,10 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 
 ## [Não lançado]
 
+### Adicionado
+- **Sincronização automática ao alternar abas do Vagnarok Telegram Drive**:
+  - Clicar nas seções laterais (`Meu Drive`, `Recentes`, `Com estrela`, `Arquivados`, `Lixeira` e `Backups`) agora dispara automaticamente uma atualização + reconciliação remota em segundo plano (`refresh_and_reconcile_catalog`) com debounce anti-flood de `5s`, respeitando transferências/backups ativos e cooldown do canal, mantendo o botão manual de atualizar (`↻`) no canto superior direito para forçar sincronização imediata a qualquer momento.
+
 ### Alterado
 - **Blindagem completa de versionamento (Specs + `cut-release.sh` + CI/CD `preflight`)**:
   - Unificada a matriz canônica dos **7 arquivos versionados** em `specs/00-spec-index.md`, `specs/05-tech-stack-prototype.md` e `AGENTS.md` (`Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`, `README.md`, 1ª tag `<release>` no topo de `packaging/linux/dev.vagnarok.FileManager.metainfo.xml`, fallbacks `AppVersion`/`NumericVersion` em `packaging/windows/vagnarok.iss` e `assemblyIdentity version` em `crates/fm-app/vagnarok.manifest`).

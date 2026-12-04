@@ -53,6 +53,8 @@ pub const TG_GRID_HEADER_H: f32 = 28.0;
 pub const TG_LIST_HEADER_H: f32 = 30.0;
 pub const TG_LIST_ROW_H: f32 = 42.0;
 pub const TG_LIST_ROW_GAP: f32 = 4.0;
+/// Intervalo mínimo (debounce anti-flood) entre sincronizações automáticas ao alternar abas do Telegram Drive.
+pub const TG_SECTION_AUTO_SYNC_COOLDOWN_SECS: u64 = 5;
 
 /// Modo da área de transferência interna do Telegram Drive (`Copiar` vs `Recortar`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,7 +131,10 @@ pub enum TelegramDriveMsg {
     ToggleNewMenu,
     ToggleAccountMenu,
     RefreshCatalog,
-    CatalogRefreshed(Result<(CloudCatalog, usize), String>),
+    CatalogRefreshed {
+        manual: bool,
+        result: Result<(CloudCatalog, usize), String>,
+    },
     CatalogUpdated(Result<CloudCatalog, String>),
 
     // Proxy SOCKS5 opcional (100% Rust puro)
@@ -283,6 +288,7 @@ pub struct TelegramDriveState {
     pub proxy_url_input: String,
     pub sync_generation: u64,
     pub progress_poll_gen: u64,
+    pub last_auto_sync: Option<std::time::Instant>,
     pub auth_busy: bool,
 
     // Fase 3: E2EE e Backups automáticos
@@ -364,6 +370,7 @@ impl Default for TelegramDriveState {
             proxy_url_input: String::new(),
             sync_generation: 0,
             progress_poll_gen: 0,
+            last_auto_sync: None,
             auth_busy: false,
             e2ee_unlocked: false,
             e2ee_panel_open: false,
@@ -924,7 +931,9 @@ impl TelegramDriveState {
                 self.scroll_y = 0.0;
                 self.new_menu_open = false;
                 self.account_menu_open = false;
-                self.queue_missing_thumbnails()
+                let thumbs_task = self.queue_missing_thumbnails();
+                let sync_task = self.maybe_trigger_section_auto_sync();
+                Task::batch([thumbs_task, sync_task])
             }
             TelegramDriveMsg::OpenFolder(folder) => {
                 self.section = TelegramSection::MyDrive;
@@ -997,23 +1006,8 @@ impl TelegramDriveState {
                 self.new_menu_open = false;
                 Task::none()
             }
-            TelegramDriveMsg::RefreshCatalog => {
-                let Some(service) = self.service.clone() else {
-                    return Task::none();
-                };
-                self.sync_status = TelegramSyncStatus::Syncing;
-                self.error_banner = None;
-                Task::perform(
-                    async move {
-                        service
-                            .refresh_and_reconcile_catalog()
-                            .await
-                            .map_err(|e| e.to_string())
-                    },
-                    TelegramDriveMsg::CatalogRefreshed,
-                )
-            }
-            TelegramDriveMsg::CatalogRefreshed(res) => match res {
+            TelegramDriveMsg::RefreshCatalog => self.trigger_catalog_refresh(true),
+            TelegramDriveMsg::CatalogRefreshed { manual, result } => match result {
                 Ok((catalog, pruned)) => {
                     self.catalog = catalog;
                     self.prune_stale_selection();
@@ -1032,8 +1026,12 @@ impl TelegramDriveState {
                     self.queue_missing_thumbnails()
                 }
                 Err(err) => {
-                    self.sync_status = TelegramSyncStatus::Error(err.clone());
-                    self.error_banner = Some(err);
+                    if manual {
+                        self.sync_status = TelegramSyncStatus::Error(err.clone());
+                        self.error_banner = Some(err);
+                    } else {
+                        self.sync_status = TelegramSyncStatus::Idle;
+                    }
                     Task::none()
                 }
             },
@@ -2240,6 +2238,48 @@ impl TelegramDriveState {
         }
     }
 
+    fn maybe_trigger_section_auto_sync(&mut self) -> Task<TelegramDriveMsg> {
+        let rate_limited = self
+            .service
+            .as_ref()
+            .is_some_and(|s| s.is_channel_rate_limited());
+        let busy = self.active_transfer.is_some()
+            || self.active_backup.is_some()
+            || matches!(
+                self.sync_status,
+                TelegramSyncStatus::Saving | TelegramSyncStatus::Syncing
+            );
+        if !should_trigger_section_auto_sync(
+            self.phase == TelegramPhase::Ready,
+            busy,
+            rate_limited,
+            self.last_auto_sync.map(|t| t.elapsed()),
+        ) {
+            return Task::none();
+        }
+        self.trigger_catalog_refresh(false)
+    }
+
+    fn trigger_catalog_refresh(&mut self, manual: bool) -> Task<TelegramDriveMsg> {
+        let Some(service) = self.service.clone() else {
+            return Task::none();
+        };
+        self.last_auto_sync = Some(std::time::Instant::now());
+        self.sync_status = TelegramSyncStatus::Syncing;
+        if manual {
+            self.error_banner = None;
+        }
+        Task::perform(
+            async move {
+                service
+                    .refresh_and_reconcile_catalog()
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            move |result| TelegramDriveMsg::CatalogRefreshed { manual, result },
+        )
+    }
+
     fn start_qr_polling(&mut self) -> Task<TelegramDriveMsg> {
         self.qr_generation = self.qr_generation.wrapping_add(1);
         let generation = self.qr_generation;
@@ -2652,6 +2692,25 @@ fn pick_folder_native_os() -> Option<PathBuf> {
     }
 }
 
+/// Decide se a troca de aba no Telegram Drive deve disparar sincronização + reconciliação automática
+/// (respeitando debounce anti-flood de 5s, cooldown ativo do canal e transferências/backups em andamento).
+pub fn should_trigger_section_auto_sync(
+    is_ready: bool,
+    is_busy: bool,
+    is_rate_limited: bool,
+    elapsed_since_last_sync: Option<std::time::Duration>,
+) -> bool {
+    if !is_ready || is_busy || is_rate_limited {
+        return false;
+    }
+    match elapsed_since_last_sync {
+        None => true,
+        Some(elapsed) => {
+            elapsed >= std::time::Duration::from_secs(TG_SECTION_AUTO_SYNC_COOLDOWN_SECS)
+        }
+    }
+}
+
 /// Calcula quais itens da grade do Telegram Drive intersectam o retângulo de seleção em caixa (marquee).
 pub fn telegram_grid_marquee_hits(
     entries: &[CloudEntry],
@@ -2743,5 +2802,27 @@ mod tests {
             list_hits,
             vec!["e1".to_owned(), "e2".to_owned(), "e3".to_owned()]
         );
+    }
+
+    #[test]
+    fn section_auto_sync_respects_debounce_busy_and_rate_limit() {
+        assert!(should_trigger_section_auto_sync(true, false, false, None));
+        assert!(!should_trigger_section_auto_sync(false, false, false, None));
+        assert!(!should_trigger_section_auto_sync(true, true, false, None));
+        assert!(!should_trigger_section_auto_sync(true, false, true, None));
+        assert!(!should_trigger_section_auto_sync(
+            true,
+            false,
+            false,
+            Some(std::time::Duration::from_secs(2))
+        ));
+        assert!(should_trigger_section_auto_sync(
+            true,
+            false,
+            false,
+            Some(std::time::Duration::from_secs(
+                TG_SECTION_AUTO_SYNC_COOLDOWN_SECS
+            ))
+        ));
     }
 }
