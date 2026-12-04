@@ -4017,25 +4017,20 @@ pub fn context_menu_overlay<'a>(
 
     let mut items = column![].spacing(2).width(Length::Fill);
     let mut send_to_submenu: Option<(f32, std::path::PathBuf, std::path::PathBuf)> = None;
+    let ctx_icon_color = palette.text_secondary;
 
     match &menu.kind {
         ContextMenuKind::NewMenu => {
             items = items
                 .push(ctx_item(
-                    icon_folder_plus()
-                        .size(14)
-                        .color(palette.accent_primary)
-                        .into(),
+                    icon_folder_plus().size(14).color(ctx_icon_color).into(),
                     strings.new_folder,
                     palette.text_primary,
                     Message::OpenCreateDialog(true),
                     palette,
                 ))
                 .push(ctx_item(
-                    icon_file_plus()
-                        .size(14)
-                        .color(palette.text_secondary)
-                        .into(),
+                    icon_file_plus().size(14).color(ctx_icon_color).into(),
                     strings.new_file,
                     palette.text_primary,
                     Message::OpenCreateDialog(false),
@@ -4056,10 +4051,7 @@ pub fn context_menu_overlay<'a>(
             const DIVIDER_STEP: f32 = 9.0;
 
             items = items.push(ctx_entry_item(
-                icon_external_link()
-                    .size(14)
-                    .color(palette.accent_primary)
-                    .into(),
+                icon_external_link().size(14).color(ctx_icon_color).into(),
                 strings.open_item,
                 palette.text_primary,
                 Message::ActivateEntry(*index),
@@ -4090,7 +4082,7 @@ pub fn context_menu_overlay<'a>(
                 let target_count = open_tab_targets.len();
                 let open_tab_item = if target_count > 1 {
                     ctx_entry_item_owned(
-                        icon_folder().size(14).color(palette.accent_primary).into(),
+                        icon_folder().size(14).color(ctx_icon_color).into(),
                         format!("{} ({target_count})", strings.open_in_new_tab),
                         palette.text_primary,
                         Message::OpenManyInNewTabs(open_tab_targets),
@@ -4099,7 +4091,7 @@ pub fn context_menu_overlay<'a>(
                     )
                 } else {
                     ctx_entry_item(
-                        icon_folder().size(14).color(palette.accent_primary).into(),
+                        icon_folder().size(14).color(ctx_icon_color).into(),
                         strings.open_in_new_tab,
                         palette.text_primary,
                         Message::OpenManyInNewTabs(open_tab_targets),
@@ -4112,10 +4104,7 @@ pub fn context_menu_overlay<'a>(
             }
 
             items = items.push(ctx_entry_item(
-                icon_file_text()
-                    .size(14)
-                    .color(palette.accent_primary)
-                    .into(),
+                icon_file_text().size(14).color(ctx_icon_color).into(),
                 strings.notes_edit_action,
                 palette.text_primary,
                 Message::OpenNoteEditorForPath(path.clone()),
@@ -4148,7 +4137,7 @@ pub fn context_menu_overlay<'a>(
                         selected_dirs
                     };
                     items = items.push(ctx_entry_item(
-                        icon_search().size(14).color(palette.status_warning).into(),
+                        icon_search().size(14).color(ctx_icon_color).into(),
                         strings.analyze_space,
                         palette.text_primary,
                         Message::DiskAnalyzer(DiskAnalyzerMsg::OpenForPaths(analyze_targets)),
@@ -4157,10 +4146,7 @@ pub fn context_menu_overlay<'a>(
                     ));
                     offset_y += ROW_STEP;
                     items = items.push(ctx_entry_item(
-                        icon_file_text()
-                            .size(14)
-                            .color(palette.accent_primary)
-                            .into(),
+                        icon_file_text().size(14).color(ctx_icon_color).into(),
                         strings.search_containing_label,
                         palette.text_primary,
                         Message::OpenDeepSearchIn(path.clone()),
@@ -4174,10 +4160,7 @@ pub fn context_menu_overlay<'a>(
                     && !fm_fs::archive::is_inside_archive_path(path)
                 {
                     items = items.push(ctx_entry_item(
-                        icon_shield_alert()
-                            .size(14)
-                            .color(palette.status_warning)
-                            .into(),
+                        icon_shield_alert().size(14).color(ctx_icon_color).into(),
                         strings.open_as_root,
                         palette.text_primary,
                         Message::OpenAsRoot(path.clone()),
@@ -4191,7 +4174,7 @@ pub fn context_menu_overlay<'a>(
                     && !fm_fs::archive::is_inside_archive_path(path)
                 {
                     items = items.push(ctx_entry_item(
-                        icon_folder().size(14).color(palette.accent_primary).into(),
+                        icon_folder().size(14).color(ctx_icon_color).into(),
                         strings.open_target_location,
                         palette.text_primary,
                         Message::OpenShortcutTargetLocation(path.clone()),
@@ -4208,7 +4191,7 @@ pub fn context_menu_overlay<'a>(
                     && !fm_fs::archive::is_inside_archive_path(path)
                 {
                     items = items.push(ctx_entry_item(
-                        icon_folder().size(14).color(palette.accent_primary).into(),
+                        icon_folder().size(14).color(ctx_icon_color).into(),
                         strings.open_target_location,
                         palette.text_primary,
                         Message::OpenShortcutTargetLocation(path.clone()),
@@ -4223,7 +4206,7 @@ pub fn context_menu_overlay<'a>(
                     && fm_core::is_mountable_disk_image(path)
                 {
                     items = items.push(ctx_entry_item(
-                        icon_disc_3().size(14).color(palette.accent_primary).into(),
+                        icon_disc_3().size(14).color(ctx_icon_color).into(),
                         strings.mount_disk_image,
                         palette.text_primary,
                         Message::MountDiskImage(path.clone()),
@@ -4242,7 +4225,7 @@ pub fn context_menu_overlay<'a>(
                 {
                     max_label_chars = max_label_chars.max(strings.set_as_wallpaper.chars().count());
                     items = items.push(ctx_entry_item(
-                        icon_image().size(14).color(palette.accent_primary).into(),
+                        icon_image().size(14).color(ctx_icon_color).into(),
                         strings.set_as_wallpaper,
                         palette.text_primary,
                         Message::SetAsWallpaper(path.clone()),
@@ -4257,7 +4240,7 @@ pub fn context_menu_overlay<'a>(
                     items = items.push(ctx_entry_item(
                         icon_sliders_horizontal()
                             .size(14)
-                            .color(palette.accent_primary)
+                            .color(ctx_icon_color)
                             .into(),
                         strings.open_with,
                         palette.text_primary,
@@ -4268,7 +4251,7 @@ pub fn context_menu_overlay<'a>(
                     offset_y += ROW_STEP;
                 }
                 items = items.push(ctx_entry_item(
-                    icon_eye().size(14).color(palette.text_secondary).into(),
+                    icon_eye().size(14).color(ctx_icon_color).into(),
                     strings.quicklook_title,
                     palette.text_primary,
                     Message::ToggleQuickLook,
@@ -4287,7 +4270,7 @@ pub fn context_menu_overlay<'a>(
             if is_in_recent {
                 items = items
                     .push(ctx_entry_item(
-                        icon_folder().size(14).color(palette.accent_primary).into(),
+                        icon_folder().size(14).color(ctx_icon_color).into(),
                         strings.open_file_location,
                         palette.text_primary,
                         Message::OpenEntryParentLocation(path.clone()),
@@ -4295,7 +4278,7 @@ pub fn context_menu_overlay<'a>(
                         close_sub_on_hover,
                     ))
                     .push(ctx_entry_item(
-                        icon_x().size(14).color(palette.status_warning).into(),
+                        icon_x().size(14).color(ctx_icon_color).into(),
                         strings.remove_from_recent,
                         palette.text_primary,
                         Message::RemoveFromRecent(path.clone()),
@@ -4306,12 +4289,9 @@ pub fn context_menu_overlay<'a>(
             }
             if is_in_trash {
                 items = items.push(ctx_entry_item(
-                    icon_rotate_ccw()
-                        .size(14)
-                        .color(palette.accent_primary)
-                        .into(),
+                    icon_rotate_ccw().size(14).color(ctx_icon_color).into(),
                     strings.restore_item,
-                    palette.accent_primary,
+                    palette.text_primary,
                     Message::RestoreFromTrash,
                     palette,
                     close_sub_on_hover,
@@ -4319,7 +4299,7 @@ pub fn context_menu_overlay<'a>(
                 offset_y += ROW_STEP;
             }
             items = items.push(ctx_divider(palette)).push(ctx_entry_item(
-                icon_copy().size(14).color(palette.text_secondary).into(),
+                icon_copy().size(14).color(ctx_icon_color).into(),
                 strings.copy,
                 palette.text_primary,
                 Message::CopySelected,
@@ -4329,10 +4309,7 @@ pub fn context_menu_overlay<'a>(
             offset_y += DIVIDER_STEP + ROW_STEP;
             if !is_in_trash {
                 items = items.push(ctx_entry_item(
-                    icon_scissors()
-                        .size(14)
-                        .color(palette.text_secondary)
-                        .into(),
+                    icon_scissors().size(14).color(ctx_icon_color).into(),
                     strings.cut,
                     palette.text_primary,
                     Message::CutSelected,
@@ -4342,10 +4319,7 @@ pub fn context_menu_overlay<'a>(
                 offset_y += ROW_STEP;
                 if has_clipboard && !is_in_recent {
                     items = items.push(ctx_entry_item(
-                        icon_clipboard_paste()
-                            .size(14)
-                            .color(palette.accent_primary)
-                            .into(),
+                        icon_clipboard_paste().size(14).color(ctx_icon_color).into(),
                         strings.paste,
                         palette.text_primary,
                         Message::PasteClipboard,
@@ -4356,10 +4330,7 @@ pub fn context_menu_overlay<'a>(
                 }
             }
             items = items.push(ctx_entry_item(
-                icon_clipboard_copy()
-                    .size(14)
-                    .color(palette.text_secondary)
-                    .into(),
+                icon_clipboard_copy().size(14).color(ctx_icon_color).into(),
                 strings.copy_path,
                 palette.text_primary,
                 Message::CopyPath(path.clone()),
@@ -4372,7 +4343,7 @@ pub fn context_menu_overlay<'a>(
                 match rename_menu_action(sel_count) {
                     RenameMenuAction::Bulk => {
                         items = items.push(ctx_entry_item(
-                            icon_pencil().size(14).color(palette.accent_primary).into(),
+                            icon_pencil().size(14).color(ctx_icon_color).into(),
                             strings.br_menu_item,
                             palette.text_primary,
                             Message::OpenBulkRenameDialog,
@@ -4382,7 +4353,7 @@ pub fn context_menu_overlay<'a>(
                     }
                     RenameMenuAction::Single => {
                         items = items.push(ctx_entry_item(
-                            icon_pencil().size(14).color(palette.text_secondary).into(),
+                            icon_pencil().size(14).color(ctx_icon_color).into(),
                             strings.rename,
                             palette.text_primary,
                             Message::OpenRenameDialog,
@@ -4399,7 +4370,7 @@ pub fn context_menu_overlay<'a>(
             if can_send_to_shortcut {
                 let trigger_y = offset_y;
                 items = items.push(ctx_submenu_trigger(
-                    icon_send().size(14).color(palette.accent_primary).into(),
+                    icon_send().size(14).color(ctx_icon_color).into(),
                     strings.ctx_send_to,
                     menu.send_to_open,
                     palette,
@@ -4432,10 +4403,7 @@ pub fn context_menu_overlay<'a>(
                     max_label_chars = max_label_chars.max(subdir_label.chars().count());
                     items = items
                         .push(ctx_entry_item(
-                            icon_file_archive()
-                                .size(14)
-                                .color(palette.accent_primary)
-                                .into(),
+                            icon_file_archive().size(14).color(ctx_icon_color).into(),
                             strings.arch_extract_here,
                             palette.text_primary,
                             Message::Archive(ArchiveUiMsg::Extract {
@@ -4446,10 +4414,7 @@ pub fn context_menu_overlay<'a>(
                             close_sub_on_hover,
                         ))
                         .push(ctx_entry_item_owned(
-                            icon_folder_plus()
-                                .size(14)
-                                .color(palette.accent_primary)
-                                .into(),
+                            icon_folder_plus().size(14).color(ctx_icon_color).into(),
                             subdir_label,
                             palette.text_primary,
                             Message::Archive(ArchiveUiMsg::Extract {
@@ -4462,10 +4427,7 @@ pub fn context_menu_overlay<'a>(
                 }
                 items = items
                     .push(ctx_entry_item(
-                        icon_file_archive()
-                            .size(14)
-                            .color(palette.text_secondary)
-                            .into(),
+                        icon_file_archive().size(14).color(ctx_icon_color).into(),
                         strings.arch_add_7z,
                         palette.text_primary,
                         Message::Archive(ArchiveUiMsg::QuickAddSevenZ),
@@ -4473,10 +4435,7 @@ pub fn context_menu_overlay<'a>(
                         close_sub_on_hover,
                     ))
                     .push(ctx_entry_item(
-                        icon_file_archive()
-                            .size(14)
-                            .color(palette.accent_primary)
-                            .into(),
+                        icon_file_archive().size(14).color(ctx_icon_color).into(),
                         strings.arch_compress_as,
                         palette.text_primary,
                         Message::Archive(ArchiveUiMsg::OpenCompressDialog),
@@ -4485,7 +4444,7 @@ pub fn context_menu_overlay<'a>(
                     ));
                 if *is_dir {
                     items = items.push(ctx_entry_item(
-                        icon_search().size(14).color(palette.accent_primary).into(),
+                        icon_search().size(14).color(ctx_icon_color).into(),
                         strings.dup_menu_action,
                         palette.text_primary,
                         Message::DuplicateFinder(DuplicateFinderMsg::OpenForPath(path.clone())),
@@ -4495,7 +4454,7 @@ pub fn context_menu_overlay<'a>(
                     if *is_vault {
                         if app.is_vault_unlocked(path) {
                             items = items.push(ctx_entry_item(
-                                icon_lock().size(14).color(palette.accent_primary).into(),
+                                icon_lock().size(14).color(ctx_icon_color).into(),
                                 strings.vault_lock_now,
                                 palette.text_primary,
                                 Message::LockVault(path.clone()),
@@ -4504,10 +4463,7 @@ pub fn context_menu_overlay<'a>(
                             ));
                         }
                         items = items.push(ctx_entry_item(
-                            icon_shield_check()
-                                .size(14)
-                                .color(palette.accent_primary)
-                                .into(),
+                            icon_shield_check().size(14).color(ctx_icon_color).into(),
                             "Alterar senha do cofre...",
                             palette.text_primary,
                             Message::OpenChangeVaultPasswordModal(path.clone()),
@@ -4516,7 +4472,7 @@ pub fn context_menu_overlay<'a>(
                         ));
                     } else if app.active_vault_root_for_path(path).is_none() {
                         items = items.push(ctx_entry_item(
-                            icon_lock().size(14).color(palette.accent_primary).into(),
+                            icon_lock().size(14).color(ctx_icon_color).into(),
                             strings.vault_encrypt_folder_action,
                             palette.text_primary,
                             Message::OpenEncryptFolderVaultModal(path.clone()),
@@ -4581,17 +4537,14 @@ pub fn context_menu_overlay<'a>(
         ContextMenuKind::SidebarPlace { path, is_favorite } => {
             items = items
                 .push(ctx_item(
-                    icon_external_link()
-                        .size(14)
-                        .color(palette.accent_primary)
-                        .into(),
+                    icon_external_link().size(14).color(ctx_icon_color).into(),
                     strings.open_item,
                     palette.text_primary,
                     Message::NavigateTo(path.clone()),
                     palette,
                 ))
                 .push(ctx_item(
-                    icon_folder().size(14).color(palette.accent_primary).into(),
+                    icon_folder().size(14).color(ctx_icon_color).into(),
                     strings.open_in_new_tab,
                     palette.text_primary,
                     Message::OpenInNewTab(path.clone()),
@@ -4599,10 +4552,7 @@ pub fn context_menu_overlay<'a>(
                 ));
             if show_open_as_root && !fm_core::is_virtual_readonly_dir(path) {
                 items = items.push(ctx_item(
-                    icon_shield_alert()
-                        .size(14)
-                        .color(palette.status_warning)
-                        .into(),
+                    icon_shield_alert().size(14).color(ctx_icon_color).into(),
                     strings.open_as_root,
                     palette.text_primary,
                     Message::OpenAsRoot(path.clone()),
@@ -4611,17 +4561,14 @@ pub fn context_menu_overlay<'a>(
             }
             if !fm_core::is_virtual_readonly_dir(path) {
                 items = items.push(ctx_item(
-                    icon_search().size(14).color(palette.status_warning).into(),
+                    icon_search().size(14).color(ctx_icon_color).into(),
                     strings.analyze_space,
                     palette.text_primary,
                     Message::DiskAnalyzer(DiskAnalyzerMsg::OpenForPaths(vec![path.clone()])),
                     palette,
                 ));
                 items = items.push(ctx_item(
-                    icon_file_text()
-                        .size(14)
-                        .color(palette.accent_primary)
-                        .into(),
+                    icon_file_text().size(14).color(ctx_icon_color).into(),
                     strings.search_containing_label,
                     palette.text_primary,
                     Message::OpenDeepSearchIn(path.clone()),
@@ -4629,10 +4576,7 @@ pub fn context_menu_overlay<'a>(
                 ));
             }
             items = items.push(ctx_item(
-                icon_clipboard_copy()
-                    .size(14)
-                    .color(palette.text_secondary)
-                    .into(),
+                icon_clipboard_copy().size(14).color(ctx_icon_color).into(),
                 strings.copy_path,
                 palette.text_primary,
                 Message::CopyPath(path.clone()),
@@ -4640,7 +4584,7 @@ pub fn context_menu_overlay<'a>(
             ));
             if !fm_core::is_virtual_recent_path(path) {
                 items = items.push(ctx_item(
-                    icon_info().size(14).color(palette.text_secondary).into(),
+                    icon_info().size(14).color(ctx_icon_color).into(),
                     strings.properties,
                     palette.text_primary,
                     Message::OpenProperties(path.clone()),
@@ -4685,17 +4629,14 @@ pub fn context_menu_overlay<'a>(
             if *is_mounted {
                 items = items
                     .push(ctx_item(
-                        icon_external_link()
-                            .size(14)
-                            .color(palette.accent_primary)
-                            .into(),
+                        icon_external_link().size(14).color(ctx_icon_color).into(),
                         strings.open_item,
                         palette.text_primary,
                         Message::NavigateTo(mount_path.clone()),
                         palette,
                     ))
                     .push(ctx_item(
-                        icon_folder().size(14).color(palette.accent_primary).into(),
+                        icon_folder().size(14).color(ctx_icon_color).into(),
                         strings.open_in_new_tab,
                         palette.text_primary,
                         Message::OpenInNewTab(mount_path.clone()),
@@ -4703,10 +4644,7 @@ pub fn context_menu_overlay<'a>(
                     ));
                 if show_open_as_root {
                     items = items.push(ctx_item(
-                        icon_shield_alert()
-                            .size(14)
-                            .color(palette.status_warning)
-                            .into(),
+                        icon_shield_alert().size(14).color(ctx_icon_color).into(),
                         strings.open_as_root,
                         palette.text_primary,
                         Message::OpenAsRoot(mount_path.clone()),
@@ -4714,7 +4652,7 @@ pub fn context_menu_overlay<'a>(
                     ));
                 }
                 items = items.push(ctx_item(
-                    icon_search().size(14).color(palette.status_warning).into(),
+                    icon_search().size(14).color(ctx_icon_color).into(),
                     strings.analyze_space,
                     palette.text_primary,
                     Message::DiskAnalyzer(DiskAnalyzerMsg::OpenForPaths(vec![mount_path.clone()])),
@@ -4722,17 +4660,14 @@ pub fn context_menu_overlay<'a>(
                 ));
                 items = items
                     .push(ctx_item(
-                        icon_clipboard_copy()
-                            .size(14)
-                            .color(palette.text_secondary)
-                            .into(),
+                        icon_clipboard_copy().size(14).color(ctx_icon_color).into(),
                         strings.copy_path,
                         palette.text_primary,
                         Message::CopyPath(mount_path.clone()),
                         palette,
                     ))
                     .push(ctx_item(
-                        icon_info().size(14).color(palette.text_secondary).into(),
+                        icon_info().size(14).color(ctx_icon_color).into(),
                         strings.properties,
                         palette.text_primary,
                         Message::OpenProperties(mount_path.clone()),
@@ -4745,7 +4680,7 @@ pub fn context_menu_overlay<'a>(
                     items = items.push(ctx_item(
                         icon_arrow_up_from_line()
                             .size(14)
-                            .color(palette.status_warning)
+                            .color(ctx_icon_color)
                             .into(),
                         if *is_disk_image {
                             strings.unmount_disk_image
@@ -4763,7 +4698,7 @@ pub fn context_menu_overlay<'a>(
                 }
                 if *is_ejectable && !*is_disk_image {
                     items = items.push(ctx_item(
-                        icon_power().size(14).color(palette.status_error).into(),
+                        icon_power().size(14).color(ctx_icon_color).into(),
                         strings.eject_safely,
                         palette.text_primary,
                         Message::EjectDrive {
@@ -4776,7 +4711,7 @@ pub fn context_menu_overlay<'a>(
                 }
             } else if let Some(dev) = device_path {
                 items = items.push(ctx_item(
-                    icon_plug().size(14).color(palette.accent_primary).into(),
+                    icon_plug().size(14).color(ctx_icon_color).into(),
                     strings.mount_drive,
                     palette.text_primary,
                     Message::MountAndOpenDrive(dev.clone()),
@@ -4784,7 +4719,7 @@ pub fn context_menu_overlay<'a>(
                 ));
                 if *is_ejectable {
                     items = items.push(ctx_divider(palette)).push(ctx_item(
-                        icon_power().size(14).color(palette.status_error).into(),
+                        icon_power().size(14).color(ctx_icon_color).into(),
                         strings.eject_safely,
                         palette.text_primary,
                         Message::EjectDrive {
@@ -4801,7 +4736,14 @@ pub fn context_menu_overlay<'a>(
             if let Some(tab) = app.current_tab() {
                 let active_ext = tab.extension_filter.as_deref();
                 items = items.push(ctx_item_owned(
-                    icon_filter().size(14).color(palette.accent_primary).into(),
+                    icon_filter()
+                        .size(14)
+                        .color(if active_ext.is_none() {
+                            palette.accent_primary
+                        } else {
+                            ctx_icon_color
+                        })
+                        .into(),
                     strings.filter_all.to_owned(),
                     if active_ext.is_none() {
                         palette.accent_primary
@@ -4812,7 +4754,14 @@ pub fn context_menu_overlay<'a>(
                     palette,
                 ));
                 items = items.push(ctx_item_owned(
-                    icon_folder().size(14).color(palette.accent_primary).into(),
+                    icon_folder()
+                        .size(14)
+                        .color(if active_ext == Some(DIR_FILTER_SENTINEL) {
+                            palette.accent_primary
+                        } else {
+                            ctx_icon_color
+                        })
+                        .into(),
                     strings.directories_only.to_owned(),
                     if active_ext == Some(DIR_FILTER_SENTINEL) {
                         palette.accent_primary
@@ -4885,17 +4834,14 @@ pub fn context_menu_overlay<'a>(
         ContextMenuKind::PreferencesMenu => {
             items = items
                 .push(ctx_item(
-                    icon_settings()
-                        .size(14)
-                        .color(palette.accent_primary)
-                        .into(),
+                    icon_settings().size(14).color(ctx_icon_color).into(),
                     strings.preferences,
                     palette.text_primary,
                     Message::OpenPreferences,
                     palette,
                 ))
                 .push(ctx_item(
-                    icon_info().size(14).color(palette.text_secondary).into(),
+                    icon_info().size(14).color(ctx_icon_color).into(),
                     strings.about_tab,
                     palette.text_primary,
                     Message::OpenAbout,
@@ -4906,27 +4852,21 @@ pub fn context_menu_overlay<'a>(
             if !app.is_current_tab_trash() && !app.is_current_tab_recent() {
                 items = items
                     .push(ctx_item(
-                        icon_folder_plus()
-                            .size(14)
-                            .color(palette.accent_primary)
-                            .into(),
+                        icon_folder_plus().size(14).color(ctx_icon_color).into(),
                         strings.new_folder,
                         palette.text_primary,
                         Message::OpenCreateDialog(true),
                         palette,
                     ))
                     .push(ctx_item(
-                        icon_file_plus()
-                            .size(14)
-                            .color(palette.text_secondary)
-                            .into(),
+                        icon_file_plus().size(14).color(ctx_icon_color).into(),
                         strings.new_file,
                         palette.text_primary,
                         Message::OpenCreateDialog(false),
                         palette,
                     ))
                     .push(ctx_item(
-                        icon_lock().size(14).color(palette.accent_primary).into(),
+                        icon_lock().size(14).color(ctx_icon_color).into(),
                         strings.vault_new_action,
                         palette.text_primary,
                         Message::OpenCreateVaultModal,
@@ -4934,10 +4874,7 @@ pub fn context_menu_overlay<'a>(
                     ));
                 if has_clipboard {
                     items = items.push(ctx_item(
-                        icon_clipboard_paste()
-                            .size(14)
-                            .color(palette.accent_primary)
-                            .into(),
+                        icon_clipboard_paste().size(14).color(ctx_icon_color).into(),
                         strings.paste,
                         palette.text_primary,
                         Message::PasteClipboard,
@@ -4957,10 +4894,7 @@ pub fn context_menu_overlay<'a>(
                     .push(ctx_divider(palette));
             }
             items = items.push(ctx_item(
-                icon_check_square()
-                    .size(14)
-                    .color(palette.text_secondary)
-                    .into(),
+                icon_check_square().size(14).color(ctx_icon_color).into(),
                 strings.select_all,
                 palette.text_primary,
                 Message::SelectAll,
@@ -4968,10 +4902,7 @@ pub fn context_menu_overlay<'a>(
             ));
             if let Some(tab) = app.current_tab() {
                 items = items.push(ctx_item(
-                    icon_clipboard_copy()
-                        .size(14)
-                        .color(palette.text_secondary)
-                        .into(),
+                    icon_clipboard_copy().size(14).color(ctx_icon_color).into(),
                     strings.copy_path,
                     palette.text_primary,
                     Message::CopyPath(tab.current_path.clone()),
@@ -4979,10 +4910,7 @@ pub fn context_menu_overlay<'a>(
                 ));
             }
             items = items.push(ctx_item(
-                icon_terminal()
-                    .size(14)
-                    .color(palette.text_secondary)
-                    .into(),
+                icon_terminal().size(14).color(ctx_icon_color).into(),
                 strings.open_terminal,
                 palette.text_primary,
                 Message::OpenTerminal,
@@ -4995,10 +4923,7 @@ pub fn context_menu_overlay<'a>(
                     UndoAction::Rename { .. } => strings.undo_action,
                 };
                 items = items.push(ctx_item(
-                    icon_rotate_ccw()
-                        .size(14)
-                        .color(palette.accent_primary)
-                        .into(),
+                    icon_rotate_ccw().size(14).color(ctx_icon_color).into(),
                     undo_label,
                     palette.text_primary,
                     Message::UndoLastAction,
@@ -5006,10 +4931,7 @@ pub fn context_menu_overlay<'a>(
                 ));
             } else if app.last_bulk_rename_undo.is_some() {
                 items = items.push(ctx_item(
-                    icon_rotate_ccw()
-                        .size(14)
-                        .color(palette.accent_primary)
-                        .into(),
+                    icon_rotate_ccw().size(14).color(ctx_icon_color).into(),
                     strings.br_undo_last,
                     palette.text_primary,
                     Message::UndoLastBulkRename,
@@ -5022,14 +4944,14 @@ pub fn context_menu_overlay<'a>(
                 if can_scan_dups {
                     items = items
                         .push(ctx_item(
-                            icon_search().size(14).color(palette.accent_primary).into(),
+                            icon_search().size(14).color(ctx_icon_color).into(),
                             strings.dup_menu_action,
                             palette.text_primary,
                             Message::DuplicateFinder(DuplicateFinderMsg::OpenForCurrentDir),
                             palette,
                         ))
                         .push(ctx_item(
-                            icon_search().size(14).color(palette.status_warning).into(),
+                            icon_search().size(14).color(ctx_icon_color).into(),
                             strings.analyze_space,
                             palette.text_primary,
                             Message::DiskAnalyzer(DiskAnalyzerMsg::OpenForCurrentDir),
@@ -5038,10 +4960,7 @@ pub fn context_menu_overlay<'a>(
                 }
                 if show_open_as_root && can_scan_dups {
                     items = items.push(ctx_item(
-                        icon_shield_alert()
-                            .size(14)
-                            .color(palette.status_warning)
-                            .into(),
+                        icon_shield_alert().size(14).color(ctx_icon_color).into(),
                         strings.open_as_root,
                         palette.text_primary,
                         Message::OpenAsRoot(tab.current_path.clone()),
@@ -5049,7 +4968,7 @@ pub fn context_menu_overlay<'a>(
                     ));
                 }
                 items = items.push(ctx_divider(palette)).push(ctx_item(
-                    icon_info().size(14).color(palette.accent_primary).into(),
+                    icon_info().size(14).color(ctx_icon_color).into(),
                     strings.properties,
                     palette.text_primary,
                     Message::OpenProperties(tab.current_path.clone()),
@@ -5076,10 +4995,7 @@ pub fn context_menu_overlay<'a>(
                 if in_trash {
                     items = items
                         .push(ctx_item_owned(
-                            icon_rotate_ccw()
-                                .size(14)
-                                .color(palette.accent_primary)
-                                .into(),
+                            icon_rotate_ccw().size(14).color(ctx_icon_color).into(),
                             format!("{}{count_suffix}", strings.tg_restore),
                             palette.text_primary,
                             Message::Telegram(TelegramDriveMsg::RestoreSelected),
@@ -5101,10 +5017,7 @@ pub fn context_menu_overlay<'a>(
                             Message::Telegram(TelegramDriveMsg::OpenEntry(entry.id.clone()))
                         };
                         items = items.push(ctx_item(
-                            icon_external_link()
-                                .size(14)
-                                .color(palette.accent_primary)
-                                .into(),
+                            icon_external_link().size(14).color(ctx_icon_color).into(),
                             strings.open_item,
                             palette.text_primary,
                             open_msg,
@@ -5121,10 +5034,7 @@ pub fn context_menu_overlay<'a>(
                     };
                     if has_downloadable {
                         items = items.push(ctx_item_owned(
-                            icon_download()
-                                .size(14)
-                                .color(palette.accent_primary)
-                                .into(),
+                            icon_download().size(14).color(ctx_icon_color).into(),
                             format!("{}{count_suffix}", strings.tg_download),
                             palette.text_primary,
                             if multi {
@@ -5139,17 +5049,14 @@ pub fn context_menu_overlay<'a>(
                     items = items
                         .push(ctx_divider(palette))
                         .push(ctx_item_owned(
-                            icon_copy().size(14).color(palette.text_secondary).into(),
+                            icon_copy().size(14).color(ctx_icon_color).into(),
                             format!("{}{count_suffix}", strings.copy),
                             palette.text_primary,
                             Message::Telegram(TelegramDriveMsg::CopySelected),
                             palette,
                         ))
                         .push(ctx_item_owned(
-                            icon_scissors()
-                                .size(14)
-                                .color(palette.text_secondary)
-                                .into(),
+                            icon_scissors().size(14).color(ctx_icon_color).into(),
                             format!("{}{count_suffix}", strings.cut),
                             palette.text_primary,
                             Message::Telegram(TelegramDriveMsg::CutSelected),
@@ -5168,10 +5075,7 @@ pub fn context_menu_overlay<'a>(
                             }
                         };
                         items = items.push(ctx_item_owned(
-                            icon_clipboard_paste()
-                                .size(14)
-                                .color(palette.accent_primary)
-                                .into(),
+                            icon_clipboard_paste().size(14).color(ctx_icon_color).into(),
                             paste_label,
                             palette.text_primary,
                             Message::Telegram(TelegramDriveMsg::PasteTelegramClipboard),
@@ -5183,7 +5087,7 @@ pub fn context_menu_overlay<'a>(
 
                     if !multi {
                         items = items.push(ctx_item(
-                            icon_pencil().size(14).color(palette.text_secondary).into(),
+                            icon_pencil().size(14).color(ctx_icon_color).into(),
                             strings.rename,
                             palette.text_primary,
                             Message::Telegram(TelegramDriveMsg::OpenRenameDialog(
@@ -5204,15 +5108,9 @@ pub fn context_menu_overlay<'a>(
                     };
                     items = items.push(ctx_item_owned(
                         if all_starred {
-                            icon_star_off()
-                                .size(14)
-                                .color(palette.text_secondary)
-                                .into()
+                            icon_star_off().size(14).color(ctx_icon_color).into()
                         } else {
-                            icon_star()
-                                .size(14)
-                                .color(Color::from_rgb8(0xF5, 0x9E, 0x0B))
-                                .into()
+                            icon_star().size(14).color(ctx_icon_color).into()
                         },
                         if all_starred {
                             format!("Remover estrela{count_suffix}")
@@ -5233,7 +5131,7 @@ pub fn context_menu_overlay<'a>(
                         entry.archived
                     };
                     items = items.push(ctx_item_owned(
-                        icon_archive().size(14).color(palette.text_secondary).into(),
+                        icon_archive().size(14).color(ctx_icon_color).into(),
                         if all_archived {
                             format!("{}{count_suffix}", strings.tg_unarchive)
                         } else {
@@ -5246,7 +5144,7 @@ pub fn context_menu_overlay<'a>(
 
                     if !multi && !is_folder && entry.folder_path.starts_with("/Backups") {
                         items = items.push(ctx_item(
-                            icon_clock().size(14).color(palette.text_secondary).into(),
+                            icon_clock().size(14).color(ctx_icon_color).into(),
                             "Versões anteriores",
                             palette.text_primary,
                             Message::Telegram(TelegramDriveMsg::InspectEntryVersions {
@@ -5283,17 +5181,14 @@ pub fn context_menu_overlay<'a>(
             if !in_trash {
                 items = items
                     .push(ctx_item(
-                        icon_folder_plus()
-                            .size(14)
-                            .color(palette.accent_primary)
-                            .into(),
+                        icon_folder_plus().size(14).color(ctx_icon_color).into(),
                         strings.tg_new_folder,
                         palette.text_primary,
                         Message::Telegram(TelegramDriveMsg::OpenNewFolderDialog),
                         palette,
                     ))
                     .push(ctx_item(
-                        icon_upload().size(14).color(palette.accent_primary).into(),
+                        icon_upload().size(14).color(ctx_icon_color).into(),
                         strings.tg_upload_file,
                         palette.text_primary,
                         Message::Telegram(TelegramDriveMsg::PickLocalFileForUpload),
@@ -5312,10 +5207,7 @@ pub fn context_menu_overlay<'a>(
                         }
                     };
                     items = items.push(ctx_divider(palette)).push(ctx_item_owned(
-                        icon_clipboard_paste()
-                            .size(14)
-                            .color(palette.accent_primary)
-                            .into(),
+                        icon_clipboard_paste().size(14).color(ctx_icon_color).into(),
                         paste_label,
                         palette.text_primary,
                         Message::Telegram(TelegramDriveMsg::PasteTelegramClipboard),
@@ -5323,10 +5215,7 @@ pub fn context_menu_overlay<'a>(
                     ));
                 } else if has_clipboard {
                     items = items.push(ctx_divider(palette)).push(ctx_item(
-                        icon_clipboard_paste()
-                            .size(14)
-                            .color(palette.accent_primary)
-                            .into(),
+                        icon_clipboard_paste().size(14).color(ctx_icon_color).into(),
                         strings.paste,
                         palette.text_primary,
                         Message::PasteClipboard,
@@ -5346,20 +5235,14 @@ pub fn context_menu_overlay<'a>(
             items = items
                 .push(ctx_divider(palette))
                 .push(ctx_item(
-                    icon_check_square()
-                        .size(14)
-                        .color(palette.text_secondary)
-                        .into(),
+                    icon_check_square().size(14).color(ctx_icon_color).into(),
                     strings.select_all,
                     palette.text_primary,
                     Message::Telegram(TelegramDriveMsg::SelectAll),
                     palette,
                 ))
                 .push(ctx_item(
-                    icon_refresh_cw()
-                        .size(14)
-                        .color(palette.text_secondary)
-                        .into(),
+                    icon_refresh_cw().size(14).color(ctx_icon_color).into(),
                     strings.tg_refresh,
                     palette.text_primary,
                     Message::Telegram(TelegramDriveMsg::RefreshCatalog),
@@ -5395,7 +5278,7 @@ pub fn context_menu_overlay<'a>(
             if app.is_current_tab_trash() {
                 192.0
             } else if *is_dir {
-                416.0 + root_extra + shortcut_extra
+                540.0 + root_extra + shortcut_extra + clipboard_extra
             } else {
                 let archive_extra = if fm_fs::archive::detect_archive_kind(path).is_some() {
                     60.0
@@ -5434,7 +5317,8 @@ pub fn context_menu_overlay<'a>(
                         }
                     })
                     .unwrap_or(0.0);
-                416.0
+                460.0
+                    + clipboard_extra
                     + wallpaper_extra
                     + archive_extra
                     + disk_image_extra
@@ -5449,9 +5333,9 @@ pub fn context_menu_overlay<'a>(
             if fm_core::is_virtual_readonly_dir(path) {
                 186.0
             } else if *is_favorite {
-                216.0 + root_extra
+                276.0 + root_extra
             } else {
-                180.0 + root_extra
+                240.0 + root_extra
             }
         }
         ContextMenuKind::Drive {
@@ -5464,7 +5348,7 @@ pub fn context_menu_overlay<'a>(
             if !*is_mounted {
                 if *is_ejectable { 92.0 } else { 52.0 }
             } else {
-                let mut h = 150.0 + root_extra;
+                let mut h = 186.0 + root_extra;
                 if *can_unmount || *is_ejectable {
                     h += 10.0;
                 }
@@ -5477,7 +5361,7 @@ pub fn context_menu_overlay<'a>(
                 h
             }
         }
-        ContextMenuKind::Background => 326.0 + clipboard_extra + root_extra + undo_extra,
+        ContextMenuKind::Background => 360.0 + clipboard_extra + root_extra + undo_extra,
         ContextMenuKind::TelegramEntry { .. } => {
             if app.telegram_drive.section == fm_telegram::TelegramSection::Trash {
                 86.0
@@ -5487,7 +5371,7 @@ pub fn context_menu_overlay<'a>(
                 } else {
                     0.0
                 };
-                320.0 + paste_extra
+                360.0 + paste_extra
             }
         }
         ContextMenuKind::TelegramBackground => {
@@ -5505,24 +5389,26 @@ pub fn context_menu_overlay<'a>(
 
     let menu_width = estimate_context_menu_width(base_menu_width, max_label_chars);
     let main_card_w = menu_width + 16.0;
-    let max_card_h = (app.window_size.height - 16.0).max(200.0);
-    let rendered_h = est_height.min(max_card_h);
+    let viewport_max_h = (app.window_size.height - 16.0).max(160.0);
+    let rendered_h = est_height.min(viewport_max_h);
     let (x, y) = compute_context_menu_origin(
         menu.position,
         main_card_w + 2.0,
         rendered_h,
         app.window_size,
     );
+    let max_card_h = (app.window_size.height - y - 8.0)
+        .max(160.0)
+        .min(viewport_max_h);
 
-    // Só ativa barra de rolagem se o menu realmente exceder a altura útil da janela.
-    let needs_scroll = est_height > max_card_h;
-    let card_body: Element<'a, Message> = if needs_scroll {
-        scrollable(items.width(Length::Fixed(menu_width)))
-            .height(Length::Shrink)
-            .into()
-    } else {
-        items.width(Length::Fixed(menu_width)).into()
-    };
+    // Permite rolar suavemente com a roda do mouse/touchpad quando o menu excede a altura útil da janela,
+    // sem exibir barra de rolagem visual para preservar a estética limpa do menu de contexto.
+    let card_body: Element<'a, Message> = scrollable(items.width(Length::Fixed(menu_width)))
+        .direction(scrollable::Direction::Vertical(
+            scrollable::Scrollbar::hidden(),
+        ))
+        .height(Length::Shrink)
+        .into();
 
     let card = opaque(
         container(card_body)
@@ -5568,7 +5454,7 @@ pub fn context_menu_overlay<'a>(
 
         let sub_items = column![
             ctx_item(
-                icon_monitor().size(14).color(palette.accent_primary).into(),
+                icon_monitor().size(14).color(ctx_icon_color).into(),
                 strings.ctx_shortcut_desktop,
                 palette.text_primary,
                 Message::CreateShortcutInDir {
@@ -5578,7 +5464,7 @@ pub fn context_menu_overlay<'a>(
                 palette,
             ),
             ctx_item(
-                icon_link_2().size(14).color(palette.text_secondary).into(),
+                icon_link_2().size(14).color(ctx_icon_color).into(),
                 here_label,
                 palette.text_primary,
                 Message::CreateShortcutInDir {
@@ -5659,7 +5545,7 @@ pub fn text_input_context_menu_overlay<'a>(
 
     let copy_btn: Element<'a, Message> = if has_selection || has_text {
         ctx_item(
-            icon_copy().size(14).color(palette.accent_primary).into(),
+            icon_copy().size(14).color(palette.text_secondary).into(),
             strings.copy,
             palette.text_primary,
             Message::TextInputContextCopy,
@@ -5685,7 +5571,7 @@ pub fn text_input_context_menu_overlay<'a>(
     let paste_btn = ctx_item(
         icon_clipboard_paste()
             .size(14)
-            .color(palette.accent_primary)
+            .color(palette.text_secondary)
             .into(),
         strings.paste,
         palette.text_primary,
