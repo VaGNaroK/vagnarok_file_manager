@@ -3927,7 +3927,7 @@ pub fn breadcrumb_menu_overlay<'a>(
             items_col = items_col.push(
                 button(
                     row![
-                        icon_folder().size(14).color(palette.accent_primary),
+                        icon_folder().size(14).color(palette.text_secondary),
                         text(sanitize_single_line(entry.name.as_str()))
                             .size(12)
                             .font(FONT_UI)
@@ -3965,7 +3965,11 @@ pub fn breadcrumb_menu_overlay<'a>(
                     .on_press(Message::CloseBreadcrumbMenu),
             ]
             .align_y(Center),
-            scrollable(items_col).height(Length::Shrink),
+            scrollable(items_col)
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::hidden(),
+                ))
+                .height(Length::Shrink),
         ]
         .spacing(6)
         .width(Length::Fixed(240.0)),

@@ -703,7 +703,7 @@ fn drive_sub_sidebar<'a>(
             column![
                 button(
                     row![
-                        icon_upload().size(14).color(palette.accent_primary),
+                        icon_upload().size(14).color(palette.text_secondary),
                         text(strings.tg_upload_file)
                             .size(12)
                             .color(palette.text_primary),
@@ -717,7 +717,7 @@ fn drive_sub_sidebar<'a>(
                 .on_press(Message::Telegram(TelegramDriveMsg::PickLocalFileForUpload)),
                 button(
                     row![
-                        icon_folder_plus().size(14).color(palette.accent_primary),
+                        icon_folder_plus().size(14).color(palette.text_secondary),
                         text(strings.tg_new_folder)
                             .size(12)
                             .color(palette.text_primary),
@@ -731,10 +731,10 @@ fn drive_sub_sidebar<'a>(
                 .on_press(Message::Telegram(TelegramDriveMsg::OpenNewFolderDialog)),
                 button(
                     row![
-                        icon_file().size(14).color(palette.text_muted),
+                        icon_file().size(14).color(palette.text_secondary),
                         text("Enviar por caminho...")
                             .size(12)
-                            .color(palette.text_secondary),
+                            .color(palette.text_primary),
                     ]
                     .spacing(8)
                     .align_y(Center),
