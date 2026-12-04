@@ -231,6 +231,14 @@ fn config_form_body<'a>(
             value: ArchiveFormat::TarGz,
             label: strings.arch_format_targz,
         },
+        LabeledOption {
+            value: ArchiveFormat::TarXz,
+            label: strings.arch_format_tarxz,
+        },
+        LabeledOption {
+            value: ArchiveFormat::TarBz2,
+            label: strings.arch_format_tarbz2,
+        },
     ];
     let selected_format = format_opts
         .iter()

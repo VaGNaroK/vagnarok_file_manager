@@ -482,6 +482,8 @@ pub struct Strings {
     pub arch_format_zip: &'static str,
     pub arch_format_tar: &'static str,
     pub arch_format_targz: &'static str,
+    pub arch_format_tarxz: &'static str,
+    pub arch_format_tarbz2: &'static str,
     pub arch_level_store: &'static str,
     pub arch_level_min: &'static str,
     pub arch_level_normal: &'static str,
@@ -1355,6 +1357,8 @@ impl Strings {
         let arch_format_zip = resolve("arch-format-zip");
         let arch_format_tar = resolve("arch-format-tar");
         let arch_format_targz = resolve("arch-format-targz");
+        let arch_format_tarxz = resolve("arch-format-tarxz");
+        let arch_format_tarbz2 = resolve("arch-format-tarbz2");
         let arch_level_store = resolve("arch-level-store");
         let arch_level_min = resolve("arch-level-min");
         let arch_level_normal = resolve("arch-level-normal");
@@ -1997,6 +2001,8 @@ impl Strings {
             arch_format_zip,
             arch_format_tar,
             arch_format_targz,
+            arch_format_tarxz,
+            arch_format_tarbz2,
             arch_level_store,
             arch_level_min,
             arch_level_normal,

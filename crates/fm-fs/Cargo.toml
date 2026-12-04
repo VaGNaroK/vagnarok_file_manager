@@ -12,12 +12,15 @@ rar-extract = ["dep:unrar-rs"]
 [dependencies]
 argon2.workspace = true
 async-trait.workspace = true
+bzip2.workspace = true
 chacha20poly1305.workspace = true
 compact_str.workspace = true
 directories.workspace = true
 flate2.workspace = true
 fm-core.workspace = true
+lzma-rust2.workspace = true
 rand.workspace = true
+ruzstd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sevenz-rust2.workspace = true

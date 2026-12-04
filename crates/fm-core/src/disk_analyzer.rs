@@ -39,8 +39,8 @@ impl DiskCategory {
             "iso" | "img" | "vdi" | "vmdk" | "qcow2" | "vhd" | "vhdx" | "bin" | "cue" | "dmg" => {
                 return Self::IsoAndDisks;
             }
-            "zip" | "tar" | "gz" | "xz" | "zst" | "bz2" | "7z" | "rar" | "deb" | "rpm"
-            | "appimage" => return Self::Archives,
+            "zip" | "tar" | "gz" | "tgz" | "xz" | "txz" | "zst" | "zstd" | "tzst" | "bz2"
+            | "tbz2" | "tbz" | "7z" | "rar" | "deb" | "rpm" | "appimage" => return Self::Archives,
             "mp4" | "mkv" | "webm" | "avi" | "mov" | "mp3" | "flac" | "wav" | "ogg" | "png"
             | "jpg" | "jpeg" | "webp" | "gif" | "svg" | "psd" | "raw" => return Self::Media,
             "pdf" | "doc" | "docx" | "odt" | "xls" | "xlsx" | "ppt" | "pptx" | "txt" | "md"

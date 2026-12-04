@@ -234,7 +234,8 @@ pub fn entry_icon<'a>(
             let color = Color::from_rgb8(0x02, 0x84, 0xC7);
             (icon_image().size(size).color(color), color)
         }
-        "tar" | "gz" | "zip" | "xz" | "zst" | "7z" | "rar" => {
+        "tar" | "gz" | "tgz" | "zip" | "xz" | "txz" | "bz2" | "tbz2" | "tbz" | "zst" | "zstd"
+        | "tzst" | "7z" | "rar" => {
             let color = Color::from_rgb8(0xD9, 0x77, 0x06);
             (icon_file_archive().size(size).color(color), color)
         }

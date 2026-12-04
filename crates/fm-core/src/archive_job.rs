@@ -8,7 +8,7 @@ use crate::domain::JobState;
 
 /// Formatos suportados para criação de pacotes na janela "Compactar como...".
 ///
-/// `.rar` é intencionalmente ausente aqui por ser formato proprietário (suportado apenas na extração).
+/// `.rar` e `.tar.zst` são suportados na abertura/extração (somente leitura na engine pura Rust).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ArchiveFormat {
     #[default]
@@ -16,10 +16,19 @@ pub enum ArchiveFormat {
     Zip,
     Tar,
     TarGz,
+    TarXz,
+    TarBz2,
 }
 
 impl ArchiveFormat {
-    pub const ALL: [Self; 4] = [Self::SevenZ, Self::Zip, Self::Tar, Self::TarGz];
+    pub const ALL: [Self; 6] = [
+        Self::SevenZ,
+        Self::Zip,
+        Self::Tar,
+        Self::TarGz,
+        Self::TarXz,
+        Self::TarBz2,
+    ];
 
     /// Extensão padrão do arquivo resultante (sem o ponto inicial).
     #[must_use]
@@ -29,6 +38,8 @@ impl ArchiveFormat {
             Self::Zip => "zip",
             Self::Tar => "tar",
             Self::TarGz => "tar.gz",
+            Self::TarXz => "tar.xz",
+            Self::TarBz2 => "tar.bz2",
         }
     }
 
@@ -227,8 +238,24 @@ pub fn strip_known_archive_suffix(file_name: &str) -> String {
 
     let stripped = if lower.ends_with(".tar.gz") {
         &without_split[..without_split.len() - ".tar.gz".len()]
+    } else if lower.ends_with(".tar.xz") {
+        &without_split[..without_split.len() - ".tar.xz".len()]
+    } else if lower.ends_with(".tar.bz2") {
+        &without_split[..without_split.len() - ".tar.bz2".len()]
+    } else if lower.ends_with(".tar.zst") {
+        &without_split[..without_split.len() - ".tar.zst".len()]
+    } else if lower.ends_with(".tar.zstd") {
+        &without_split[..without_split.len() - ".tar.zstd".len()]
     } else if lower.ends_with(".tgz") {
         &without_split[..without_split.len() - ".tgz".len()]
+    } else if lower.ends_with(".txz") {
+        &without_split[..without_split.len() - ".txz".len()]
+    } else if lower.ends_with(".tbz2") {
+        &without_split[..without_split.len() - ".tbz2".len()]
+    } else if lower.ends_with(".tbz") {
+        &without_split[..without_split.len() - ".tbz".len()]
+    } else if lower.ends_with(".tzst") {
+        &without_split[..without_split.len() - ".tzst".len()]
     } else if lower.ends_with(".zip") {
         &without_split[..without_split.len() - ".zip".len()]
     } else if lower.ends_with(".tar") {
@@ -265,6 +292,14 @@ fn strip_numeric_split_suffix(name: &str) -> &str {
             || base_lower.ends_with(".tar")
             || base_lower.ends_with(".tar.gz")
             || base_lower.ends_with(".tgz")
+            || base_lower.ends_with(".tar.xz")
+            || base_lower.ends_with(".txz")
+            || base_lower.ends_with(".tar.bz2")
+            || base_lower.ends_with(".tbz2")
+            || base_lower.ends_with(".tbz")
+            || base_lower.ends_with(".tar.zst")
+            || base_lower.ends_with(".tar.zstd")
+            || base_lower.ends_with(".tzst")
         {
             return base;
         }
@@ -366,6 +401,18 @@ mod tests {
     #[test]
     fn strips_archive_and_multipart_rar_suffixes() {
         assert_eq!(strip_known_archive_suffix("backup.tar.gz"), "backup");
+        assert_eq!(
+            strip_known_archive_suffix("koreader-linux-x86_64-v2026.07.1.tar.xz"),
+            "koreader-linux-x86_64-v2026.07.1"
+        );
+        assert_eq!(strip_known_archive_suffix("pkg.txz"), "pkg");
+        assert_eq!(strip_known_archive_suffix("logs.tar.bz2"), "logs");
+        assert_eq!(strip_known_archive_suffix("logs.tbz2"), "logs");
+        assert_eq!(strip_known_archive_suffix("arch-pkg.tar.zst"), "arch-pkg");
+        assert_eq!(strip_known_archive_suffix("arch-pkg.tzst"), "arch-pkg");
+        assert_eq!(strip_known_archive_suffix("backup.tar.xz.001"), "backup");
+        assert_eq!(strip_known_archive_suffix("backup.tar.bz2.001"), "backup");
+        assert_eq!(strip_known_archive_suffix("backup.tar.zst.001"), "backup");
         assert_eq!(strip_known_archive_suffix("pacote.7z"), "pacote");
         assert_eq!(strip_known_archive_suffix("pacote.7z.001"), "pacote");
         assert_eq!(strip_known_archive_suffix("backup.tar.gz.001"), "backup");

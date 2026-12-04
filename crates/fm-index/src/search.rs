@@ -559,7 +559,12 @@ fn is_known_binary_extension(ext: &str) -> bool {
             | "bz2"
             | "xz"
             | "zst"
+            | "zstd"
             | "tgz"
+            | "txz"
+            | "tbz2"
+            | "tbz"
+            | "tzst"
             | "exe"
             | "dll"
             | "so"
@@ -801,7 +806,20 @@ pub(crate) fn matches_type_ext(ext: &str, filter: FileTypeFilter) -> bool {
         ),
         FileTypeFilter::Archives => matches!(
             lower.as_str(),
-            "zip" | "tar" | "gz" | "tgz" | "xz" | "bz2" | "7z" | "rar" | "zst"
+            "zip"
+                | "tar"
+                | "gz"
+                | "tgz"
+                | "xz"
+                | "txz"
+                | "bz2"
+                | "tbz2"
+                | "tbz"
+                | "7z"
+                | "rar"
+                | "zst"
+                | "zstd"
+                | "tzst"
         ),
     }
 }

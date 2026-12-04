@@ -1,16 +1,21 @@
-//! Provedor somente leitura para navegação virtual dentro de `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.7z` e `.rar`.
+//! Provedor somente leitura para navegação virtual dentro de `.zip`, `.tar`, `.tar.gz`, `.tgz`,
+//! `.tar.xz`, `.txz`, `.tar.bz2`, `.tbz2`, `.tbz`, `.tar.zst`, `.tzst`, `.7z` e `.rar`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bzip2::read::MultiBzDecoder;
 use compact_str::CompactString;
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use fm_core::{
     DirectorySnapshot, EntryKind, FileEntry, FsError, PermissionsMeta, compute_entry_id,
 };
+use lzma_rust2::XzReader;
+use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
+use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use sevenz_rust2::{ArchiveReader as SevenZReader, Password as SevenZPassword};
 use tar::Archive;
 use tokio_util::sync::CancellationToken;
@@ -21,6 +26,9 @@ pub enum ArchiveKind {
     Zip,
     Tar,
     TarGz,
+    TarXz,
+    TarBz2,
+    TarZst,
     SevenZ,
     #[cfg(feature = "rar-extract")]
     Rar,
@@ -32,6 +40,9 @@ impl ArchiveKind {
             Self::Zip => "zip",
             Self::Tar => "tar",
             Self::TarGz => "tar.gz",
+            Self::TarXz => "tar.xz",
+            Self::TarBz2 => "tar.bz2",
+            Self::TarZst => "tar.zst",
             Self::SevenZ => "7z",
             #[cfg(feature = "rar-extract")]
             Self::Rar => "rar",
@@ -39,14 +50,22 @@ impl ArchiveKind {
     }
 }
 
-/// Detecta pelo nome se o arquivo é um contêiner suportado (`zip`, `tar`, `tar.gz`, `tgz`, `7z`, `rar`)
-/// ou volume dividido sequencial (`.7z.001`, `.zip.001`, `.tar.001`, `.tar.gz.001`, `.tgz.001`).
+/// Detecta pelo nome se o arquivo é um contêiner suportado (`zip`, `tar`, `tar.gz`, `tgz`,
+/// `tar.xz`, `txz`, `tar.bz2`, `tbz2`, `tbz`, `tar.zst`, `tzst`, `tar.zstd`, `7z`, `rar`)
+/// ou volume dividido sequencial (`.7z.001`, `.zip.001`, `.tar.001`, `.tar.gz.001`, `.tar.xz.001`,
+/// `.tar.bz2.001`, `.tar.zst.001`, etc.).
 pub fn detect_archive_kind(path: &Path) -> Option<ArchiveKind> {
     if let Some((base_path, _)) = split_volume_base_and_width(path) {
         return detect_single_archive_kind(&base_path).filter(|k| {
             matches!(
                 k,
-                ArchiveKind::Zip | ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::SevenZ
+                ArchiveKind::Zip
+                    | ArchiveKind::Tar
+                    | ArchiveKind::TarGz
+                    | ArchiveKind::TarXz
+                    | ArchiveKind::TarBz2
+                    | ArchiveKind::TarZst
+                    | ArchiveKind::SevenZ
             )
         });
     }
@@ -57,6 +76,12 @@ fn detect_single_archive_kind(path: &Path) -> Option<ArchiveKind> {
     let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
     if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         Some(ArchiveKind::TarGz)
+    } else if name.ends_with(".tar.xz") || name.ends_with(".txz") {
+        Some(ArchiveKind::TarXz)
+    } else if name.ends_with(".tar.bz2") || name.ends_with(".tbz2") || name.ends_with(".tbz") {
+        Some(ArchiveKind::TarBz2)
+    } else if name.ends_with(".tar.zst") || name.ends_with(".tar.zstd") || name.ends_with(".tzst") {
+        Some(ArchiveKind::TarZst)
     } else if name.ends_with(".zip") {
         Some(ArchiveKind::Zip)
     } else if name.ends_with(".tar") {
@@ -82,9 +107,13 @@ pub(crate) fn split_volume_base_and_width(path: &Path) -> Option<(PathBuf, usize
     let base = path.with_extension("");
     let kind = detect_single_archive_kind(&base)?;
     match kind {
-        ArchiveKind::Zip | ArchiveKind::Tar | ArchiveKind::TarGz | ArchiveKind::SevenZ => {
-            Some((base, ext.len().max(3)))
-        }
+        ArchiveKind::Zip
+        | ArchiveKind::Tar
+        | ArchiveKind::TarGz
+        | ArchiveKind::TarXz
+        | ArchiveKind::TarBz2
+        | ArchiveKind::TarZst
+        | ArchiveKind::SevenZ => Some((base, ext.len().max(3))),
         #[cfg(feature = "rar-extract")]
         ArchiveKind::Rar => None,
     }
@@ -250,8 +279,26 @@ pub fn list_archive_dir(
         }
         ArchiveKind::TarGz => {
             let reader = open_archive_reader(archive_path)?;
-            let gz = GzDecoder::new(reader);
+            let gz = MultiGzDecoder::new(reader);
             let mut archive = Archive::new(gz);
+            scan_tar_entries(&mut archive, archive_path, cancel, &mut feed_entry)?;
+        }
+        ArchiveKind::TarXz => {
+            let reader = open_archive_reader(archive_path)?;
+            let xz = XzReader::new(reader, true);
+            let mut archive = Archive::new(xz);
+            scan_tar_entries(&mut archive, archive_path, cancel, &mut feed_entry)?;
+        }
+        ArchiveKind::TarBz2 => {
+            let reader = open_archive_reader(archive_path)?;
+            let bz2 = MultiBzDecoder::new(reader);
+            let mut archive = Archive::new(bz2);
+            scan_tar_entries(&mut archive, archive_path, cancel, &mut feed_entry)?;
+        }
+        ArchiveKind::TarZst => {
+            let reader = open_archive_reader(archive_path)?;
+            let zst = MultiZstdReader::new(reader);
+            let mut archive = Archive::new(zst);
             scan_tar_entries(&mut archive, archive_path, cancel, &mut feed_entry)?;
         }
         ArchiveKind::SevenZ => {
@@ -406,8 +453,26 @@ pub fn read_archive_bytes(
         }
         ArchiveKind::TarGz => {
             let reader = open_archive_reader(archive_path)?;
-            let gz = GzDecoder::new(reader);
+            let gz = MultiGzDecoder::new(reader);
             let mut archive = Archive::new(gz);
+            read_tar_entry_bytes(&mut archive, archive_path, inner_path, max_bytes, cancel)
+        }
+        ArchiveKind::TarXz => {
+            let reader = open_archive_reader(archive_path)?;
+            let xz = XzReader::new(reader, true);
+            let mut archive = Archive::new(xz);
+            read_tar_entry_bytes(&mut archive, archive_path, inner_path, max_bytes, cancel)
+        }
+        ArchiveKind::TarBz2 => {
+            let reader = open_archive_reader(archive_path)?;
+            let bz2 = MultiBzDecoder::new(reader);
+            let mut archive = Archive::new(bz2);
+            read_tar_entry_bytes(&mut archive, archive_path, inner_path, max_bytes, cancel)
+        }
+        ArchiveKind::TarZst => {
+            let reader = open_archive_reader(archive_path)?;
+            let zst = MultiZstdReader::new(reader);
+            let mut archive = Archive::new(zst);
             read_tar_entry_bytes(&mut archive, archive_path, inner_path, max_bytes, cancel)
         }
         ArchiveKind::SevenZ => {
@@ -600,6 +665,75 @@ fn read_tar_entry_bytes<R: Read>(
         }
     }
     Err(FsError::NotFound(archive_path.join(target_inner)))
+}
+
+/// Decodificador Zstandard puro em Rust com suporte a múltiplos frames consecutivos e frames ignoráveis.
+pub(crate) struct MultiZstdReader<R: Read> {
+    source: BufReader<R>,
+    decoder: FrameDecoder,
+    started: bool,
+}
+
+impl<R: Read> MultiZstdReader<R> {
+    pub(crate) fn new(source: R) -> Self {
+        Self {
+            source: BufReader::new(source),
+            decoder: FrameDecoder::new(),
+            started: false,
+        }
+    }
+
+    fn init_next_frame(&mut self) -> io::Result<bool> {
+        loop {
+            if self.source.fill_buf()?.is_empty() {
+                return Ok(false);
+            }
+            match self.decoder.reset(&mut self.source) {
+                Ok(()) => {
+                    self.started = true;
+                    return Ok(true);
+                }
+                Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
+                    length,
+                    ..
+                })) => {
+                    let mut limited = (&mut self.source).take(u64::from(length));
+                    let skipped = io::copy(&mut limited, &mut io::sink())?;
+                    if skipped < u64::from(length) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "frame ignorável Zstd truncado",
+                        ));
+                    }
+                }
+                Err(err) => return Err(io::Error::other(err)),
+            }
+        }
+    }
+}
+
+impl<R: Read> Read for MultiZstdReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if (!self.started || (self.decoder.is_finished() && self.decoder.can_collect() == 0))
+                && !self.init_next_frame()?
+            {
+                return Ok(0);
+            }
+            while self.decoder.can_collect() == 0 && !self.decoder.is_finished() {
+                self.decoder
+                    .decode_blocks(&mut self.source, BlockDecodingStrategy::UptoBlocks(1))
+                    .map_err(io::Error::other)?;
+            }
+            let n = self.decoder.read(buf)?;
+            if n > 0 {
+                return Ok(n);
+            }
+        }
+    }
 }
 
 pub(crate) fn open_shared_archive(path: &Path) -> Result<File, FsError> {
@@ -930,6 +1064,90 @@ mod tests {
         )
         .expect("read tgz file");
         assert_eq!(bytes, b"cargo = 1");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lists_and_reads_tar_xz_tar_bz2_and_multiframe_tar_zst() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("vagnarok_tar_codecs_test_{nanos}"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        // Constrói um payload tar em memória com diretório, arquivo e symlink
+        let mut raw_tar = Vec::new();
+        {
+            let mut tar_builder = tar::Builder::new(&mut raw_tar);
+            let payload = b"koreader-readme-payload";
+            let mut header = tar::Header::new_gnu();
+            header.set_size(payload.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar_builder
+                .append_data(&mut header, "share/README.md", &payload[..])
+                .expect("append readme");
+            tar_builder.finish().expect("finish tar");
+        }
+
+        // 1. .tar.xz
+        let txz_path = dir.join("koreader.tar.xz");
+        {
+            let file = File::create(&txz_path).expect("create txz");
+            let mut xz = lzma_rust2::XzWriter::new(file, lzma_rust2::XzOptions::with_preset(1))
+                .expect("xz writer");
+            std::io::Write::write_all(&mut xz, &raw_tar).expect("write xz");
+            xz.finish().expect("finish xz");
+        }
+        assert_eq!(detect_archive_kind(&txz_path), Some(ArchiveKind::TarXz));
+
+        // 2. .tar.bz2
+        let tbz2_path = dir.join("backup.tar.bz2");
+        {
+            let file = File::create(&tbz2_path).expect("create tbz2");
+            let mut bz2 = bzip2::write::BzEncoder::new(file, bzip2::Compression::fast());
+            std::io::Write::write_all(&mut bz2, &raw_tar).expect("write bz2");
+            bz2.finish().expect("finish bz2");
+        }
+        assert_eq!(detect_archive_kind(&tbz2_path), Some(ArchiveKind::TarBz2));
+
+        // 3. .tar.zst com dois frames consecutivos (testa MultiZstdReader)
+        let tzst_path = dir.join("archpkg.tar.zst");
+        {
+            let mid = raw_tar.len() / 2;
+            let mut compressed = ruzstd::encoding::compress_to_vec(
+                &raw_tar[..mid],
+                ruzstd::encoding::CompressionLevel::Fastest,
+            );
+            compressed.extend_from_slice(&ruzstd::encoding::compress_to_vec(
+                &raw_tar[mid..],
+                ruzstd::encoding::CompressionLevel::Fastest,
+            ));
+            std::fs::write(&tzst_path, compressed).expect("write tzst");
+        }
+        assert_eq!(detect_archive_kind(&tzst_path), Some(ArchiveKind::TarZst));
+
+        let cancel = CancellationToken::new();
+        for (path, kind) in [
+            (&txz_path, ArchiveKind::TarXz),
+            (&tbz2_path, ArchiveKind::TarBz2),
+            (&tzst_path, ArchiveKind::TarZst),
+        ] {
+            let root_snap = list_archive_dir(path, "", kind, 1, &cancel).expect("list root");
+            assert_eq!(root_snap.entries.len(), 1);
+            assert!(root_snap.entries[0].kind.is_dir_like());
+            assert_eq!(root_snap.entries[0].name, "share");
+
+            let sub_snap = list_archive_dir(path, "share", kind, 2, &cancel).expect("list share");
+            assert_eq!(sub_snap.entries.len(), 1);
+            assert_eq!(sub_snap.entries[0].name, "README.md");
+
+            let bytes = read_archive_bytes(path, "share/README.md", kind, 1024, &cancel)
+                .expect("read README");
+            assert_eq!(bytes, b"koreader-readme-payload");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

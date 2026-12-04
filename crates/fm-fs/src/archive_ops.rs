@@ -1,5 +1,5 @@
-//! Engine assíncrono e seguro de compactação (`.7z`, `.zip`, `.tar`, `.tar.gz`)
-//! e extração (`.zip`, `.tar`, `.tar.gz`, `.7z`, `.rar`), com proteção anti Zip-Slip.
+//! Engine assíncrono e seguro de compactação (`.7z`, `.zip`, `.tar`, `.tar.gz`, `.tar.xz`, `.tar.bz2`)
+//! e extração (`.zip`, `.tar`, `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`, `.7z`, `.rar`), com proteção anti Zip-Slip.
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
@@ -7,14 +7,17 @@ use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, UNIX_EPOCH};
 
+use bzip2::read::MultiBzDecoder;
+use bzip2::write::BzEncoder;
 use compact_str::CompactString;
 use flate2::Compression;
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use fm_core::{
     ArchiveFormat, ArchiveJobKind, ArchiveJobProgress, CompressionLevel, ConflictPolicy,
     ExtractTargetMode, FsError, JobState, sanitize_archive_rel_path, strip_known_archive_suffix,
 };
+use lzma_rust2::{XzOptions, XzReader, XzWriter};
 use sevenz_rust2::{
     ArchiveEntry as SevenZEntry, ArchiveReader as SevenZReader, ArchiveWriter as SevenZWriter,
     EncoderConfiguration, EncoderMethod, NtTime, Password as SevenZPassword,
@@ -26,9 +29,19 @@ use tokio_util::sync::CancellationToken;
 use zip::{CompressionMethod, ZipArchive, ZipWriter, result::ZipError, write::SimpleFileOptions};
 
 use crate::archive::{
-    ArchiveKind, append_volume_ext, detect_archive_kind, open_archive_reader, open_shared_archive,
+    ArchiveKind, MultiZstdReader, append_volume_ext, detect_archive_kind, open_archive_reader,
+    open_shared_archive,
 };
 use crate::map_io_err;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TarCodec {
+    None,
+    Gzip,
+    Xz,
+    Bzip2,
+    Zstd,
+}
 
 const PROGRESS_EMIT_INTERVAL_MS: u64 = 60;
 const IO_BUF_BYTES: usize = 64 * 1024;
@@ -70,7 +83,7 @@ pub async fn run_compress_job(
     })?
 }
 
-/// Extrai um arquivo compactado (`.zip`, `.tar`, `.tar.gz`, `.7z`, `.rar`) em segundo plano.
+/// Extrai um arquivo compactado (`.zip`, `.tar`, `.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar.zst`, `.7z`, `.rar`) em segundo plano.
 pub async fn run_extract_job(
     job_id: u64,
     archive_path: PathBuf,
@@ -652,7 +665,7 @@ fn compress_blocking(
             dest_writer,
             &output_path,
             &pack_entries,
-            false,
+            TarCodec::None,
             effective_level,
             &mut tracker,
         ),
@@ -660,7 +673,23 @@ fn compress_blocking(
             dest_writer,
             &output_path,
             &pack_entries,
-            true,
+            TarCodec::Gzip,
+            effective_level,
+            &mut tracker,
+        ),
+        ArchiveFormat::TarXz => write_tar_archive(
+            dest_writer,
+            &output_path,
+            &pack_entries,
+            TarCodec::Xz,
+            effective_level,
+            &mut tracker,
+        ),
+        ArchiveFormat::TarBz2 => write_tar_archive(
+            dest_writer,
+            &output_path,
+            &pack_entries,
+            TarCodec::Bzip2,
             effective_level,
             &mut tracker,
         ),
@@ -956,31 +985,71 @@ fn write_tar_archive(
     dest_writer: ArchiveDestWriter,
     dest_label: &Path,
     entries: &[PackEntry],
-    gzip: bool,
+    codec: TarCodec,
     level: CompressionLevel,
     tracker: &mut ProgressTracker<'_>,
 ) -> Result<ArchiveDestWriter, FsError> {
-    if gzip {
-        let compression = match level {
-            CompressionLevel::Store => Compression::none(),
-            CompressionLevel::Minimum => Compression::fast(),
-            CompressionLevel::Normal => Compression::default(),
-            CompressionLevel::Maximum => Compression::best(),
-        };
-        let mut builder = TarBuilder::new(GzEncoder::new(dest_writer, compression));
-        write_tar_entries(&mut builder, entries, tracker)?;
-        let gz = builder
-            .into_inner()
-            .map_err(|e| map_io_err(dest_label, e))?;
-        let inner = gz.finish().map_err(|e| map_io_err(dest_label, e))?;
-        Ok(inner)
-    } else {
-        let mut builder = TarBuilder::new(dest_writer);
-        write_tar_entries(&mut builder, entries, tracker)?;
-        let inner = builder
-            .into_inner()
-            .map_err(|e| map_io_err(dest_label, e))?;
-        Ok(inner)
+    match codec {
+        TarCodec::None => {
+            let mut builder = TarBuilder::new(dest_writer);
+            write_tar_entries(&mut builder, entries, tracker)?;
+            let inner = builder
+                .into_inner()
+                .map_err(|e| map_io_err(dest_label, e))?;
+            Ok(inner)
+        }
+        TarCodec::Gzip => {
+            let compression = match level {
+                CompressionLevel::Store => Compression::none(),
+                CompressionLevel::Minimum => Compression::fast(),
+                CompressionLevel::Normal => Compression::default(),
+                CompressionLevel::Maximum => Compression::best(),
+            };
+            let mut builder = TarBuilder::new(GzEncoder::new(dest_writer, compression));
+            write_tar_entries(&mut builder, entries, tracker)?;
+            let gz = builder
+                .into_inner()
+                .map_err(|e| map_io_err(dest_label, e))?;
+            let inner = gz.finish().map_err(|e| map_io_err(dest_label, e))?;
+            Ok(inner)
+        }
+        TarCodec::Xz => {
+            let mut xz_opts = match level {
+                CompressionLevel::Store => XzOptions::with_preset(0),
+                CompressionLevel::Minimum => XzOptions::with_preset(1),
+                CompressionLevel::Normal => XzOptions::with_preset(5),
+                CompressionLevel::Maximum => XzOptions::with_preset(7),
+            };
+            xz_opts.lzma_options.dict_size =
+                xz_opts.lzma_options.dict_size.min(MAX_LZMA2_DICT_BYTES);
+            let xz_writer =
+                XzWriter::new(dest_writer, xz_opts).map_err(|e| map_io_err(dest_label, e))?;
+            let mut builder = TarBuilder::new(xz_writer);
+            write_tar_entries(&mut builder, entries, tracker)?;
+            let xz = builder
+                .into_inner()
+                .map_err(|e| map_io_err(dest_label, e))?;
+            let inner = xz.finish().map_err(|e| map_io_err(dest_label, e))?;
+            Ok(inner)
+        }
+        TarCodec::Bzip2 => {
+            let compression = match level {
+                CompressionLevel::Store | CompressionLevel::Minimum => bzip2::Compression::fast(),
+                CompressionLevel::Normal => bzip2::Compression::default(),
+                CompressionLevel::Maximum => bzip2::Compression::best(),
+            };
+            let mut builder = TarBuilder::new(BzEncoder::new(dest_writer, compression));
+            write_tar_entries(&mut builder, entries, tracker)?;
+            let bz = builder
+                .into_inner()
+                .map_err(|e| map_io_err(dest_label, e))?;
+            let inner = bz.finish().map_err(|e| map_io_err(dest_label, e))?;
+            Ok(inner)
+        }
+        TarCodec::Zstd => Err(FsError::Io {
+            path: dest_label.to_path_buf(),
+            message: "compactação em .tar.zst não suportada".to_owned(),
+        }),
     }
 }
 
@@ -1103,13 +1172,42 @@ fn extract_blocking(
             archive_path,
             &dest_root,
             None,
-            false,
+            TarCodec::None,
             conflict,
             &mut tracker,
         ),
-        ArchiveKind::TarGz => {
-            extract_tar(archive_path, &dest_root, None, true, conflict, &mut tracker)
-        }
+        ArchiveKind::TarGz => extract_tar(
+            archive_path,
+            &dest_root,
+            None,
+            TarCodec::Gzip,
+            conflict,
+            &mut tracker,
+        ),
+        ArchiveKind::TarXz => extract_tar(
+            archive_path,
+            &dest_root,
+            None,
+            TarCodec::Xz,
+            conflict,
+            &mut tracker,
+        ),
+        ArchiveKind::TarBz2 => extract_tar(
+            archive_path,
+            &dest_root,
+            None,
+            TarCodec::Bzip2,
+            conflict,
+            &mut tracker,
+        ),
+        ArchiveKind::TarZst => extract_tar(
+            archive_path,
+            &dest_root,
+            None,
+            TarCodec::Zstd,
+            conflict,
+            &mut tracker,
+        ),
         ArchiveKind::SevenZ => extract_sevenz(
             archive_path,
             &dest_root,
@@ -1216,13 +1314,42 @@ fn extract_entries_blocking(
             archive_path,
             dest_dir,
             filter,
-            false,
+            TarCodec::None,
             conflict,
             &mut tracker,
         ),
-        ArchiveKind::TarGz => {
-            extract_tar(archive_path, dest_dir, filter, true, conflict, &mut tracker)
-        }
+        ArchiveKind::TarGz => extract_tar(
+            archive_path,
+            dest_dir,
+            filter,
+            TarCodec::Gzip,
+            conflict,
+            &mut tracker,
+        ),
+        ArchiveKind::TarXz => extract_tar(
+            archive_path,
+            dest_dir,
+            filter,
+            TarCodec::Xz,
+            conflict,
+            &mut tracker,
+        ),
+        ArchiveKind::TarBz2 => extract_tar(
+            archive_path,
+            dest_dir,
+            filter,
+            TarCodec::Bzip2,
+            conflict,
+            &mut tracker,
+        ),
+        ArchiveKind::TarZst => extract_tar(
+            archive_path,
+            dest_dir,
+            filter,
+            TarCodec::Zstd,
+            conflict,
+            &mut tracker,
+        ),
         ArchiveKind::SevenZ => extract_sevenz(
             archive_path,
             dest_dir,
@@ -1437,31 +1564,67 @@ fn extract_tar(
     archive_path: &Path,
     dest_root: &Path,
     selected_inner_paths: Option<&[String]>,
-    gzip: bool,
+    codec: TarCodec,
     conflict: ConflictPolicy,
     tracker: &mut ProgressTracker<'_>,
 ) -> Result<(), FsError> {
     let reader = open_archive_reader(archive_path)?;
-    if gzip {
-        let mut archive = TarArchive::new(GzDecoder::new(reader));
-        extract_tar_stream(
-            &mut archive,
-            archive_path,
-            dest_root,
-            selected_inner_paths,
-            conflict,
-            tracker,
-        )
-    } else {
-        let mut archive = TarArchive::new(reader);
-        extract_tar_stream(
-            &mut archive,
-            archive_path,
-            dest_root,
-            selected_inner_paths,
-            conflict,
-            tracker,
-        )
+    match codec {
+        TarCodec::None => {
+            let mut archive = TarArchive::new(reader);
+            extract_tar_stream(
+                &mut archive,
+                archive_path,
+                dest_root,
+                selected_inner_paths,
+                conflict,
+                tracker,
+            )
+        }
+        TarCodec::Gzip => {
+            let mut archive = TarArchive::new(MultiGzDecoder::new(reader));
+            extract_tar_stream(
+                &mut archive,
+                archive_path,
+                dest_root,
+                selected_inner_paths,
+                conflict,
+                tracker,
+            )
+        }
+        TarCodec::Xz => {
+            let mut archive = TarArchive::new(XzReader::new(reader, true));
+            extract_tar_stream(
+                &mut archive,
+                archive_path,
+                dest_root,
+                selected_inner_paths,
+                conflict,
+                tracker,
+            )
+        }
+        TarCodec::Bzip2 => {
+            let mut archive = TarArchive::new(MultiBzDecoder::new(reader));
+            extract_tar_stream(
+                &mut archive,
+                archive_path,
+                dest_root,
+                selected_inner_paths,
+                conflict,
+                tracker,
+            )
+        }
+        TarCodec::Zstd => {
+            let mut archive = TarArchive::new(MultiZstdReader::new(reader));
+            extract_tar_stream(
+                &mut archive,
+                archive_path,
+                dest_root,
+                selected_inner_paths,
+                conflict,
+                tracker,
+            )
+        }
     }
 }
 
@@ -1925,10 +2088,16 @@ fn unique_sibling_archive_path(target: &Path, check_split: bool) -> PathBuf {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "archive".to_owned());
     let lower = name.to_ascii_lowercase();
-    let (stem, ext) = if lower.ends_with(".tar.gz") && name.len() > ".tar.gz".len() {
+    const COMPOUND_TAR_EXTS: [&str; 5] =
+        [".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.zstd"];
+    let (stem, ext) = if let Some(compound) = COMPOUND_TAR_EXTS
+        .iter()
+        .copied()
+        .find(|suffix| lower.ends_with(suffix) && name.len() > suffix.len())
+    {
         (
-            name[..name.len() - ".tar.gz".len()].to_owned(),
-            Some("tar.gz".to_owned()),
+            name[..name.len() - compound.len()].to_owned(),
+            Some(compound.trim_start_matches('.').to_owned()),
         )
     } else if let Some((s, e)) = name.rsplit_once('.')
         && !s.is_empty()
@@ -1995,6 +2164,8 @@ mod tests {
             (ArchiveFormat::Zip, CompressionLevel::Minimum),
             (ArchiveFormat::Tar, CompressionLevel::Store),
             (ArchiveFormat::TarGz, CompressionLevel::Normal),
+            (ArchiveFormat::TarXz, CompressionLevel::Minimum),
+            (ArchiveFormat::TarBz2, CompressionLevel::Normal),
         ] {
             let out_dir = root.join(format!("out_{}_{:?}", format.extension(), level));
             fs::create_dir_all(&out_dir).expect("mkdir out");
@@ -2351,6 +2522,8 @@ mod tests {
             ArchiveFormat::Zip,
             ArchiveFormat::Tar,
             ArchiveFormat::TarGz,
+            ArchiveFormat::TarXz,
+            ArchiveFormat::TarBz2,
         ] {
             let out_dir = root.join(format!("out_{}", format.extension()));
             fs::create_dir_all(&out_dir).expect("mkdir out");
@@ -2435,6 +2608,87 @@ mod tests {
         .expect("single-volume fallback ok");
         assert_eq!(single_out, small_dir.join("unico.zip"));
         assert!(!small_dir.join("unico.zip.001").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn extracts_tar_zst_and_selective_tar_xz_entries() {
+        let root = temp_workspace("zst_xz_extract");
+        let mut raw_tar = Vec::new();
+        {
+            let mut builder = TarBuilder::new(&mut raw_tar);
+            for (rel, content) in [
+                ("share/README.md", b"readme-content".as_slice()),
+                ("lib/engine.so", b"binary-blob".as_slice()),
+            ] {
+                let mut header = TarHeader::new_gnu();
+                header.set_size(content.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder
+                    .append_data(&mut header, rel, content)
+                    .expect("append tar entry");
+            }
+            builder.finish().expect("finish tar");
+        }
+
+        // Cria `.tar.zst` e testa extração completa em subpasta
+        let zst_path = root.join("pacote.tar.zst");
+        let compressed_zst = ruzstd::encoding::compress_to_vec(
+            raw_tar.as_slice(),
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+        fs::write(&zst_path, compressed_zst).expect("write zst");
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let extracted_dir = run_async(run_extract_job(
+            60,
+            zst_path.clone(),
+            ExtractTargetMode::Subfolder,
+            ConflictPolicy::Overwrite,
+            None,
+            CancellationToken::new(),
+            tx,
+        ))
+        .expect("extract tar.zst ok");
+        assert_eq!(extracted_dir, root.join("pacote"));
+        assert_eq!(
+            fs::read(extracted_dir.join("share/README.md")).expect("read readme"),
+            b"readme-content"
+        );
+        assert_eq!(
+            fs::read(extracted_dir.join("lib/engine.so")).expect("read engine"),
+            b"binary-blob"
+        );
+
+        // Cria `.tar.xz` e testa extração seletiva (arrastar para fora)
+        let xz_path = root.join("koreader.tar.xz");
+        {
+            let f = File::create(&xz_path).expect("create xz");
+            let mut xz = XzWriter::new(f, XzOptions::with_preset(1)).expect("xz writer");
+            xz.write_all(&raw_tar).expect("write xz");
+            xz.finish().expect("finish xz");
+        }
+        let drag_out_dir = root.join("drag_out");
+        fs::create_dir_all(&drag_out_dir).expect("mkdir drag_out");
+        let (tx2, _rx2) = mpsc::unbounded_channel();
+        run_async(run_extract_entries_job(
+            61,
+            xz_path,
+            vec!["share/README.md".to_owned()],
+            drag_out_dir.clone(),
+            ConflictPolicy::Overwrite,
+            None,
+            CancellationToken::new(),
+            tx2,
+        ))
+        .expect("selective tar.xz extract ok");
+        assert_eq!(
+            fs::read(drag_out_dir.join("README.md")).expect("read dragged readme"),
+            b"readme-content"
+        );
+        assert!(!drag_out_dir.join("engine.so").exists());
 
         let _ = fs::remove_dir_all(&root);
     }

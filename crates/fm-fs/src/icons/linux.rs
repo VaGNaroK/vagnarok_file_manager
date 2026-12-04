@@ -593,7 +593,8 @@ fn candidate_icon_names(key: &SystemIconKey, mime: &MimeTable) -> Vec<String> {
             }
             match lower.as_str() {
                 "rs" | "py" | "js" | "ts" | "sh" | "bash" => names.push("text-x-script".to_owned()),
-                "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" => {
+                "zip" | "tar" | "gz" | "tgz" | "xz" | "txz" | "bz2" | "tbz2" | "tbz" | "zst"
+                | "zstd" | "tzst" | "7z" | "rar" => {
                     names.push("package-x-generic".to_owned());
                 }
                 "pdf" => names.push("application-pdf".to_owned()),
