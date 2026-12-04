@@ -21,4 +21,12 @@ Este diretório contém a especificação executável do **Vagnarok File Manager
 2. Após concluir e validar qualquer alteração (código, documentação, specs, assets ou CI/CD), faça o `git commit` antes de encerrar a tarefa — salvo quando o usuário pedir explicitamente para não commitar.
 3. Revise `git status` para não versionar arquivos temporários ou diretórios ignorados e utilize mensagens no padrão Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, etc.).
 4. Sempre informe ao usuário na resposta final os commits criados (hash curto, mensagem e resumo do escopo).
-5. **Checklist de Release**: Todo bump de versão ou lançamento (alpha/beta/rc/estável) deve atualizar obrigatoriamente `Cargo.toml`, `Cargo.lock`, `CHANGELOG.md` e `README.md` (badge de versão, estágio atual, resumo de funcionalidades e atalhos) antes de criar e enviar a tag.
+5. **Checklist de Release (7 arquivos sincronizados)**: Todo bump de versão ou lançamento (alpha/beta/rc/estável) deve atualizar obrigatoriamente e em conjunto:
+   * `Cargo.toml` (`[workspace.package].version` — fonte única dos 8 crates e `CARGO_PKG_VERSION`)
+   * `Cargo.lock` (sincronizado e válido sob `--locked`)
+   * `CHANGELOG.md` (seção `## [<versão>] — YYYY-MM-DD` + linha no resumo cronológico)
+   * `README.md` (badge de versão, estágio atual, novas funcionalidades e atalhos)
+   * `packaging/linux/dev.vagnarok.FileManager.metainfo.xml` (primeira tag `<release version="<versão>" date="YYYY-MM-DD">` no topo de `<releases>`)
+   * `packaging/windows/vagnarok.iss` (fallbacks `#define AppVersion` e `#define NumericVersion`)
+   * `crates/fm-app/vagnarok.manifest` (`assemblyIdentity version="<major>.<minor>.<patch>.<rev>"`)
+   * A sincronia completa desses 7 arquivos é exigida pelo `scripts/cut-release.sh` e bloqueada automaticamente pelo job `preflight` em `.github/workflows/release.yml` (detalhes em [05-tech-stack-prototype.md](05-tech-stack-prototype.md)).

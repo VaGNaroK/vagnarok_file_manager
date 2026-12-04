@@ -53,18 +53,10 @@ jobs:
           import re
           import sys
           import tomllib
+          import xml.etree.ElementTree as ET
 
           version = sys.argv[1]
-          with open("Cargo.toml", "rb") as f:
-              cargo = tomllib.load(f)
-
-          cargo_version = cargo["workspace"]["package"]["version"]
-          if cargo_version != version:
-              print(
-                  f"::error::Versao do Cargo.toml ({cargo_version}) difere da tag ({version}).",
-                  file=sys.stderr,
-              )
-              sys.exit(1)
+          errors = []
 
           m = re.match(r"^(\d+\.\d+\.\d+)(?:-(.+))?$", version)
           if not m:
@@ -80,9 +72,39 @@ jobs:
           numeric_version = f"{base_ver}.{pre_num}"
           is_prerelease = "true" if pre else "false"
 
-          os.makedirs("release-meta", exist_ok=True)
+          # 1. Cargo.toml ([workspace.package].version)
+          with open("Cargo.toml", "rb") as f:
+              cargo = tomllib.load(f)
+          cargo_version = cargo["workspace"]["package"]["version"]
+          if cargo_version != version:
+              errors.append(
+                  f"Cargo.toml ({cargo_version}) difere da tag ({version})."
+              )
+
+          # 2. Cargo.lock (todos os crates do workspace)
+          if not os.path.exists("Cargo.lock"):
+              errors.append("Cargo.lock ausente.")
+          else:
+              with open("Cargo.lock", "rb") as f:
+                  lock = tomllib.load(f)
+              ws_members = [os.path.basename(p) for p in cargo["workspace"]["members"]]
+              lock_versions = {
+                  pkg["name"]: pkg.get("version")
+                  for pkg in lock.get("package", [])
+                  if pkg.get("name") in ws_members
+              }
+              for crate_name in ws_members:
+                  lv = lock_versions.get(crate_name)
+                  if lv != version:
+                      errors.append(
+                          f"Cargo.lock crate '{crate_name}' ({lv}) difere da tag ({version})."
+                      )
+
+          # 3. CHANGELOG.md (secao da release obrigatoria)
           notes = ""
-          if os.path.exists("CHANGELOG.md"):
+          if not os.path.exists("CHANGELOG.md"):
+              errors.append("CHANGELOG.md ausente.")
+          else:
               with open("CHANGELOG.md", "r", encoding="utf-8") as f:
                   changelog = f.read()
               pattern = re.compile(
@@ -90,12 +112,83 @@ jobs:
                   re.MULTILINE | re.DOTALL,
               )
               match = pattern.search(changelog)
-              if match:
+              if not match or not match.group(1).strip():
+                  errors.append(
+                      f"CHANGELOG.md nao contem a secao '## [{version}]' com notas de release."
+                  )
+              else:
                   notes = match.group(1).strip()
 
-          if not notes:
-              notes = f"Release `{version}` do **Vagnarok File Manager**."
+          # 4. README.md (badge / estagio atual sincronizado com a tag)
+          if not os.path.exists("README.md"):
+              errors.append("README.md ausente.")
+          else:
+              with open("README.md", "r", encoding="utf-8") as f:
+                  readme = f.read()
+              if f"v{version}" not in readme:
+                  errors.append(
+                      f"README.md nao referencia 'v{version}' (badge/estagio atual desatualizado)."
+                  )
 
+          # 5. packaging/linux/dev.vagnarok.FileManager.metainfo.xml (1a tag <release> no topo)
+          metainfo_path = "packaging/linux/dev.vagnarok.FileManager.metainfo.xml"
+          if not os.path.exists(metainfo_path):
+              errors.append(f"{metainfo_path} ausente.")
+          else:
+              root = ET.parse(metainfo_path).getroot()
+              releases_el = root.find("releases")
+              first_release = releases_el.find("release") if releases_el is not None else None
+              if first_release is None:
+                  errors.append(f"{metainfo_path} nao possui tags <release>.")
+              else:
+                  top_ver = first_release.attrib.get("version")
+                  top_date = first_release.attrib.get("date", "")
+                  if top_ver != version:
+                      errors.append(
+                          f"{metainfo_path}: primeira tag <release> e '{top_ver}', esperado '{version}'."
+                      )
+                  if not re.match(r"^\d{4}-\d{2}-\d{2}$", top_date):
+                      errors.append(
+                          f"{metainfo_path}: atributo date invalido ('{top_date}') na release '{top_ver}'."
+                      )
+
+          # 6. packaging/windows/vagnarok.iss (fallbacks AppVersion e NumericVersion)
+          iss_path = "packaging/windows/vagnarok.iss"
+          if not os.path.exists(iss_path):
+              errors.append(f"{iss_path} ausente.")
+          else:
+              with open(iss_path, "r", encoding="utf-8") as f:
+                  iss = f.read()
+              app_ver_m = re.search(r'#define\s+AppVersion\s+"([^"]+)"', iss)
+              num_ver_m = re.search(r'#define\s+NumericVersion\s+"([^"]+)"', iss)
+              if not app_ver_m or app_ver_m.group(1) != version:
+                  errors.append(
+                      f"{iss_path}: fallback AppVersion ({app_ver_m.group(1) if app_ver_m else 'ausente'}) difere de '{version}'."
+                  )
+              if not num_ver_m or num_ver_m.group(1) != numeric_version:
+                  errors.append(
+                      f"{iss_path}: fallback NumericVersion ({num_ver_m.group(1) if num_ver_m else 'ausente'}) difere de '{numeric_version}'."
+                  )
+
+          # 7. crates/fm-app/vagnarok.manifest (assemblyIdentity version)
+          manifest_path = "crates/fm-app/vagnarok.manifest"
+          if not os.path.exists(manifest_path):
+              errors.append(f"{manifest_path} ausente.")
+          else:
+              with open(manifest_path, "r", encoding="utf-8") as f:
+                  manifest_txt = f.read()
+              man_m = re.search(r'<assemblyIdentity[^>]*\bversion="([^"]+)"', manifest_txt)
+              if not man_m or man_m.group(1) != numeric_version:
+                  errors.append(
+                      f"{manifest_path}: assemblyIdentity version ({man_m.group(1) if man_m else 'ausente'}) difere de '{numeric_version}'."
+                  )
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+
+          os.makedirs("release-meta", exist_ok=True)
           with open("release-meta/RELEASE_NOTES.md", "w", encoding="utf-8") as f:
               f.write(notes + "\n")
 

@@ -106,7 +106,21 @@ strip = "symbols"
 
 ---
 
-## Política de Empacotamento e Versionamento da Primeira Versão Estável
+## Política de Empacotamento e Versionamento (Single Source of Truth)
+
+### Matriz Obrigatória de Arquivos Versionados (7 arquivos)
+
+Para evitar qualquer discrepância entre a tag Git, a janela *Sobre*, o `.deb`, o Flatpak (Warehouse / GNOME Software / Discover) e o instalador/executável do Windows, **todo bump de versão ou release** deve manter sincronizados os 7 arquivos abaixo (validados automaticamente pelo `scripts/cut-release.sh` e bloqueados no `preflight` de `.github/workflows/release.yml`):
+
+| Arquivo | Campo Obrigatório | Regra de Sincronização |
+| :--- | :--- | :--- |
+| `Cargo.toml` | `[workspace.package].version` | Igual à tag sem prefixo `v` (ex.: `0.1.0-alpha.14` ou `0.2.0`); herdado por todos os 8 crates e pela janela *Sobre* (`CARGO_PKG_VERSION`) |
+| `Cargo.lock` | `[[package]]` dos 8 crates `fm-*` | Sempre atualizado em conjunto e validado com `--locked` |
+| `CHANGELOG.md` | Seção `## [<versão>] — YYYY-MM-DD` + tabela de marcos | Extraído automaticamente como Release Notes no GitHub Releases |
+| `README.md` | Badge de versão, estágio atual, novidades e exemplo de release | Deve referenciar `v<versão>` sem defasagem |
+| `packaging/linux/dev.vagnarok.FileManager.metainfo.xml` | Primeira tag `<release version="<versão>" date="YYYY-MM-DD">` | **Obrigatório no topo de `<releases>`** (AppStream usa a primeira entrada para exibir a versão instalada no Flatpak/Warehouse/GNOME Software) |
+| `packaging/windows/vagnarok.iss` | Fallbacks `AppVersion` e `NumericVersion` | `AppVersion` = `<versão>`; `NumericVersion` = `<major>.<minor>.<patch>.<pre_num>` (ex.: `0.1.0.14` para `0.1.0-alpha.14`, `0.2.0.0` para `0.2.0`) |
+| `crates/fm-app/vagnarok.manifest` | `assemblyIdentity version="..."` | Igual a `NumericVersion` (`<major>.<minor>.<patch>.<pre_num>`) |
 
 * **Atualização in-place (Linux e Windows)**:
   * **Linux `.deb`**: pacote de nome fixo `vagnarok-file-manager` sobrescreve binário e assets preservando `~/.config/vagnarok-file-manager/`.

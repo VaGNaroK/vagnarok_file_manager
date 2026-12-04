@@ -39,18 +39,55 @@ if [[ ! -f "CHANGELOG.md" ]] || ! grep -Eq "^## \[${VERSION}\]" "CHANGELOG.md"; 
   exit 1
 fi
 
-METAINFO="packaging/linux/dev.vagnarok.FileManager.metainfo.xml"
-if [[ ! -f "${METAINFO}" ]] || ! grep -Fq "<release version=\"${VERSION}\"" "${METAINFO}"; then
-  echo "Erro: adicione '<release version=\"${VERSION}\" date=\"YYYY-MM-DD\">' no topo de ${METAINFO} antes de cortar a release." >&2
+if [[ ! -f "README.md" ]] || ! grep -Fq "v${VERSION}" "README.md"; then
+  echo "Erro: atualize README.md (badge/estagio atual para 'v${VERSION}') antes de cortar a release." >&2
   exit 1
 fi
 
-echo "==> Atualizando [workspace.package].version em Cargo.toml para ${VERSION}..."
+METAINFO="packaging/linux/dev.vagnarok.FileManager.metainfo.xml"
+python3 - "${METAINFO}" "${VERSION}" << 'PY'
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+path, expected = sys.argv[1], sys.argv[2]
+try:
+    root = ET.parse(path).getroot()
+except Exception as exc:
+    print(f"Erro ao ler {path}: {exc}", file=sys.stderr)
+    sys.exit(1)
+
+releases = root.find("releases")
+first = releases.find("release") if releases is not None else None
+if first is None or first.attrib.get("version") != expected:
+    found = first.attrib.get("version") if first is not None else "nenhuma"
+    print(
+        f"Erro: adicione '<release version=\"{expected}\" date=\"YYYY-MM-DD\">' como a PRIMEIRA tag em {path} (atual no topo: {found}).",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+date_val = first.attrib.get("date", "")
+if not re.match(r"^\d{4}-\d{2}-\d{2}$", date_val):
+    print(f"Erro: atributo date invalido ('{date_val}') no topo de {path}.", file=sys.stderr)
+    sys.exit(1)
+PY
+
+echo "==> Atualizando versao em Cargo.toml, vagnarok.iss e vagnarok.manifest para ${VERSION}..."
 python3 - "${VERSION}" << 'PY'
 import re
 import sys
 
 new_version = sys.argv[1]
+m = re.match(r"^(\d+\.\d+\.\d+)(?:-(.+))?$", new_version)
+base_ver, pre = m.group(1), m.group(2)
+pre_num = 0
+if pre:
+    pm = re.search(r"(\d+)$", pre)
+    if pm:
+        pre_num = min(int(pm.group(1)), 65535)
+numeric_version = f"{base_ver}.{pre_num}"
+
+# 1. Cargo.toml
 with open("Cargo.toml", "r", encoding="utf-8") as f:
     lines = f.readlines()
 
@@ -72,14 +109,44 @@ if not updated:
 
 with open("Cargo.toml", "w", encoding="utf-8") as f:
     f.writelines(out)
+
+# 2. packaging/windows/vagnarok.iss
+iss_path = "packaging/windows/vagnarok.iss"
+with open(iss_path, "r", encoding="utf-8") as f:
+    iss = f.read()
+iss_new, n1 = re.subn(
+    r'(#define\s+AppVersion\s+)"[^"]+"', rf'\g<1>"{new_version}"', iss, count=1
+)
+iss_new, n2 = re.subn(
+    r'(#define\s+NumericVersion\s+)"[^"]+"', rf'\g<1>"{numeric_version}"', iss_new, count=1
+)
+if n1 != 1 or n2 != 1:
+    print(f"Erro: falhou ao atualizar AppVersion/NumericVersion em {iss_path}.", file=sys.stderr)
+    sys.exit(1)
+with open(iss_path, "w", encoding="utf-8") as f:
+    f.write(iss_new)
+
+# 3. crates/fm-app/vagnarok.manifest
+man_path = "crates/fm-app/vagnarok.manifest"
+with open(man_path, "r", encoding="utf-8") as f:
+    man = f.read()
+man_new, n3 = re.subn(
+    r'(<assemblyIdentity[^>]*\bversion=)"[^"]+"', rf'\g<1>"{numeric_version}"', man, count=1
+)
+if n3 != 1:
+    print(f"Erro: falhou ao atualizar assemblyIdentity version em {man_path}.", file=sys.stderr)
+    sys.exit(1)
+with open(man_path, "w", encoding="utf-8") as f:
+    f.write(man_new)
 PY
 
 echo "==> Validando build e testes do workspace (e atualizando Cargo.lock)..."
 cargo check --workspace --all-targets
+cargo check --locked --workspace --all-targets
 cargo test --workspace
 
 echo "==> Criando commit e tag anotada ${TAG}..."
-git add Cargo.toml Cargo.lock
+git add Cargo.toml Cargo.lock packaging/windows/vagnarok.iss crates/fm-app/vagnarok.manifest
 if ! git diff --cached --quiet; then
   git commit -m "chore(release): prepare ${TAG}"
 fi

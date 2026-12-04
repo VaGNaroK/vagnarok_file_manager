@@ -3,7 +3,7 @@
   #define AppVersion "0.1.0-alpha.14"
 #endif
 #ifndef NumericVersion
-  #define NumericVersion "0.1.0.0"
+  #define NumericVersion "0.1.0.14"
 #endif
 
 [Setup]
