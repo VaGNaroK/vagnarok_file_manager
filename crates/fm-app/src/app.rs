@@ -41,7 +41,7 @@ pub use crate::bulk_rename::{
 };
 use crate::disk_analyzer::{DiskAnalyzerMsg, DiskAnalyzerState};
 use crate::duplicate_finder::{DuplicateFinderMsg, DuplicateFinderState};
-use crate::telegram_drive::{TelegramDriveMsg, TelegramDriveState};
+use crate::telegram_drive::{TelegramDriveMsg, TelegramDriveState, TelegramPhase};
 use crate::updater::UpdateCheckState;
 use crate::views;
 use crate::views::vault_modal::{
@@ -1841,12 +1841,20 @@ impl App {
             }
             Message::TabSelect(id) => {
                 self.context_menu = None;
-                if self.tabs.iter().any(|t| t.id == id) {
+                if let Some(tg_path) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == id)
+                    .map(|t| t.current_path.clone())
+                {
                     self.active_tab = id;
                     self.focus_split_pane(SplitPane::Left);
                     self.path_editing = false;
                     self.quicklook_open = false;
                     self.canvas_scroll_y = 0.0;
+                    if fm_core::is_virtual_telegram_path(&tg_path) {
+                        return self.activate_telegram_tab(id, &tg_path);
+                    }
                     let thumb_task = self.queue_visible_thumbnails();
                     return Task::batch([
                         operation::snap_to(canvas_scroll_id(), RelativeOffset::START),
@@ -1932,13 +1940,27 @@ impl App {
                 }
             }
             Message::RefreshActiveTab => {
-                let req = self.alloc_request_id();
                 let active = self.active_tab_id();
-                let target_path = self.current_tab_mut().map(|tab| {
-                    prepare_tab_for_load(tab, req);
-                    tab.current_path.clone()
-                });
-                if let Some(path) = target_path {
+                let current_path = self.current_tab().map(|t| t.current_path.clone());
+                if let Some(path) = current_path {
+                    if fm_core::is_virtual_telegram_path(&path) {
+                        if self.telegram_drive.phase == TelegramPhase::Ready {
+                            let download_dir = self
+                                .places
+                                .downloads
+                                .clone()
+                                .unwrap_or_else(|| self.places.home.clone());
+                            return self
+                                .telegram_drive
+                                .update(TelegramDriveMsg::RefreshCatalog, download_dir)
+                                .map(Message::Telegram);
+                        }
+                        return self.activate_telegram_tab(active, &path);
+                    }
+                    let req = self.alloc_request_id();
+                    if let Some(tab) = self.current_tab_mut() {
+                        prepare_tab_for_load(tab, req);
+                    }
                     let cancel = self.reset_tab_cancel(active);
                     spawn_list_task(Arc::clone(&self.vfs), active, path, req, cancel)
                 } else {
@@ -2409,12 +2431,14 @@ impl App {
                 let right_id = TabId(self.next_tab_id);
                 self.next_tab_id += 1;
                 let req = self.alloc_request_id();
+                let is_telegram = fm_core::is_virtual_telegram_path(&initial_path);
                 let mut right_tab = TabState::new(right_id, initial_path.clone());
+                right_tab.title = display_tab_title(&initial_path);
                 right_tab.view_mode = view_mode;
                 right_tab.sort = sort;
                 right_tab.show_hidden = show_hidden;
                 right_tab.active_request_id = req;
-                right_tab.is_loading = true;
+                right_tab.is_loading = !is_telegram;
                 self.canvas_viewport_width = None;
                 self.split_view = Some(SplitViewState {
                     right_tab,
@@ -2427,6 +2451,9 @@ impl App {
                     right_viewport_width: None,
                 });
                 let cancel = self.reset_tab_cancel(right_id);
+                if is_telegram {
+                    return self.activate_telegram_tab(right_id, &initial_path);
+                }
                 Task::batch([
                     spawn_list_task(Arc::clone(&self.vfs), right_id, initial_path, req, cancel),
                     operation::snap_to(secondary_canvas_scroll_id(), RelativeOffset::START),
@@ -7593,36 +7620,40 @@ impl App {
         self.record_last_visited_dir(&path);
         let cancel = self.reset_tab_cancel(tab_id);
         if fm_core::is_virtual_telegram_path(&path) {
-            let tab_opt = if let Some(split) = self.split_view.as_mut()
-                && split.right_tab.id == tab_id
-            {
-                Some(&mut split.right_tab)
-            } else {
-                self.tabs.iter_mut().find(|t| t.id == tab_id)
-            };
-            if let Some(tab) = tab_opt {
-                tab.is_loading = false;
-                tab.last_error = None;
-                tab.raw_entries.clear();
-                tab.visible_entries.clear();
-                self.telegram_drive.grid_mode = matches!(tab.view_mode, ViewMode::Grid);
-                self.telegram_drive.scroll_y = 0.0;
-            }
-            self.telegram_drive.sync_from_virtual_path(&path);
-            let download_dir = self
-                .places
-                .downloads
-                .clone()
-                .unwrap_or_else(|| self.places.home.clone());
-            return self
-                .telegram_drive
-                .update(TelegramDriveMsg::EnsureBootstrapped, download_dir)
-                .map(Message::Telegram);
+            return self.activate_telegram_tab(tab_id, &path);
         }
         Task::batch([
             spawn_list_task(Arc::clone(&self.vfs), tab_id, path, request_id, cancel),
             operation::snap_to(scroll_id, RelativeOffset::START),
         ])
+    }
+
+    fn activate_telegram_tab(&mut self, tab_id: TabId, path: &std::path::Path) -> Task<Message> {
+        let tab_opt = if let Some(split) = self.split_view.as_mut()
+            && split.right_tab.id == tab_id
+        {
+            Some(&mut split.right_tab)
+        } else {
+            self.tabs.iter_mut().find(|t| t.id == tab_id)
+        };
+        if let Some(tab) = tab_opt {
+            tab.is_loading = false;
+            tab.last_error = None;
+            tab.title = display_tab_title(path);
+            tab.raw_entries.clear();
+            tab.visible_entries.clear();
+            self.telegram_drive.grid_mode = matches!(tab.view_mode, ViewMode::Grid);
+            self.telegram_drive.scroll_y = 0.0;
+        }
+        self.telegram_drive.sync_from_virtual_path(path);
+        let download_dir = self
+            .places
+            .downloads
+            .clone()
+            .unwrap_or_else(|| self.places.home.clone());
+        self.telegram_drive
+            .update(TelegramDriveMsg::EnsureBootstrapped, download_dir)
+            .map(Message::Telegram)
     }
 
     fn record_last_visited_dir(&mut self, path: &std::path::Path) {
@@ -9502,24 +9533,36 @@ impl App {
         for path in unique_paths {
             let id = TabId(self.next_tab_id);
             self.next_tab_id += 1;
-            if first_new_id.is_none() {
+            let is_first = first_new_id.is_none();
+            if is_first {
                 first_new_id = Some(id);
             }
             let req = self.alloc_request_id();
             let mut tab = TabState::new(id, path.clone());
+            tab.title = display_tab_title(&path);
             tab.view_mode = self.config.default_view_mode;
             tab.sort.dirs_first = self.config.dirs_first;
             tab.active_request_id = req;
-            tab.is_loading = true;
-            self.tabs.push(tab);
-            let cancel = self.reset_tab_cancel(id);
-            tasks.push(spawn_list_task(
-                Arc::clone(&self.vfs),
-                id,
-                path,
-                req,
-                cancel,
-            ));
+            if fm_core::is_virtual_telegram_path(&path) {
+                tab.is_loading = false;
+                tab.last_error = None;
+                self.tabs.push(tab);
+                let _ = self.reset_tab_cancel(id);
+                if is_first {
+                    tasks.push(self.activate_telegram_tab(id, &path));
+                }
+            } else {
+                tab.is_loading = true;
+                self.tabs.push(tab);
+                let cancel = self.reset_tab_cancel(id);
+                tasks.push(spawn_list_task(
+                    Arc::clone(&self.vfs),
+                    id,
+                    path,
+                    req,
+                    cancel,
+                ));
+            }
         }
 
         if let Some(id) = first_new_id {
