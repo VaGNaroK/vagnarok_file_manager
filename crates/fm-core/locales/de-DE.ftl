@@ -504,6 +504,7 @@ tip-split-view = Geteilte Ansicht (F3)
 close-split-pane = Geteilte Ansicht schließen (F3)
 drag-move-prefix = Verschieben
 drag-copy-prefix = Kopieren
+drag-extract-prefix = Entpacken
 drag-ctrl-copy-hint = Strg = Kopieren
 update-available-banner = Neue stabile Version verfügbar:
 update-download-btn = Update herunterladen

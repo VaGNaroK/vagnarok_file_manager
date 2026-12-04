@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use fm_core::{
     DriveInfo, DriveKind, Strings, SystemIconKey, SystemPlaceKind, drive_needs_disambiguation,
     drive_short_device_name, format_bytes,
@@ -7,7 +9,7 @@ use iced::Alignment::Center;
 use iced::widget::{
     Space, button, column, container, mouse_area, row, scrollable, space, text, tooltip,
 };
-use iced::{Element, Length, Padding};
+use iced::{Background, Border, Color, Element, Length, Padding};
 use lucide_icons::iced::{
     icon_arrow_up_from_line, icon_chevron_down, icon_chevron_right, icon_clock, icon_cloud,
     icon_database, icon_disc_3, icon_download, icon_file_text, icon_folder, icon_hard_drive,
@@ -221,6 +223,8 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
     }
 
     let mut quick_col = column![].spacing(2);
+    let is_dragging = app.entry_drag.is_some();
+    let dragging_from_archive = app.is_dragging_from_archive();
     let home_path = app.places.home.clone();
     let home_active = app
         .current_tab()
@@ -233,9 +237,12 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
         palette,
         Message::SelectSidebar(SidebarTarget::Home),
         Some(Message::OpenSidebarContextMenu {
-            path: home_path,
+            path: home_path.clone(),
             is_favorite: false,
         }),
+        Some(home_path),
+        is_dragging,
+        app.drag_hover_sidebar.as_ref(),
     );
 
     if collapsed {
@@ -291,6 +298,9 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
                         path: sub_path.clone(),
                         is_favorite: false,
                     }),
+                    Some(sub_path.clone()),
+                    is_dragging,
+                    app.drag_hover_sidebar.as_ref(),
                 );
                 quick_col = quick_col.push(
                     container(sub_btn)
@@ -322,6 +332,9 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
                 path: recent_path,
                 is_favorite: false,
             }),
+            None,
+            is_dragging,
+            app.drag_hover_sidebar.as_ref(),
         ));
     }
 
@@ -338,9 +351,12 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
                 palette,
                 Message::SelectSidebar(target),
                 Some(Message::OpenSidebarContextMenu {
-                    path: resolved,
+                    path: resolved.clone(),
                     is_favorite: false,
                 }),
+                Some(resolved),
+                is_dragging,
+                app.drag_hover_sidebar.as_ref(),
             ));
         }
     }
@@ -362,9 +378,12 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
         palette,
         Message::SelectSidebar(SidebarTarget::TelegramDrive),
         Some(Message::OpenSidebarContextMenu {
-            path: tg_path,
+            path: tg_path.clone(),
             is_favorite: false,
         }),
+        (!dragging_from_archive).then_some(tg_path),
+        is_dragging,
+        app.drag_hover_sidebar.as_ref(),
     )]
     .spacing(4);
     sections = sections.push(cloud_col);
@@ -434,6 +453,7 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
                 is_ejectable: drive.is_ejectable,
                 is_disk_image: drive.is_disk_image,
             };
+            let drive_drop_target = drive.is_mounted.then(|| drive.mount_path.clone());
             let btn = with_tooltip(
                 sidebar_drive_btn(
                     render_drive_icon(app, drive, icon, 16.0),
@@ -444,6 +464,9 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
                     palette,
                     primary_msg,
                     ctx_msg,
+                    drive_drop_target,
+                    is_dragging,
+                    app.drag_hover_sidebar.as_ref(),
                 ),
                 tip_text,
                 tooltip::Position::Right,
@@ -568,6 +591,9 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
                     path: fav_path.clone(),
                     is_favorite: true,
                 }),
+                Some(fav_path.clone()),
+                is_dragging,
+                app.drag_hover_sidebar.as_ref(),
             ));
         }
         sections = sections.push(fav_col);
@@ -588,6 +614,9 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
                 path: trash_path.clone(),
                 is_favorite: false,
             }),
+            None,
+            is_dragging,
+            app.drag_hover_sidebar.as_ref(),
         ));
     }
 
@@ -601,6 +630,9 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
                 palette,
                 Message::OpenPreferences,
                 Some(Message::OpenPreferencesContextMenu),
+                None,
+                is_dragging,
+                app.drag_hover_sidebar.as_ref(),
             ),
             strings.tip_preferences,
             tooltip::Position::Top,
@@ -659,6 +691,7 @@ fn section_header<'a>(label: &'a str, palette: ThemePalette) -> Element<'a, Mess
     .into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sidebar_btn_owned<'a>(
     icon: Element<'a, Message>,
     label: String,
@@ -667,7 +700,15 @@ fn sidebar_btn_owned<'a>(
     palette: ThemePalette,
     msg: Message,
     right_click: Option<Message>,
+    drop_target: Option<PathBuf>,
+    is_dragging: bool,
+    drag_hover_sidebar: Option<&PathBuf>,
 ) -> Element<'a, Message> {
+    let is_drop_hovered = is_dragging
+        && drop_target
+            .as_ref()
+            .is_some_and(|p| drag_hover_sidebar == Some(p));
+
     let content: Element<'a, Message> = if collapsed {
         row![space::horizontal(), icon, space::horizontal()]
             .align_y(Center)
@@ -678,7 +719,11 @@ fn sidebar_btn_owned<'a>(
             container(
                 text(label)
                     .size(13)
-                    .font(if active { FONT_UI_SEMIBOLD } else { FONT_UI })
+                    .font(if active || is_drop_hovered {
+                        FONT_UI_SEMIBOLD
+                    } else {
+                        FONT_UI
+                    })
                     .wrapping(text::Wrapping::None),
             )
             .width(Length::Fill)
@@ -693,11 +738,41 @@ fn sidebar_btn_owned<'a>(
         .width(Length::Fill)
         .padding([6, 10])
         .style(styles::sidebar_item_button(palette, active))
-        .on_press(msg);
-    if let Some(ctx_msg) = right_click {
-        mouse_area(btn).on_right_press(ctx_msg).into()
+        .on_press_maybe((!is_dragging).then_some(msg));
+
+    let wrapped: Element<'a, Message> = if is_drop_hovered {
+        container(btn)
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.14,
+                    ..palette.accent_primary
+                })),
+                border: Border {
+                    color: palette.accent_primary,
+                    width: 1.5,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
     } else {
         btn.into()
+    };
+
+    if right_click.is_some() || (is_dragging && drop_target.is_some()) {
+        let mut area = mouse_area(wrapped);
+        if let Some(ctx_msg) = right_click {
+            area = area.on_right_press(ctx_msg);
+        }
+        if is_dragging && let Some(target_path) = drop_target {
+            area = area
+                .on_enter(Message::DragHoverSidebarEnter(target_path.clone()))
+                .on_exit(Message::DragHoverSidebarExit(target_path));
+        }
+        area.into()
+    } else {
+        wrapped
     }
 }
 
@@ -711,7 +786,15 @@ fn sidebar_drive_btn<'a>(
     palette: ThemePalette,
     msg: Message,
     context_msg: Message,
+    drop_target: Option<PathBuf>,
+    is_dragging: bool,
+    drag_hover_sidebar: Option<&PathBuf>,
 ) -> Element<'a, Message> {
+    let is_drop_hovered = is_dragging
+        && drop_target
+            .as_ref()
+            .is_some_and(|p| drag_hover_sidebar == Some(p));
+
     let content: Element<'a, Message> = if collapsed {
         container(icon)
             .width(Length::Fill)
@@ -721,7 +804,11 @@ fn sidebar_drive_btn<'a>(
     } else {
         let title_widget = text(title)
             .size(12.5)
-            .font(if active { FONT_UI_SEMIBOLD } else { FONT_UI })
+            .font(if active || is_drop_hovered {
+                FONT_UI_SEMIBOLD
+            } else {
+                FONT_UI
+            })
             .wrapping(text::Wrapping::None);
         let text_col: Element<'a, Message> = if let Some(sub) = subtitle {
             column![
@@ -749,9 +836,35 @@ fn sidebar_drive_btn<'a>(
         .width(Length::Fill)
         .padding(if collapsed { [8, 0] } else { [5, 10] })
         .style(styles::sidebar_item_button(palette, active))
-        .on_press(msg);
+        .on_press_maybe((!is_dragging).then_some(msg));
 
-    mouse_area(btn).on_right_press(context_msg).into()
+    let wrapped: Element<'a, Message> = if is_drop_hovered {
+        container(btn)
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(Background::Color(Color {
+                    a: 0.14,
+                    ..palette.accent_primary
+                })),
+                border: Border {
+                    color: palette.accent_primary,
+                    width: 1.5,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            })
+            .into()
+    } else {
+        btn.into()
+    };
+
+    let mut area = mouse_area(wrapped).on_right_press(context_msg);
+    if is_dragging && let Some(target_path) = drop_target {
+        area = area
+            .on_enter(Message::DragHoverSidebarEnter(target_path.clone()))
+            .on_exit(Message::DragHoverSidebarExit(target_path));
+    }
+    area.into()
 }
 
 #[cfg(test)]

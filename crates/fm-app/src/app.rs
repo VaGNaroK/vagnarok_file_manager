@@ -537,6 +537,8 @@ pub enum Message {
         path: PathBuf,
     },
     DragHoverFolderExit(PathBuf),
+    DragHoverSidebarEnter(PathBuf),
+    DragHoverSidebarExit(PathBuf),
     CycleSortField,
     SortByField {
         pane: SplitPane,
@@ -1156,6 +1158,7 @@ pub struct App {
     pub entry_drag: Option<InternalEntryDrag>,
     pub drag_hover_pane: Option<SplitPane>,
     pub drag_hover_folder: Option<(SplitPane, PathBuf)>,
+    pub drag_hover_sidebar: Option<PathBuf>,
     pub suppress_click_until: Option<Instant>,
     pub update_state: UpdateCheckState,
     pub update_banner_dismissed_session: bool,
@@ -1391,6 +1394,7 @@ impl App {
             entry_drag: None,
             drag_hover_pane: None,
             drag_hover_folder: None,
+            drag_hover_sidebar: None,
             suppress_click_until: None,
             update_state: UpdateCheckState::Idle,
             update_banner_dismissed_session: false,
@@ -1600,6 +1604,7 @@ impl App {
         self.entry_drag = None;
         self.drag_hover_pane = None;
         self.drag_hover_folder = None;
+        self.drag_hover_sidebar = None;
         self.path_editing = false;
         self.breadcrumb_menu = None;
         self.last_entry_click = None;
@@ -1869,6 +1874,13 @@ impl App {
                 Task::none()
             }
             Message::NavigateTo(path) => {
+                if self.entry_drag.is_some()
+                    || self
+                        .suppress_click_until
+                        .is_some_and(|until| Instant::now() < until)
+                {
+                    return Task::none();
+                }
                 self.context_menu = None;
                 self.navigate_active_tab(path)
             }
@@ -1934,6 +1946,13 @@ impl App {
                 }
             }
             Message::SelectSidebar(target) => {
+                if self.entry_drag.is_some()
+                    || self
+                        .suppress_click_until
+                        .is_some_and(|until| Instant::now() < until)
+                {
+                    return Task::none();
+                }
                 if let Some(path) = target.resolve_path(&self.places) {
                     self.active_sidebar = Some(target);
                     self.navigate_active_tab(path)
@@ -1958,6 +1977,13 @@ impl App {
                 Task::none()
             }
             Message::SelectDrive(path) => {
+                if self.entry_drag.is_some()
+                    || self
+                        .suppress_click_until
+                        .is_some_and(|until| Instant::now() < until)
+                {
+                    return Task::none();
+                }
                 self.active_sidebar = None;
                 self.navigate_active_tab(path)
             }
@@ -2364,6 +2390,7 @@ impl App {
                 self.entry_drag = None;
                 self.drag_hover_pane = None;
                 self.drag_hover_folder = None;
+                self.drag_hover_sidebar = None;
 
                 let (initial_path, view_mode, sort, show_hidden) = self
                     .left_tab()
@@ -2469,12 +2496,14 @@ impl App {
                     self.entry_drag = Some(drag);
                     self.drag_hover_pane = Some(pane);
                     self.drag_hover_folder = None;
+                    self.drag_hover_sidebar = None;
                 }
                 Task::none()
             }
             Message::PanePointerEnter(pane) => {
                 if self.entry_drag.is_some() {
                     self.drag_hover_pane = Some(pane);
+                    self.drag_hover_sidebar = None;
                 }
                 Task::none()
             }
@@ -2495,6 +2524,7 @@ impl App {
                 if self.entry_drag.is_some() {
                     self.drag_hover_pane = Some(pane);
                     self.drag_hover_folder = Some((pane, path));
+                    self.drag_hover_sidebar = None;
                 }
                 Task::none()
             }
@@ -2505,6 +2535,20 @@ impl App {
                     .is_some_and(|(_, p)| p == &path)
                 {
                     self.drag_hover_folder = None;
+                }
+                Task::none()
+            }
+            Message::DragHoverSidebarEnter(path) => {
+                if self.entry_drag.is_some() {
+                    self.drag_hover_sidebar = Some(path);
+                    self.drag_hover_pane = None;
+                    self.drag_hover_folder = None;
+                }
+                Task::none()
+            }
+            Message::DragHoverSidebarExit(path) => {
+                if self.drag_hover_sidebar.as_ref() == Some(&path) {
+                    self.drag_hover_sidebar = None;
                 }
                 Task::none()
             }
@@ -6258,6 +6302,7 @@ impl App {
                     self.entry_drag = None;
                     self.drag_hover_pane = None;
                     self.drag_hover_folder = None;
+                    self.drag_hover_sidebar = None;
                     if let Some(split) = &mut self.split_view {
                         split.resizing = None;
                     }
@@ -8251,13 +8296,16 @@ impl App {
         self.dispatch_transfer(mode, sources, dest_dir, ConflictPolicy::RenameAuto)
     }
 
-    pub(crate) fn current_drag_mode(&self) -> CopyMode {
-        let from_archive = self.entry_drag.as_ref().is_some_and(|d| {
+    pub(crate) fn is_dragging_from_archive(&self) -> bool {
+        self.entry_drag.as_ref().is_some_and(|d| {
             d.paths
                 .iter()
                 .any(|p| fm_fs::archive::is_inside_archive_path(p))
-        });
-        if self.current_modifiers.control() || from_archive {
+        })
+    }
+
+    pub(crate) fn current_drag_mode(&self) -> CopyMode {
+        if self.current_modifiers.control() || self.is_dragging_from_archive() {
             CopyMode::Copy
         } else {
             CopyMode::Move
@@ -8273,6 +8321,7 @@ impl App {
             .map(|s| s.right_tab.current_path.as_path());
         resolve_internal_drop_destination(
             drag,
+            self.drag_hover_sidebar.as_ref(),
             self.drag_hover_folder.as_ref(),
             self.drag_hover_pane,
             left_dir,
@@ -8287,7 +8336,8 @@ impl App {
         let drag = self.entry_drag.take();
         self.drag_hover_pane = None;
         self.drag_hover_folder = None;
-        self.suppress_click_until = Some(Instant::now() + Duration::from_millis(80));
+        self.drag_hover_sidebar = None;
+        self.suppress_click_until = Some(Instant::now() + Duration::from_millis(120));
 
         let (Some(drag), Some(dest_dir)) = (drag, dest) else {
             return Task::none();
@@ -9360,6 +9410,7 @@ impl App {
                     self.entry_drag = None;
                     self.drag_hover_pane = None;
                     self.drag_hover_folder = None;
+                    self.drag_hover_sidebar = None;
                     Task::none()
                 } else if self.context_menu.is_some() {
                     self.update(Message::CloseContextMenu)
@@ -10691,13 +10742,16 @@ pub(crate) fn collect_drag_paths(
 
 pub(crate) fn resolve_internal_drop_destination(
     drag: &InternalEntryDrag,
+    hover_sidebar: Option<&PathBuf>,
     hover_folder: Option<&(SplitPane, PathBuf)>,
     hover_pane: Option<SplitPane>,
     left_dir: Option<&std::path::Path>,
     right_dir: Option<&std::path::Path>,
     mode: CopyMode,
 ) -> Option<PathBuf> {
-    let dest = if let Some((_, folder_path)) = hover_folder {
+    let dest = if let Some(sidebar_path) = hover_sidebar {
+        sidebar_path.clone()
+    } else if let Some((_, folder_path)) = hover_folder {
         folder_path.clone()
     } else {
         match hover_pane? {
@@ -10707,8 +10761,18 @@ pub(crate) fn resolve_internal_drop_destination(
     };
 
     if fm_core::is_virtual_readonly_dir(&dest)
+        || fm_core::is_virtual_trash_path(&dest)
         || fm_fs::archive::split_archive_path(&dest).is_some()
     {
+        return None;
+    }
+
+    // Itens internos de um arquivo compactado só podem ser extraídos para diretórios locais reais.
+    let from_archive = drag
+        .paths
+        .iter()
+        .any(|p| fm_fs::archive::is_inside_archive_path(p));
+    if from_archive && fm_core::is_virtual_telegram_path(&dest) {
         return None;
     }
 
@@ -11290,6 +11354,7 @@ mod tests {
             super::resolve_internal_drop_destination(
                 &drag,
                 None,
+                None,
                 Some(super::SplitPane::Right),
                 Some(Path::new("/tmp/left")),
                 Some(Path::new("/tmp/right")),
@@ -11302,6 +11367,7 @@ mod tests {
         assert_eq!(
             super::resolve_internal_drop_destination(
                 &drag,
+                None,
                 None,
                 Some(super::SplitPane::Left),
                 Some(Path::new("/tmp/left")),
@@ -11316,6 +11382,7 @@ mod tests {
             super::resolve_internal_drop_destination(
                 &drag,
                 None,
+                None,
                 Some(super::SplitPane::Left),
                 Some(Path::new("/tmp/left")),
                 Some(Path::new("/tmp/right")),
@@ -11329,6 +11396,7 @@ mod tests {
         assert_eq!(
             super::resolve_internal_drop_destination(
                 &drag,
+                None,
                 Some(&self_folder),
                 Some(super::SplitPane::Left),
                 Some(Path::new("/tmp/left")),
@@ -11344,6 +11412,7 @@ mod tests {
         assert_eq!(
             super::resolve_internal_drop_destination(
                 &drag,
+                None,
                 Some(&child_folder),
                 Some(super::SplitPane::Right),
                 Some(Path::new("/tmp/left")),
@@ -11358,6 +11427,7 @@ mod tests {
         assert_eq!(
             super::resolve_internal_drop_destination(
                 &drag,
+                None,
                 Some(&target_folder),
                 Some(super::SplitPane::Right),
                 Some(Path::new("/tmp/left")),
@@ -11366,6 +11436,61 @@ mod tests {
             ),
             Some(PathBuf::from("/tmp/right/inbox"))
         );
+
+        // Arrastar item de dentro de arquivo compactado aberto sobre qualquer destino do Acesso Rápido
+        let test_dir = std::env::temp_dir().join(format!(
+            "vagnarok_fm_archive_drop_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&test_dir);
+        let archive_file = test_dir.join("pacote.zip");
+        let other_archive = test_dir.join("outro.zip");
+        std::fs::write(&archive_file, b"").expect("criar placeholder pacote.zip");
+        std::fs::write(&other_archive, b"").expect("criar placeholder outro.zip");
+
+        let archive_drag = super::InternalEntryDrag {
+            paths: vec![archive_file.join("fotos/praia.png")],
+            primary_label: "praia.png".into(),
+        };
+        let quick_downloads = PathBuf::from("/home/user/Downloads");
+        assert_eq!(
+            super::resolve_internal_drop_destination(
+                &archive_drag,
+                Some(&quick_downloads),
+                Some(&target_folder),
+                Some(super::SplitPane::Right),
+                Some(archive_file.as_path()),
+                Some(Path::new("/tmp/right")),
+                CopyMode::Copy,
+            ),
+            Some(quick_downloads)
+        );
+
+        // Rejeita soltar item de compactado sobre caminhos virtuais somente leitura (recent:// / trash:// / telegram://) ou outro compactado
+        for blocked in [
+            PathBuf::from(fm_core::VIRTUAL_RECENT_PATH),
+            PathBuf::from(fm_core::VIRTUAL_TRASH_PATH),
+            PathBuf::from(fm_core::VIRTUAL_TELEGRAM_DRIVE_PATH),
+            other_archive.clone(),
+            other_archive.join("sub"),
+        ] {
+            assert_eq!(
+                super::resolve_internal_drop_destination(
+                    &archive_drag,
+                    Some(&blocked),
+                    None,
+                    None,
+                    Some(archive_file.as_path()),
+                    None,
+                    CopyMode::Copy,
+                ),
+                None,
+                "destino bloqueado deveria retornar None: {}",
+                blocked.display()
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&test_dir);
     }
 
     #[test]

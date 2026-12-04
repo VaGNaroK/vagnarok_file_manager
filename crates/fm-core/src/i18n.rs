@@ -587,6 +587,7 @@ pub struct Strings {
     pub close_split_pane: &'static str,
     pub drag_move_prefix: &'static str,
     pub drag_copy_prefix: &'static str,
+    pub drag_extract_prefix: &'static str,
     pub drag_ctrl_copy_hint: &'static str,
     pub update_available_banner: &'static str,
     pub update_download_btn: &'static str,
@@ -1459,6 +1460,7 @@ impl Strings {
         let close_split_pane = resolve("close-split-pane");
         let drag_move_prefix = resolve("drag-move-prefix");
         let drag_copy_prefix = resolve("drag-copy-prefix");
+        let drag_extract_prefix = resolve("drag-extract-prefix");
         let drag_ctrl_copy_hint = resolve("drag-ctrl-copy-hint");
         let update_available_banner = resolve("update-available-banner");
         let update_download_btn = resolve("update-download-btn");
@@ -2100,6 +2102,7 @@ impl Strings {
             close_split_pane,
             drag_move_prefix,
             drag_copy_prefix,
+            drag_extract_prefix,
             drag_ctrl_copy_hint,
             update_available_banner,
             update_download_btn,

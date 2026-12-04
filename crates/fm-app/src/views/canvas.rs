@@ -22,8 +22,8 @@ use iced::{
 };
 use lucide_icons::iced::{
     icon_align_center, icon_align_left, icon_arrow_left, icon_arrow_right, icon_arrow_up,
-    icon_arrow_up_down, icon_clipboard_paste, icon_copy, icon_eye, icon_eye_off, icon_filter,
-    icon_folder_tree, icon_info, icon_minus, icon_pencil, icon_pie_chart, icon_plus,
+    icon_arrow_up_down, icon_clipboard_paste, icon_copy, icon_eye, icon_eye_off, icon_file_archive,
+    icon_filter, icon_folder_tree, icon_info, icon_minus, icon_pencil, icon_pie_chart, icon_plus,
     icon_rotate_ccw, icon_scissors, icon_shapes, icon_shield_alert, icon_star, icon_terminal,
     icon_trash_2, icon_x,
 };
@@ -447,13 +447,14 @@ fn split_divider<'a>(split: &'a SplitViewState, palette: ThemePalette) -> Elemen
         .into()
 }
 
-/// Pill flutuante seguindo o cursor durante drag & drop interno entre painéis/pastas.
+/// Pill flutuante seguindo o cursor durante drag & drop interno entre painéis/pastas/barra lateral.
 pub fn drag_preview_overlay<'a>(
     app: &'a App,
     drag: &'a InternalEntryDrag,
     palette: ThemePalette,
     strings: Strings,
 ) -> Element<'a, Message> {
+    let from_archive = app.is_dragging_from_archive();
     let mode = app.current_drag_mode();
     let dest = app.current_drag_destination();
     let count = drag.paths.len();
@@ -463,16 +464,32 @@ pub fn drag_preview_overlay<'a>(
     } else {
         strings.format_items_count(count)
     };
-    let prefix = match mode {
-        CopyMode::Copy => strings.drag_copy_prefix,
-        CopyMode::Move => strings.drag_move_prefix,
+    let prefix = if from_archive {
+        strings.drag_extract_prefix
+    } else {
+        match mode {
+            CopyMode::Copy => strings.drag_copy_prefix,
+            CopyMode::Move => strings.drag_move_prefix,
+        }
+    };
+
+    let lead_icon: Element<'a, Message> = if from_archive {
+        icon_file_archive()
+            .size(13)
+            .color(palette.accent_primary)
+            .into()
+    } else {
+        match mode {
+            CopyMode::Copy => icon_copy().size(13).color(palette.accent_primary).into(),
+            CopyMode::Move => icon_arrow_right()
+                .size(13)
+                .color(palette.accent_primary)
+                .into(),
+        }
     };
 
     let mut content = row![
-        match mode {
-            CopyMode::Copy => icon_copy().size(13).color(palette.accent_primary),
-            CopyMode::Move => icon_arrow_right().size(13).color(palette.accent_primary),
-        },
+        lead_icon,
         text(format!("{prefix}: {item_summary}"))
             .size(12)
             .font(FONT_UI_SEMIBOLD)
@@ -483,13 +500,9 @@ pub fn drag_preview_overlay<'a>(
     .align_y(Center);
 
     if let Some(dest_dir) = dest {
-        let dest_name = dest_dir
-            .file_name()
-            .map(|n| sanitize_single_line(&n.to_string_lossy()))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| sanitize_single_line(&dest_dir.to_string_lossy()));
+        let dest_name = friendly_drop_destination_name(app, &dest_dir, strings);
         content = content.push(
-            text(format!("→ {}", truncate_label(&dest_name, 22)))
+            text(format!("→ {}", truncate_label(&dest_name, 24)))
                 .size(12)
                 .font(FONT_MONO_BOLD)
                 .color(palette.accent_primary)
@@ -2826,6 +2839,39 @@ impl Widget<Message, iced::Theme, iced::Renderer> for MarqueeSelect<'_> {
             translation,
         )
     }
+}
+
+fn friendly_drop_destination_name(
+    app: &App,
+    dest_dir: &std::path::Path,
+    strings: Strings,
+) -> String {
+    if fm_core::is_virtual_telegram_path(dest_dir) {
+        return strings.tg_drive_title.to_owned();
+    }
+    if dest_dir == app.places.home.as_path() {
+        return strings.home.to_owned();
+    }
+    let named_places: [(&Option<std::path::PathBuf>, &str); 8] = [
+        (&app.places.desktop, strings.desktop),
+        (&app.places.documents, strings.documents),
+        (&app.places.downloads, strings.downloads),
+        (&app.places.music, strings.music),
+        (&app.places.pictures, strings.pictures),
+        (&app.places.videos, strings.videos),
+        (&app.places.public_dir, strings.public_dir),
+        (&app.places.templates, strings.templates),
+    ];
+    for (place_opt, label) in named_places {
+        if place_opt.as_deref() == Some(dest_dir) {
+            return label.to_owned();
+        }
+    }
+    dest_dir
+        .file_name()
+        .map(|n| sanitize_single_line(&n.to_string_lossy()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| sanitize_single_line(&dest_dir.to_string_lossy()))
 }
 
 fn truncate_label(s: &str, max_chars: usize) -> String {

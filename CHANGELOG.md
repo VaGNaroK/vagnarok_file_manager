@@ -44,6 +44,9 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 ## [Não lançado]
 
 ### Adicionado
+- **Extração por Drag & Drop de arquivos compactados abertos para a Barra de Acesso Rápido e Dual-Pane**:
+  - Ao abrir um arquivo compactado (`.zip`, `.7z`, `.rar`, `.tar`, `.tar.gz`, inclusive volumes `.001` e arquivos com senha) com duplo clique, agora é possível arrastar arquivos ou pastas selecionadas diretamente para qualquer destino da barra lateral (**Área de Trabalho**, **Documentos**, **Downloads**, **Músicas**, **Imagens**, **Vídeos**, **Público**, **Modelos**, **Pasta Pessoal**, subpastas expandidas da Home, **Favoritos** e **Unidades montadas**) além do painel oposto no **Dual-Pane (`F3`)**.
+  - Destaque visual de drop target nos botões da barra lateral (expandida ou recolhida), pill flutuante localizado **`Extrair: <item> → <destino>`** (traduzido nos 6 idiomas) e bloqueio contra navegação acidental ao soltar o mouse para manter o usuário dentro do compactado aberto (o mesmo suporte de drop na barra lateral também beneficia arquivos locais comuns).
 - **Sincronização automática ao alternar abas do Vagnarok Telegram Drive**:
   - Clicar nas seções laterais (`Meu Drive`, `Recentes`, `Com estrela`, `Arquivados`, `Lixeira` e `Backups`) agora dispara automaticamente uma atualização + reconciliação remota em segundo plano (`refresh_and_reconcile_catalog`) com debounce anti-flood de `5s`, respeitando transferências/backups ativos e cooldown do canal, mantendo o botão manual de atualizar (`↻`) no canto superior direito para forçar sincronização imediata a qualquer momento.
 
