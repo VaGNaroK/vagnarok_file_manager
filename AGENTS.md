@@ -16,7 +16,8 @@ Antes de propor alterações ou escrever código, leia os documentos abaixo na o
 | [specs/02-design-system-tokens.md](specs/02-design-system-tokens.md) | Ao estilizar/criar temas | Tokens unificados (`ObsidianFlow` Dark e `AetherLight` Light) para `fm-theme` |
 | [specs/03-architecture-contracts.md](specs/03-architecture-contracts.md) | Ao codar backend/estado | Traits (`VfsProvider`), structs de domínio, mensagens e cancelamento |
 | [specs/04-ui-components-and-views.md](specs/04-ui-components-and-views.md) | Ao criar telas/widgets | Especificação de layout 3 painéis, viewports virtualizados, QuickLook e atalhos |
-| [specs/05-tech-stack-prototype.md](specs/05-tech-stack-prototype.md) | Ao iniciar/expandir projeto | Stack exata de crates Rust, configuração Cargo e roadmap P0→P3 |
+| [specs/05-tech-stack-prototype.md](specs/05-tech-stack-prototype.md) | Ao iniciar/expandir projeto | Stack exata de crates Rust, configuração Cargo, matriz de versionamento e roadmap P0→P3 |
+| [specs/06-vault-permanent-decrypt.md](specs/06-vault-permanent-decrypt.md) | Ao implementar descriptografia de `.vault` | Especificação futura da ação segura *"Descriptografar cofre para pasta comum"* (5 salvaguardas) |
 
 ---
 

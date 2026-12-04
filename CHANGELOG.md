@@ -51,6 +51,8 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 - **Blindagem completa de versionamento (Specs + `cut-release.sh` + CI/CD `preflight`)**:
   - Unificada a matriz canônica dos **7 arquivos versionados** em `specs/00-spec-index.md`, `specs/05-tech-stack-prototype.md` e `AGENTS.md` (`Cargo.toml`, `Cargo.lock`, `CHANGELOG.md`, `README.md`, 1ª tag `<release>` no topo de `packaging/linux/dev.vagnarok.FileManager.metainfo.xml`, fallbacks `AppVersion`/`NumericVersion` em `packaging/windows/vagnarok.iss` e `assemblyIdentity version` em `crates/fm-app/vagnarok.manifest`).
   - Endurecido o job `preflight` em `.github/workflows/release.yml` para bloquear o CI/CD caso qualquer um dos 7 arquivos divirja da tag de release, e atualizado `scripts/cut-release.sh` para validar `README.md` + topo XML do `metainfo.xml` e sincronizar automaticamente `vagnarok.iss` e `vagnarok.manifest`.
+- **Especificação futura (`specs/06-vault-permanent-decrypt.md`)**:
+  - Documentado o roadmap e as 5 salvaguardas obrigatórias de segurança para a futura funcionalidade **"Descriptografar cofre para pasta comum"** em cofres locais `.vault`, indexada em `specs/00-spec-index.md` e `AGENTS.md`.
 
 ---
 
