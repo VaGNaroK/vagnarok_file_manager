@@ -21,7 +21,7 @@
       virtualized Grid and Detail Table views, Dual-Pane Split View, integrated
       encrypted vaults (Argon2id + XChaCha20-Poly1305), Notes &amp; Tags, live
       directory watching, fuzzy Quick Jump, content search, Disk Space Analyzer,
-      ArchiveVfs navigation and password-protected extraction (.zip/.7z/.rar/.tar/.tar.gz),
+      ArchiveVfs navigation and password-protected extraction (.zip/.7z/.rar/.tar/.tar.gz/.tar.xz/.tar.bz2/.tar.zst),
       floating Properties windows, safe-eject device sync, and multi-language Project Fluent localization.
     </p>
   </description>
@@ -31,6 +31,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.2.0-beta.1" date="2026-12-04">
+      <description>
+        <p>First Beta release: adds 100% pure-Rust support for .tar.xz (.txz), .tar.bz2 (.tbz2/.tbz), and .tar.zst (.tzst) archives (double-click ArchiveVfs browsing, selective/full extraction, .001 split volumes, and .tar.xz/.tar.bz2 compression); drag-and-drop extraction from open archives directly onto Sidebar Quick Access folders, Favorites, mounted Drives, and Dual-Pane; automatic debounced sync when switching Telegram Drive tabs; fixes Telegram Drive Open in New Tab infinite loading, Escape/clear button/Ctrl+K in Telegram Drive search; adds horizontal mouse-wheel scrolling to the action toolbar for smaller monitors/high DPI; unifies context menu and Disk Space Analyzer icon colors with the active theme; and enables hidden-scrollbar overflow scrolling on context menus.</p>
+      </description>
+    </release>
     <release version="0.1.0-alpha.14" date="2026-12-03">
       <description>
         <p>Adds Vagnarok Telegram Drive (telegram://) 100% pure Rust with MTProto 2.0 (QR/Phone+2FA login, private Vagnarok Drive channel, zero-knowledge VGE1 E2EE, automatic folder Backups with notify watcher and 5-version retention, SHA-256 deduplication, multi-segment upload, pipelined downloader, TeleDrive-style anti-flood pacing with persistent redb cooldown, marquee multi-selection, batch operations, synced Detail Table view, native context menus, and bidirectional channel reconciliation); multi-volume split compression and transparent browsing/extraction (.001/.002); Set as Wallpaper context action (Linux/Windows); full native Wayland + Xorg window support; Ctrl+L/Ctrl+A address bar selection; and explicit permanent delete UI inside encrypted vaults.</p>

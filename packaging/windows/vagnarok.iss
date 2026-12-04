@@ -1,9 +1,9 @@
 ; Inno Setup script for Vagnarok File Manager
 #ifndef AppVersion
-  #define AppVersion "0.1.0-alpha.14"
+  #define AppVersion "0.2.0-beta.1"
 #endif
 #ifndef NumericVersion
-  #define NumericVersion "0.1.0.14"
+  #define NumericVersion "0.2.0.1"
 #endif
 
 [Setup]
