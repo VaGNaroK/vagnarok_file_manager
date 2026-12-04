@@ -44,6 +44,8 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 ## [Não lançado]
 
 ### Adicionado
+- **Rolagem horizontal com scroll do mouse na barra de ações do diretório**:
+  - A barra de ações superior (`+ Novo`, `Analisar espaço`, operações, zoom, ordenação, filtros, ícones do sistema, Terminal, Favoritos e Inspetor) agora usa um `scrollable` horizontal compacto que permite percorrer todos os ícones rodando a roda do mouse (para baixo/cima), touchpad horizontal ou arrastando a barra discreta em monitores com resoluções menores ou escala DPI elevada (Windows e Linux), mantendo o alinhamento à direita em telas largas.
 - **Suporte nativo 100% Rust a `.tar.xz` (`.txz`), `.tar.bz2` (`.tbz2`/`.tbz`) e `.tar.zst` (`.tzst`/`.tar.zstd`)**:
   - Abertura com duplo clique (`ArchiveVfs`), navegação de subpastas, pré-visualização, extração completa/seletiva (incluindo *drag-out* para Acesso Rápido e Dual-Pane) e volumes divididos `.001` para `.tar.xz`/`.txz` (`lzma-rust2`, suporte multi-stream), `.tar.bz2`/`.tbz2`/`.tbz` (`bzip2` via `libbz2-rs-sys` puro Rust, suporte multi-stream) e `.tar.zst`/`.tzst`/`.tar.zstd` (`ruzstd` com leitor multi-frame e frames ignoráveis), além de upgrade do decodificador `.tar.gz` para `MultiGzDecoder`.
   - Novos formatos **`.tar.xz`** e **`.tar.bz2`** na janela **Compactar como...** com níveis de compressão, limite seguro de dicionário LZMA2 (`32 MiB`), suporte a divisão em volumes `.001`, traduções nos 6 idiomas e reconhecimento das novas extensões nos ícones, busca (`fm-index`) e Analisador de Disco.

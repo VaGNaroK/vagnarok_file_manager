@@ -1203,9 +1203,33 @@ fn action_bar<'a>(
         .push(fav_btn)
         .push(info_btn);
 
-    row![left_info, space::horizontal(), toolbar_right]
-        .align_y(Center)
-        .into()
+    let toolbar_scroll = mouse_area(
+        scrollable(container(toolbar_right).padding(Padding {
+            top: 0.0,
+            right: 2.0,
+            bottom: 3.0,
+            left: 0.0,
+        }))
+        .id(crate::app::action_toolbar_scroll_id())
+        .direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::new()
+                .width(4)
+                .scroller_width(4)
+                .margin(0)
+                .spacing(2),
+        ))
+        .width(Length::Shrink),
+    )
+    .on_scroll(Message::ActionToolbarScrolled);
+
+    row![
+        left_info,
+        Space::new().width(Length::Fixed(10.0)),
+        space::horizontal(),
+        toolbar_scroll,
+    ]
+    .align_y(Center)
+    .into()
 }
 
 fn transfer_banner<'a>(

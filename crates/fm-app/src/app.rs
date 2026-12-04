@@ -56,6 +56,10 @@ pub fn telegram_search_input_id() -> Id {
     Id::new("fm_telegram_search_input")
 }
 
+pub fn action_toolbar_scroll_id() -> Id {
+    Id::new("fm_action_toolbar_scroll")
+}
+
 pub fn deep_search_input_id() -> Id {
     Id::new("fm_deep_search_input")
 }
@@ -444,6 +448,7 @@ pub enum Message {
     TabNext(bool),
     TabStripScrolled(mouse::ScrollDelta),
     TabStripScrollReset,
+    ActionToolbarScrolled(mouse::ScrollDelta),
     TabClose(TabId),
     OpenInNewTab(PathBuf),
     OpenManyInNewTabs(Vec<PathBuf>),
@@ -1842,6 +1847,16 @@ impl App {
             Message::TabStripScrollReset => {
                 self.tab_scroll_accum = 0.0;
                 Task::none()
+            }
+            Message::ActionToolbarScrolled(delta) => {
+                if self.active_dialog.is_some() || self.prefs_open {
+                    return Task::none();
+                }
+                let dx = resolve_horizontal_scroll_delta(delta);
+                if dx.abs() < f32::EPSILON {
+                    return Task::none();
+                }
+                operation::scroll_by(action_toolbar_scroll_id(), AbsoluteOffset { x: dx, y: 0.0 })
             }
             Message::TabSelect(id) => {
                 self.context_menu = None;
@@ -10428,6 +10443,28 @@ fn fit_window_size_to_monitor(mon: Size) -> Size {
 
 const TAB_SCROLL_PIXEL_THRESHOLD: f32 = 28.0;
 
+/// Converte o scroll da roda do mouse/touchpad sobre a barra de ações em deslocamento horizontal:
+/// rolar para baixo (`y < 0`) ou para a direita (`x < 0`) avança para a direita (`dx > 0`).
+fn resolve_horizontal_scroll_delta(delta: mouse::ScrollDelta) -> f32 {
+    const LINE_STEP_PX: f32 = 64.0;
+    match delta {
+        mouse::ScrollDelta::Lines { x, y } => {
+            if x.abs() > y.abs() {
+                -x * LINE_STEP_PX
+            } else {
+                -y * LINE_STEP_PX
+            }
+        }
+        mouse::ScrollDelta::Pixels { x, y } => {
+            if x.abs() > y.abs() {
+                -x
+            } else {
+                -y
+            }
+        }
+    }
+}
+
 /// Converte o evento de roda do mouse/touchpad sobre a barra de abas em direção de troca:
 /// `Some(true)` = aba anterior (esquerda), `Some(false)` = próxima aba (direita).
 fn resolve_tab_scroll_direction(delta: mouse::ScrollDelta, pixel_accum: &mut f32) -> Option<bool> {
@@ -11602,6 +11639,41 @@ mod tests {
         assert_eq!(
             super::apply_text_input_paste("cabello.jpg", None, 7, "_v2"),
             ("cabello_v2.jpg".to_owned(), 10)
+        );
+    }
+
+    #[test]
+    fn action_toolbar_horizontal_scroll_maps_wheel_and_trackpad_deltas() {
+        // Roda do mouse para baixo -> rola barra para a direita (dx > 0)
+        assert_eq!(
+            super::resolve_horizontal_scroll_delta(iced::mouse::ScrollDelta::Lines {
+                x: 0.0,
+                y: -1.0,
+            }),
+            64.0
+        );
+        // Roda do mouse para cima -> rola barra para a esquerda (dx < 0)
+        assert_eq!(
+            super::resolve_horizontal_scroll_delta(iced::mouse::ScrollDelta::Lines {
+                x: 0.0,
+                y: 1.0,
+            }),
+            -64.0
+        );
+        // Scroll horizontal (touchpad/tilt) tem prioridade quando dominante
+        assert_eq!(
+            super::resolve_horizontal_scroll_delta(iced::mouse::ScrollDelta::Pixels {
+                x: -32.0,
+                y: 4.0,
+            }),
+            32.0
+        );
+        assert_eq!(
+            super::resolve_horizontal_scroll_delta(iced::mouse::ScrollDelta::Pixels {
+                x: 0.0,
+                y: 0.0,
+            }),
+            0.0
         );
     }
 
