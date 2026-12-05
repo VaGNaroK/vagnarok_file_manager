@@ -394,9 +394,16 @@ impl TelegramDriveService {
             .as_ref()
             .and_then(|c| c.load_snapshot(account.user_id).ok().flatten());
 
+        let cached_channel = cached.as_ref().and_then(|snap| {
+            (snap.channel_id != 0 && snap.channel_access_hash != 0).then_some(DriveChannelRef {
+                channel_id: snap.channel_id,
+                access_hash: snap.channel_access_hash,
+            })
+        });
+
         drop(guard);
 
-        let channel = discover_or_create_drive_channel(&client).await?;
+        let channel = discover_or_create_drive_channel(&client, cached_channel).await?;
         let remote = load_or_init_remote_catalog(&client, channel).await?;
         let catalog = remote.catalog.clone();
 

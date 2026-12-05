@@ -34,8 +34,11 @@ pub struct TelegramStoragePaths {
 }
 
 impl TelegramStoragePaths {
-    /// Resolve o diretório de dados padrão do SO (`~/.local/share/vagnarok-file-manager/telegram`
-    /// no Linux; `%LOCALAPPDATA%\vagnarok-file-manager\telegram` no Windows).
+    /// Resolve o diretório de dados persistente do SO (`~/.local/share/vagnarok-file-manager/telegram`
+    /// no Linux — inclusive dentro de Flatpak com `--filesystem=host`, migrando sessões antigas do
+    /// sandbox `~/.var/app/dev.vagnarok.FileManager/data/` para sobreviver a desinstalações e
+    /// compartilhar login com `.deb` — e `%LOCALAPPDATA%\vagnarok\vagnarok-file-manager\data\telegram`
+    /// no Windows).
     pub fn default_paths() -> Result<Self, TelegramError> {
         let proj =
             ProjectDirs::from("dev", "vagnarok", "vagnarok-file-manager").ok_or_else(|| {
@@ -44,7 +47,26 @@ impl TelegramStoragePaths {
                     message: "não foi possível resolver o diretório de dados do usuário".to_owned(),
                 }
             })?;
-        Ok(Self::from_root(proj.data_local_dir().join("telegram")))
+        let xdg_root = proj.data_local_dir().join("telegram");
+
+        #[cfg(target_os = "linux")]
+        {
+            if Path::new("/.flatpak-info").exists()
+                && let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty())
+            {
+                let host_root = PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("vagnarok-file-manager")
+                    .join("telegram");
+                if host_root != xdg_root && fs::create_dir_all(&host_root).is_ok() {
+                    migrate_legacy_telegram_dir_if_needed(&xdg_root, &host_root);
+                    return Ok(Self::from_root(host_root));
+                }
+            }
+        }
+
+        Ok(Self::from_root(xdg_root))
     }
 
     /// Constrói caminhos sob um diretório específico (ideal para testes isolados).
@@ -240,6 +262,41 @@ pub fn load_env_or_build_credentials() -> Option<TelegramCredentials> {
     let creds = TelegramCredentials { api_id, api_hash };
     creds.validate().ok()?;
     Some(creds)
+}
+
+/// Copia de forma não-destrutiva sessão, chave de dispositivo, credenciais, proxy e cache
+/// de um diretório legado (ex.: sandbox Flatpak) para o diretório persistente no host,
+/// somente quando o destino ainda não possui sessão ativa.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn migrate_legacy_telegram_dir_if_needed(legacy_root: &Path, target_root: &Path) {
+    if legacy_root == target_root || !legacy_root.is_dir() {
+        return;
+    }
+    let target_session = target_root.join("session.enc");
+    let legacy_session = legacy_root.join("session.enc");
+    if target_session.exists() || !legacy_session.exists() {
+        return;
+    }
+    if fs::create_dir_all(target_root).is_err() {
+        return;
+    }
+    restrict_dir_permissions(target_root);
+    for file_name in [
+        ".device.key",
+        "credentials.enc",
+        "proxy.enc",
+        "session.enc",
+        "telegram_cache.redb",
+    ] {
+        let src = legacy_root.join(file_name);
+        let dst = target_root.join(file_name);
+        if src.is_file()
+            && !dst.exists()
+            && let Ok(bytes) = fs::read(&src)
+        {
+            let _ = write_atomic_restricted(&dst, &bytes);
+        }
+    }
 }
 
 fn encrypt_blob(key: &[u8; KEY_LEN], plaintext: &[u8]) -> Result<Vec<u8>, TelegramError> {
@@ -612,5 +669,37 @@ mod tests {
 
         let reloaded = EncryptedFileSession::load_or_create(paths).expect("reloaded");
         assert_eq!(reloaded.home_dc_id().expect("home dc"), 4);
+    }
+
+    #[test]
+    fn migrates_legacy_flatpak_session_into_persistent_host_dir_without_overwriting() {
+        let legacy = tempfile::tempdir().expect("legacy");
+        let target = tempfile::tempdir().expect("target");
+
+        let legacy_paths = TelegramStoragePaths::from_root(legacy.path().to_path_buf());
+        let creds = TelegramCredentials {
+            api_id: 654321,
+            api_hash: "fedcba9876543210fedcba9876543210".to_owned(),
+        };
+        legacy_paths.save_credentials(&creds).expect("save creds");
+        let session = EncryptedFileSession::load_or_create(legacy_paths.clone()).expect("session");
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        rt.block_on(async {
+            session.set_home_dc_id(2).await.expect("set dc");
+        });
+        session.persist().expect("persist");
+
+        migrate_legacy_telegram_dir_if_needed(legacy.path(), target.path());
+
+        let target_paths = TelegramStoragePaths::from_root(target.path().to_path_buf());
+        assert_eq!(
+            target_paths
+                .load_credentials()
+                .expect("load migrated creds"),
+            Some(creds)
+        );
+        let migrated_session =
+            EncryptedFileSession::load_or_create(target_paths).expect("migrated session");
+        assert_eq!(migrated_session.home_dc_id().expect("dc"), 2);
     }
 }
