@@ -49,6 +49,10 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Reescrita a descoberta de canal em `fm-telegram::channel` (`discover_or_create_drive_channel`) com paginação completa de todos os diálogos ativos (`folder 0`) e arquivados (`folder 1`) — superando o limite anterior de 100 diálogos —, reutilização rápida do canal salvo em cache `redb`, guarda contra criação de canal duplicado em caso de falha de rede/`FLOOD_WAIT` e ranqueamento determinístico (`select_best_drive_channel`) que sempre escolhe o canal `Vagnarok Drive` que já possui arquivos/maior revisão (e, em empate, o canal original mais antigo), resgatando automaticamente canais antigos mesmo quando já houver canais vazios duplicados na conta.
   - Unificado o armazenamento local da sessão cifrada no Linux Flatpak para `$HOME/.local/share/vagnarok-file-manager/telegram` (compartilhado com `.deb` e preservado mesmo ao remover e reinstalar o Flatpak), com migração automática e não-destrutiva a partir do sandbox legado `~/.var/app/dev.vagnarok.FileManager/data/`.
 
+### Alterado
+- **Especificação futura (`specs/07-telegram-channel-inbox-import.md`)**:
+  - Documentado no Spec Kit (indexado em `specs/00-spec-index.md` e `AGENTS.md`) o design para futura importação incremental de arquivos enviados ou encaminhados diretamente pelo app oficial do Telegram (celular/web) no canal `Vagnarok Drive`, incluindo proteção contra indexação de chunks/segmentos técnicos, compatibilidade com E2EE (`enc: None`), sanitização de nomes e controle anti-flood.
+
 ---
 
 ## [0.2.0-beta.1] — 2026-12-04

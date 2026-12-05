@@ -9,6 +9,7 @@ Este diretório contém a especificação executável do **Vagnarok File Manager
 4. [04-ui-components-and-views.md](04-ui-components-and-views.md) — Comportamento e layout de cada região da interface (Header, Sidebar, Canvas virtualizado, Inspector, QuickLook e Status Bar).
 5. [05-tech-stack-prototype.md](05-tech-stack-prototype.md) — Stack tecnológica definitiva (Iced + wgpu + Rust nativo), estrutura inicial de `Cargo.toml`, política de versionamento e roadmap do protótipo (`P0` a `P3`).
 6. [06-vault-permanent-decrypt.md](06-vault-permanent-decrypt.md) — Especificação futura (backlog): descriptografia permanente segura de cofres locais (`.vault` → pasta comum) com reautenticação, verificação AEAD atômica e rollback.
+7. [07-telegram-channel-inbox-import.md](07-telegram-channel-inbox-import.md) — Especificação futura (backlog): importação segura e incremental de arquivos enviados/encaminhados diretamente no canal `Vagnarok Drive` pelo app oficial do Telegram (celular/web).
 
 ## Critérios Globais de Aceitação (Definition of Done)
 * **Zero WebView / Zero C++ pesado**: Toda interface em `iced` (`wgpu` + fallback `tiny-skia`) e todo processamento de sistema em Rust nativo.

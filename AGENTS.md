@@ -18,6 +18,7 @@ Antes de propor alterações ou escrever código, leia os documentos abaixo na o
 | [specs/04-ui-components-and-views.md](specs/04-ui-components-and-views.md) | Ao criar telas/widgets | Especificação de layout 3 painéis, viewports virtualizados, QuickLook e atalhos |
 | [specs/05-tech-stack-prototype.md](specs/05-tech-stack-prototype.md) | Ao iniciar/expandir projeto | Stack exata de crates Rust, configuração Cargo, matriz de versionamento e roadmap P0→P3 |
 | [specs/06-vault-permanent-decrypt.md](specs/06-vault-permanent-decrypt.md) | Ao implementar descriptografia de `.vault` | Especificação futura da ação segura *"Descriptografar cofre para pasta comum"* (5 salvaguardas) |
+| [specs/07-telegram-channel-inbox-import.md](specs/07-telegram-channel-inbox-import.md) | Ao implementar importação externa do Telegram | Especificação futura para indexar arquivos enviados/encaminhados diretamente no canal `Vagnarok Drive` pelo celular/Telegram oficial |
 
 ---
 
