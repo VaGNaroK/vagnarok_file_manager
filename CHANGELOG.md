@@ -44,6 +44,11 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 
 ## [Não lançado]
 
+### Adicionado
+- **Pré-visualização nativa de PDF no QuickLook (`Space`) e no Inspetor lateral (100% Rust puro)**:
+  - Novo módulo `fm-preview::pdf` baseado na crate 100% Rust puro `hayro` (`#![forbid(unsafe_code)]`, zero C/C++), renderizando páginas de documentos `.pdf` (locais, dentro de arquivos compactados ou em cofres `.vault` desbloqueados) fora da thread de UI com cancelamento (`CancellationToken`), limite seguro de `64 MiB`, compartilhamento permissivo no Windows e isolamento de falhas (`catch_unwind`).
+  - Modal QuickLook adaptativo com navegação por páginas (`◀ Página X / Y ▶`, `←`/`→`, `PageUp`/`PageDown`, `Home`/`End`), controle de zoom (`50%`–`250%`, `Ctrl++`/`-`/`0`), rolagem da página ampliada, botão *"Abrir no app padrão"*, avisos limpos para PDFs com senha/corrompidos e tradução nos 6 idiomas (MSRV do workspace atualizado para `1.92`).
+
 ### Corrigido
 - **Reutilização garantida do mesmo canal `Vagnarok Drive` e persistência de sessão entre reinstalações/atualizações**:
   - Reescrita a descoberta de canal em `fm-telegram::channel` (`discover_or_create_drive_channel`) com paginação completa de todos os diálogos ativos (`folder 0`) e arquivados (`folder 1`) — superando o limite anterior de 100 diálogos —, reutilização rápida do canal salvo em cache `redb`, guarda contra criação de canal duplicado em caso de falha de rede/`FLOOD_WAIT` e ranqueamento determinístico (`select_best_drive_channel`) que sempre escolhe o canal `Vagnarok Drive` que já possui arquivos/maior revisão (e, em empate, o canal original mais antigo), resgatando automaticamente canais antigos mesmo quando já houver canais vazios duplicados na conta.

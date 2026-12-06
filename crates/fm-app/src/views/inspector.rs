@@ -11,7 +11,10 @@ use iced::widget::{
     text_input,
 };
 use iced::{ContentFit, Element, Length, Padding, Point, Radians, Rectangle, Renderer, Theme};
-use lucide_icons::iced::{icon_file_text, icon_folder, icon_search, icon_x};
+use lucide_icons::iced::{
+    icon_chevron_left, icon_chevron_right, icon_external_link, icon_file_text, icon_folder,
+    icon_minus, icon_plus, icon_search, icon_x,
+};
 
 use crate::app::{
     App, Message, TextInputTarget, command_palette_input_id, deep_search_content_input_id,
@@ -462,8 +465,212 @@ pub fn quicklook_modal<'a>(
             .filter(|(p, _)| *p == e.path)
             .map(|(_, h)| h)
     });
+    let pdf_state = entry.and_then(|e| app.quicklook_pdf.as_ref().filter(|pdf| pdf.path == e.path));
 
-    let body: Element<'a, Message> = if let Some(handle) = img_handle {
+    let modal_w = if pdf_state.is_some() {
+        (app.window_size.width - 96.0).clamp(520.0, 820.0)
+    } else {
+        680.0
+    };
+    let pdf_view_h = (app.window_size.height - 210.0).clamp(360.0, 680.0);
+
+    let body: Element<'a, Message> = if let Some(pdf) = pdf_state {
+        if let Some(err) = pdf.error {
+            let err_text = match err {
+                fm_preview::PdfPreviewError::PasswordProtected => strings.pdf_password_protected,
+                fm_preview::PdfPreviewError::TooLarge => strings.pdf_too_large,
+                _ => strings.pdf_invalid_error,
+            };
+            let icon_widget = entry
+                .map(|e| render_entry_icon(app, e, palette, 52.0))
+                .unwrap_or_else(|| icon_file_text().size(48).color(palette.status_error).into());
+            container(
+                column![
+                    icon_widget,
+                    text(title.clone())
+                        .size(15)
+                        .font(FONT_UI_BOLD)
+                        .color(palette.text_primary),
+                    text(err_text).size(12).color(palette.text_secondary),
+                    button(
+                        row![
+                            icon_external_link().size(13).color(palette.on_accent),
+                            text(strings.pdf_open_external)
+                                .size(12)
+                                .font(FONT_UI_SEMIBOLD)
+                                .color(palette.on_accent),
+                        ]
+                        .spacing(6)
+                        .align_y(Center),
+                    )
+                    .padding([7, 14])
+                    .style(styles::pill_primary_button(palette))
+                    .on_press(Message::QuickLookOpenExternal),
+                ]
+                .spacing(12)
+                .align_x(Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(320.0))
+            .align_x(Center)
+            .align_y(Center)
+            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
+            .into()
+        } else if let Some(handle) = img_handle {
+            let zoom = pdf.zoom_scale;
+            let page_viewport: Element<'a, Message> = if zoom > 1.01 {
+                let zoomed_h = pdf_view_h * zoom;
+                scrollable(
+                    container(
+                        image(handle.clone())
+                            .width(Length::Fill)
+                            .height(Length::Fixed(zoomed_h))
+                            .content_fit(ContentFit::Contain),
+                    )
+                    .width(Length::Fill)
+                    .padding(10)
+                    .align_x(Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(pdf_view_h))
+                .into()
+            } else {
+                container(
+                    image(handle.clone())
+                        .width(Length::Fill)
+                        .height(Length::Fixed((pdf_view_h - 20.0).max(200.0)))
+                        .content_fit(ContentFit::Contain),
+                )
+                .width(Length::Fill)
+                .height(Length::Fixed(pdf_view_h))
+                .padding(10)
+                .align_x(Center)
+                .align_y(Center)
+                .into()
+            };
+
+            let can_prev = pdf.current_page > 0;
+            let can_next = pdf.current_page + 1 < pdf.total_pages;
+            let mut prev_btn = button(icon_chevron_left().size(14).color(if can_prev {
+                palette.text_primary
+            } else {
+                palette.text_muted
+            }))
+            .padding([5, 8])
+            .style(styles::pill_secondary_button(palette));
+            if can_prev {
+                prev_btn = prev_btn.on_press(Message::QuickLookPdfStepPage(-1));
+            }
+            let mut next_btn = button(icon_chevron_right().size(14).color(if can_next {
+                palette.text_primary
+            } else {
+                palette.text_muted
+            }))
+            .padding([5, 8])
+            .style(styles::pill_secondary_button(palette));
+            if can_next {
+                next_btn = next_btn.on_press(Message::QuickLookPdfStepPage(1));
+            }
+
+            let page_counter = if pdf.loading {
+                format!(
+                    "{} {} / {} …",
+                    strings.pdf_page_label,
+                    pdf.current_page + 1,
+                    pdf.total_pages.max(1)
+                )
+            } else {
+                format!(
+                    "{} {} / {}",
+                    strings.pdf_page_label,
+                    pdf.current_page + 1,
+                    pdf.total_pages.max(1)
+                )
+            };
+
+            let zoom_pct = (zoom * 100.0).round() as u32;
+            let zoom_controls = row![
+                button(icon_minus().size(12).color(palette.text_primary))
+                    .padding([5, 7])
+                    .style(styles::pill_secondary_button(palette))
+                    .on_press(Message::QuickLookPdfZoom(-0.25)),
+                button(
+                    text(format!("{zoom_pct}%"))
+                        .size(11)
+                        .font(FONT_MONO)
+                        .color(palette.text_secondary),
+                )
+                .padding([5, 8])
+                .style(styles::pill_secondary_button(palette))
+                .on_press(Message::QuickLookPdfZoom(0.0)),
+                button(icon_plus().size(12).color(palette.text_primary))
+                    .padding([5, 7])
+                    .style(styles::pill_secondary_button(palette))
+                    .on_press(Message::QuickLookPdfZoom(0.25)),
+            ]
+            .spacing(4)
+            .align_y(Center);
+
+            let open_ext_btn = button(
+                row![
+                    icon_external_link().size(13).color(palette.text_secondary),
+                    text(strings.pdf_open_external)
+                        .size(12)
+                        .color(palette.text_primary),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .padding([5, 10])
+            .style(styles::pill_secondary_button(palette))
+            .on_press(Message::QuickLookOpenExternal);
+
+            let controls_bar = row![
+                prev_btn,
+                text(page_counter)
+                    .size(12)
+                    .font(FONT_MONO)
+                    .color(palette.text_primary),
+                next_btn,
+                space::horizontal(),
+                zoom_controls,
+                open_ext_btn,
+            ]
+            .spacing(8)
+            .align_y(Center);
+
+            column![
+                container(page_viewport)
+                    .width(Length::Fill)
+                    .style(move |_| styles::panel_surface(
+                        palette.surface_low,
+                        palette.border,
+                        10.0
+                    )),
+                controls_bar,
+            ]
+            .spacing(10)
+            .width(Length::Fill)
+            .into()
+        } else {
+            container(
+                column![
+                    icon_file_text().size(36).color(palette.accent_primary),
+                    text(strings.pdf_loading_page)
+                        .size(13)
+                        .color(palette.text_secondary),
+                ]
+                .spacing(10)
+                .align_x(Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(320.0))
+            .align_x(Center)
+            .align_y(Center)
+            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
+            .into()
+        }
+    } else if let Some(handle) = img_handle {
         container(
             image(handle.clone())
                 .width(Length::Fill)
@@ -542,7 +749,7 @@ pub fn quicklook_modal<'a>(
             body,
         ]
         .spacing(14)
-        .width(Length::Fixed(680.0)),
+        .width(Length::Fixed(modal_w)),
     )
     .padding(20)
     .style(styles::modal_card(palette));

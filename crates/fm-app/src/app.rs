@@ -599,6 +599,15 @@ pub enum Message {
         path: PathBuf,
         rgba: Option<Arc<ThumbnailRgba>>,
     },
+    QuickLookPdfLoaded {
+        request_id: u64,
+        path: PathBuf,
+        bytes: Option<Arc<Vec<u8>>>,
+        result: Result<fm_preview::PdfRenderedPage, fm_preview::PdfPreviewError>,
+    },
+    QuickLookPdfStepPage(isize),
+    QuickLookPdfZoom(f32),
+    QuickLookOpenExternal,
     QuickLookEditorAction(text_editor::Action),
     DirectoryChangedOnDisk {
         watched_root: PathBuf,
@@ -1032,6 +1041,18 @@ pub struct MarqueeAutoScrollState {
     pub delta_y: f32,
 }
 
+/// Estado transitório de visualização de documento PDF no QuickLook / Inspetor.
+#[derive(Debug, Clone)]
+pub struct QuickLookPdfState {
+    pub path: PathBuf,
+    pub bytes: Option<Arc<Vec<u8>>>,
+    pub current_page: usize,
+    pub total_pages: usize,
+    pub zoom_scale: f32,
+    pub loading: bool,
+    pub error: Option<fm_preview::PdfPreviewError>,
+}
+
 pub struct App {
     pub vfs: Arc<LocalFs>,
     pub places: UserPlaces,
@@ -1135,6 +1156,7 @@ pub struct App {
     pub quicklook_editor: text_editor::Content,
     pub quicklook_extension: String,
     pub quicklook_image: Option<(PathBuf, image::Handle)>,
+    pub quicklook_pdf: Option<QuickLookPdfState>,
     pub drives: Vec<DriveInfo>,
     pub home_subdirs: Vec<PathBuf>,
     pub sidebar_home_expanded: bool,
@@ -1371,6 +1393,7 @@ impl App {
             quicklook_editor: text_editor::Content::new(),
             quicklook_extension: String::new(),
             quicklook_image: None,
+            quicklook_pdf: None,
             drives: Vec::new(),
             home_subdirs: Vec::new(),
             sidebar_home_expanded: false,
@@ -2779,6 +2802,7 @@ impl App {
                 if self.quicklook_open {
                     self.quicklook_open = false;
                     self.quicklook_image = None;
+                    self.quicklook_pdf = None;
                     if let Some(cancel) = self.preview_cancel.take() {
                         cancel.cancel();
                     }
@@ -2793,6 +2817,7 @@ impl App {
             Message::CloseQuickLook => {
                 self.quicklook_open = false;
                 self.quicklook_image = None;
+                self.quicklook_pdf = None;
                 if let Some(cancel) = self.preview_cancel.take() {
                     cancel.cancel();
                 }
@@ -3109,6 +3134,101 @@ impl App {
                         image::Handle::from_rgba(thumb.width, thumb.height, thumb.pixels.clone()),
                     )
                 });
+                Task::none()
+            }
+            Message::QuickLookPdfLoaded {
+                request_id,
+                path,
+                bytes,
+                result,
+            } => {
+                if request_id != self.preview_request_id {
+                    return Task::none();
+                }
+                match result {
+                    Ok(rendered) => {
+                        let handle = image::Handle::from_rgba(
+                            rendered.rgba.width,
+                            rendered.rgba.height,
+                            rendered.rgba.pixels,
+                        );
+                        self.quicklook_image = Some((path.clone(), handle));
+                        let prev_zoom = self
+                            .quicklook_pdf
+                            .as_ref()
+                            .filter(|p| p.path == path)
+                            .map(|p| p.zoom_scale)
+                            .unwrap_or(1.0);
+                        let kept_bytes = if self.quicklook_open { bytes } else { None };
+                        self.quicklook_pdf = Some(QuickLookPdfState {
+                            path,
+                            bytes: kept_bytes,
+                            current_page: rendered.page_index,
+                            total_pages: rendered.total_pages,
+                            zoom_scale: prev_zoom,
+                            loading: false,
+                            error: None,
+                        });
+                    }
+                    Err(fm_preview::PdfPreviewError::Cancelled) => {}
+                    Err(err) => {
+                        self.quicklook_image = None;
+                        self.quicklook_pdf = Some(QuickLookPdfState {
+                            path,
+                            bytes: None,
+                            current_page: 0,
+                            total_pages: 0,
+                            zoom_scale: 1.0,
+                            loading: false,
+                            error: Some(err),
+                        });
+                    }
+                }
+                Task::none()
+            }
+            Message::QuickLookPdfStepPage(delta) => {
+                let Some(pdf) = self.quicklook_pdf.as_ref() else {
+                    return Task::none();
+                };
+                if pdf.total_pages <= 1 {
+                    return Task::none();
+                }
+                let next_page = (pdf.current_page as isize + delta)
+                    .clamp(0, (pdf.total_pages - 1) as isize)
+                    as usize;
+                if next_page == pdf.current_page && !pdf.loading {
+                    return Task::none();
+                }
+                let zoom = pdf.zoom_scale;
+                self.render_quicklook_pdf_page(next_page, zoom)
+            }
+            Message::QuickLookPdfZoom(delta) => {
+                let Some(pdf) = self.quicklook_pdf.as_ref() else {
+                    return Task::none();
+                };
+                if pdf.total_pages == 0 {
+                    return Task::none();
+                }
+                let next_zoom = if delta == 0.0 {
+                    1.0
+                } else {
+                    (pdf.zoom_scale + delta).clamp(0.5, 2.5)
+                };
+                if (next_zoom - pdf.zoom_scale).abs() < 0.01 {
+                    return Task::none();
+                }
+                let page = pdf.current_page;
+                self.render_quicklook_pdf_page(page, next_zoom)
+            }
+            Message::QuickLookOpenExternal => {
+                let selected_idx = self.current_tab().and_then(|t| {
+                    let single = t.selection.single_selected(&t.visible_entries)?;
+                    t.visible_entries.iter().position(|e| e.id == single.id)
+                });
+                let _ = self.update(Message::CloseQuickLook);
+                if let Some(idx) = selected_idx {
+                    return self.update(Message::ActivateEntry(idx));
+                }
                 Task::none()
             }
             Message::QuickLookEditorAction(action) => {
@@ -7613,6 +7733,7 @@ impl App {
         self.quicklook_open = false;
         self.context_menu = None;
         self.quicklook_image = None;
+        self.quicklook_pdf = None;
         self.quicklook_editor = text_editor::Content::new();
         self.quicklook_extension.clear();
         if let Some(cancel) = self.breadcrumb_menu_cancel.take() {
@@ -8627,11 +8748,82 @@ impl App {
         }));
     }
 
+    fn render_quicklook_pdf_page(&mut self, target_page: usize, zoom_scale: f32) -> Task<Message> {
+        let Some(pdf) = self.quicklook_pdf.as_mut() else {
+            return Task::none();
+        };
+        let path = pdf.path.clone();
+        let cached_bytes = pdf.bytes.clone();
+        pdf.current_page = target_page;
+        pdf.zoom_scale = zoom_scale;
+        pdf.loading = true;
+        pdf.error = None;
+
+        if let Some(prev) = self.preview_cancel.take() {
+            prev.cancel();
+        }
+        self.preview_request_id += 1;
+        let req_id = self.preview_request_id;
+        let cancel = CancellationToken::new();
+        self.preview_cancel = Some(cancel.clone());
+        let max_px = (1100.0 * zoom_scale).round().clamp(550.0, 2600.0) as u32;
+        let is_in_archive = fm_fs::archive::is_inside_archive_path(&path);
+        let is_in_vault = self.active_vault_root_for_path(&path).is_some();
+        let vfs = Arc::clone(&self.vfs);
+
+        Task::perform(
+            async move {
+                let bytes_res = if let Some(b) = cached_bytes {
+                    Ok(b)
+                } else if is_in_archive || is_in_vault {
+                    vfs.read_bytes(&path, fm_preview::MAX_PDF_PREVIEW_BYTES, cancel.clone())
+                        .await
+                        .map(Arc::new)
+                        .map_err(|_| fm_preview::PdfPreviewError::Io)
+                } else {
+                    let read_path = path.clone();
+                    let read_cancel = cancel.clone();
+                    tokio::task::spawn_blocking(move || {
+                        fm_preview::read_pdf_bytes_bounded(&read_path, &read_cancel)
+                    })
+                    .await
+                    .unwrap_or(Err(fm_preview::PdfPreviewError::Io))
+                };
+
+                match bytes_res {
+                    Ok(bytes) => {
+                        let bytes_for_render = Arc::clone(&bytes);
+                        let render_cancel = cancel.clone();
+                        let res = tokio::task::spawn_blocking(move || {
+                            fm_preview::render_pdf_page_from_bytes(
+                                bytes_for_render,
+                                target_page,
+                                max_px,
+                                &render_cancel,
+                            )
+                        })
+                        .await
+                        .unwrap_or(Err(fm_preview::PdfPreviewError::InvalidPdf));
+                        (req_id, path, Some(bytes), res)
+                    }
+                    Err(err) => (req_id, path, None, Err(err)),
+                }
+            },
+            |(request_id, path, bytes, result)| Message::QuickLookPdfLoaded {
+                request_id,
+                path,
+                bytes,
+                result,
+            },
+        )
+    }
+
     fn maybe_load_preview(&mut self, entry: Option<&FileEntry>) -> Task<Message> {
         if let Some(prev) = self.preview_cancel.take() {
             prev.cancel();
         }
         self.quicklook_image = None;
+        self.quicklook_pdf = None;
         self.quicklook_editor = text_editor::Content::new();
         self.quicklook_extension.clear();
 
@@ -8648,6 +8840,62 @@ impl App {
         let path = entry.path.clone();
         let is_in_archive = fm_fs::archive::is_inside_archive_path(&path);
         let is_in_vault = self.active_vault_root_for_path(&path).is_some();
+
+        if fm_preview::is_pdf_extension(entry.extension.as_deref()) {
+            let max_px = if self.quicklook_open { 1100 } else { 240 };
+            self.quicklook_pdf = Some(QuickLookPdfState {
+                path: path.clone(),
+                bytes: None,
+                current_page: 0,
+                total_pages: 0,
+                zoom_scale: 1.0,
+                loading: true,
+                error: None,
+            });
+            let vfs = Arc::clone(&self.vfs);
+            return Task::perform(
+                async move {
+                    let bytes_res = if is_in_archive || is_in_vault {
+                        vfs.read_bytes(&path, fm_preview::MAX_PDF_PREVIEW_BYTES, cancel.clone())
+                            .await
+                            .map(Arc::new)
+                            .map_err(|_| fm_preview::PdfPreviewError::Io)
+                    } else {
+                        let read_path = path.clone();
+                        let read_cancel = cancel.clone();
+                        tokio::task::spawn_blocking(move || {
+                            fm_preview::read_pdf_bytes_bounded(&read_path, &read_cancel)
+                        })
+                        .await
+                        .unwrap_or(Err(fm_preview::PdfPreviewError::Io))
+                    };
+                    match bytes_res {
+                        Ok(bytes) => {
+                            let bytes_for_render = Arc::clone(&bytes);
+                            let render_cancel = cancel.clone();
+                            let res = tokio::task::spawn_blocking(move || {
+                                fm_preview::render_pdf_page_from_bytes(
+                                    bytes_for_render,
+                                    0,
+                                    max_px,
+                                    &render_cancel,
+                                )
+                            })
+                            .await
+                            .unwrap_or(Err(fm_preview::PdfPreviewError::InvalidPdf));
+                            (req_id, path, Some(bytes), res)
+                        }
+                        Err(err) => (req_id, path, None, Err(err)),
+                    }
+                },
+                |(request_id, path, bytes, result)| Message::QuickLookPdfLoaded {
+                    request_id,
+                    path,
+                    bytes,
+                    result,
+                },
+            );
+        }
 
         if fm_preview::is_image_extension(entry.extension.as_deref()) {
             let max_px = if self.quicklook_open { 560 } else { 160 };
@@ -9510,13 +9758,39 @@ impl App {
                 }
             }
             keyboard::Key::Character("=" | "+") if modifiers.control() => {
-                self.update(Message::StepGridCardWidth(16.0))
+                if self.quicklook_open && self.quicklook_pdf.is_some() {
+                    self.update(Message::QuickLookPdfZoom(0.25))
+                } else {
+                    self.update(Message::StepGridCardWidth(16.0))
+                }
             }
             keyboard::Key::Character("-") if modifiers.control() => {
-                self.update(Message::StepGridCardWidth(-16.0))
+                if self.quicklook_open && self.quicklook_pdf.is_some() {
+                    self.update(Message::QuickLookPdfZoom(-0.25))
+                } else {
+                    self.update(Message::StepGridCardWidth(-16.0))
+                }
             }
             keyboard::Key::Character("0") if modifiers.control() => {
-                self.update(Message::ResetGridCardWidth)
+                if self.quicklook_open && self.quicklook_pdf.is_some() {
+                    self.update(Message::QuickLookPdfZoom(0.0))
+                } else {
+                    self.update(Message::ResetGridCardWidth)
+                }
+            }
+            keyboard::Key::Named(Named::PageDown) if self.quicklook_open => {
+                if self.quicklook_pdf.is_some() {
+                    self.update(Message::QuickLookPdfStepPage(1))
+                } else {
+                    Task::none()
+                }
+            }
+            keyboard::Key::Named(Named::PageUp) if self.quicklook_open => {
+                if self.quicklook_pdf.is_some() {
+                    self.update(Message::QuickLookPdfStepPage(-1))
+                } else {
+                    Task::none()
+                }
             }
             keyboard::Key::Named(Named::PageDown) if !self.quicklook_open => {
                 let (_, vh, _) = self.pane_scroll_metrics(self.active_pane());
@@ -9539,15 +9813,35 @@ impl App {
             }
             keyboard::Key::Named(Named::ArrowUp) => self.navigate_selection_arrow(0, -1, modifiers),
             keyboard::Key::Named(Named::ArrowRight) => {
-                self.navigate_selection_arrow(1, 0, modifiers)
+                if self.quicklook_open && self.quicklook_pdf.is_some() {
+                    self.update(Message::QuickLookPdfStepPage(1))
+                } else {
+                    self.navigate_selection_arrow(1, 0, modifiers)
+                }
             }
             keyboard::Key::Named(Named::ArrowLeft) => {
-                self.navigate_selection_arrow(-1, 0, modifiers)
+                if self.quicklook_open && self.quicklook_pdf.is_some() {
+                    self.update(Message::QuickLookPdfStepPage(-1))
+                } else {
+                    self.navigate_selection_arrow(-1, 0, modifiers)
+                }
             }
             keyboard::Key::Named(Named::Home) if !modifiers.alt() => {
+                if let Some(pdf) = self.quicklook_pdf.as_ref()
+                    && self.quicklook_open
+                {
+                    let delta = -(pdf.current_page as isize);
+                    return self.update(Message::QuickLookPdfStepPage(delta));
+                }
                 self.navigate_selection_edge(false, modifiers)
             }
             keyboard::Key::Named(Named::End) if !modifiers.alt() => {
+                if let Some(pdf) = self.quicklook_pdf.as_ref()
+                    && self.quicklook_open
+                {
+                    let delta = pdf.total_pages as isize;
+                    return self.update(Message::QuickLookPdfStepPage(delta));
+                }
                 self.navigate_selection_edge(true, modifiers)
             }
             keyboard::Key::Named(Named::Enter) => {

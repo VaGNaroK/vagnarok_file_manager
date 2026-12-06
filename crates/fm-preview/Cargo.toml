@@ -9,6 +9,7 @@ rust-version.workspace = true
 directories.workspace = true
 fast_image_resize.workspace = true
 fm-core.workspace = true
+hayro.workspace = true
 image.workspace = true
 lru.workspace = true
 redb.workspace = true

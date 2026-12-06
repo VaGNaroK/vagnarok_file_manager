@@ -2,10 +2,15 @@
 
 pub mod disk_cache;
 pub mod icons;
+pub mod pdf;
 pub mod thumbs;
 
 pub use disk_cache::DiskThumbnailCache;
 pub use icons::{DEFAULT_ICON_CACHE_CAPACITY, SystemIconCache, rasterize_system_icon};
+pub use pdf::{
+    MAX_PDF_PREVIEW_BYTES, PdfPreviewError, PdfRenderedPage, is_pdf_extension,
+    read_pdf_bytes_bounded, render_pdf_page_from_bytes,
+};
 pub use thumbs::{
     DEFAULT_THUMBNAIL_CACHE_CAPACITY, ThumbnailCache, ThumbnailRgba, decode_thumbnail_from_bytes,
     generate_or_load_thumbnail, generate_thumbnail, is_image_extension,

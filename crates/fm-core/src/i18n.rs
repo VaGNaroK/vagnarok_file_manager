@@ -70,6 +70,14 @@ pub struct Strings {
     pub selected_none: &'static str,
     pub quicklook_hint: &'static str,
     pub quicklook_title: &'static str,
+    pub pdf_page_label: &'static str,
+    pub pdf_prev_page: &'static str,
+    pub pdf_next_page: &'static str,
+    pub pdf_loading_page: &'static str,
+    pub pdf_password_protected: &'static str,
+    pub pdf_too_large: &'static str,
+    pub pdf_invalid_error: &'static str,
+    pub pdf_open_external: &'static str,
     pub close: &'static str,
     pub col_name: &'static str,
     pub col_size: &'static str,
@@ -945,6 +953,14 @@ impl Strings {
         let selected_none = resolve("selected-none");
         let quicklook_hint = resolve("quicklook-hint");
         let quicklook_title = resolve("quicklook-title");
+        let pdf_page_label = resolve("pdf-page-label");
+        let pdf_prev_page = resolve("pdf-prev-page");
+        let pdf_next_page = resolve("pdf-next-page");
+        let pdf_loading_page = resolve("pdf-loading-page");
+        let pdf_password_protected = resolve("pdf-password-protected");
+        let pdf_too_large = resolve("pdf-too-large");
+        let pdf_invalid_error = resolve("pdf-invalid-error");
+        let pdf_open_external = resolve("pdf-open-external");
         let close = resolve("close");
         let col_name = resolve("col-name");
         let col_size = resolve("col-size");
@@ -1589,6 +1605,14 @@ impl Strings {
             selected_none,
             quicklook_hint,
             quicklook_title,
+            pdf_page_label,
+            pdf_prev_page,
+            pdf_next_page,
+            pdf_loading_page,
+            pdf_password_protected,
+            pdf_too_large,
+            pdf_invalid_error,
+            pdf_open_external,
             close,
             col_name,
             col_size,
