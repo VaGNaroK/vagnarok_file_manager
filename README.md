@@ -9,9 +9,9 @@
   </p>
 
   <p>
-    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/versão-v0.2.0--beta.1-blue?style=flat-square" alt="Versão v0.2.0-beta.1" /></a>
+    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/versão-v0.2.0--beta.2-blue?style=flat-square" alt="Versão v0.2.0-beta.2" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/licença-GPL--3.0--or--later-green?style=flat-square" alt="Licença GPL-3.0-or-later" /></a>
-    <img src="https://img.shields.io/badge/rust-1.88%2B%20(edition%202024)-orange?style=flat-square" alt="Rust 1.88+" />
+    <img src="https://img.shields.io/badge/rust-1.92%2B%20(edition%202024)-orange?style=flat-square" alt="Rust 1.92+" />
     <img src="https://img.shields.io/badge/plataformas-Linux%20%7C%20Windows-lightgrey?style=flat-square" alt="Linux e Windows" />
   </p>
 
@@ -26,7 +26,7 @@
 
 O **Vagnarok File Manager** (`dev.vagnarok.FileManager`) combina interface reativa acelerada por GPU (`wgpu` via Vulkan/DirectX 12) e drivers nativos de sistema de arquivos para manter a thread de UI sempre livre, mesmo em diretórios com dezenas de milhares de itens.
 
-* **Estágio atual**: `v0.2.0-beta.1` (primeiro lançamento **Beta** — feature-complete com suporte nativo a Linux Wayland/X11 e Windows).
+* **Estágio atual**: `v0.2.0-beta.2` (**Beta** — feature-complete com suporte nativo a Linux Wayland/X11 e Windows, QuickLook nativo de PDF 100% Rust e sessão persistente no Telegram Drive).
 * **Requisitos de GPU**: exige placa gráfica com suporte a **Vulkan** (Linux/Windows) ou **DirectX 12** (Windows). **Hardware legado sem suporte a Vulkan/DX12** (ex.: Intel HD Graphics 2000/3000 e GPUs equivalentes da geração D3D10/OpenGL 3.x) **não é suportado no momento**, pois drivers legados e o modo de software (`tiny-skia`) apresentam artefatos visuais em sombras, transparências e overlays.
 * **Temas oficiais**: **Obsidian Flow** (Dark) e **Aether Light** (Light), selecionáveis em runtime ou sincronizados automaticamente com o tema do sistema operacional.
 * **Arquitetura estrita**: toda leitura de disco, geração de miniaturas, cálculo de hash, busca profunda e telemetria Git roda em workers assíncronos canceláveis (`tokio` + `rayon`).
@@ -62,7 +62,7 @@ O **Vagnarok File Manager** (`dev.vagnarok.FileManager`) combina interface reati
 * **Command Palette (`Ctrl+Shift+P`) & Quick Jump (`Ctrl+P`)**: acione qualquer ação do app pelo teclado sem menus (`Ctrl+Shift+P`) ou salte instantaneamente para qualquer pasta (`Ctrl+P`).
 * **Analisador de Espaço em Disco & Buscador de Duplicados**: mapa proporcional (*Treemap*) clicável, gráficos de barras com *drill-down*, filtros por tamanho e limpeza segura (Lixeira com `Ctrl+Z` ou permanente), além de detector de duplicados MD5 em 4 níveis.
 * **Telemetria em background (`fm-telemetry`)**: branch e status Git com `gix` (*gitoxide*), tipo real via *magic bytes* (`infer`), tamanho recursivo de pastas, cache persistente em `redb` e cálculo `SHA-256` sob demanda.
-* **QuickLook (`Space`) e Thumbnails (`fm-preview`)**: preview rápido com syntax highlighting (`syntect`), imagens e vetor SVG (`resvg`), redimensionamento SIMD (`fast_image_resize`) e cache LRU + disco (`redb`).
+* **QuickLook (`Space`) e Thumbnails (`fm-preview`)**: preview rápido com syntax highlighting (`syntect`), **visualizador nativo de PDF 100% Rust (`hayro`)** com paginação, retorno automático ao topo da página, zoom proporcional (`50%`–`250%` via botões, `Ctrl++`/`-`/`0` e `Ctrl + Scroll`), arraste livre em 2D com mãozinha (`Grab`/`Grabbing`) e suporte a PDFs dentro de compactados e cofres `.vault`, além de imagens, vetor SVG (`resvg`), redimensionamento SIMD (`fast_image_resize`) e cache LRU + disco (`redb`).
 * **Inspetor lateral e janelas flutuantes de Propriedades (não-bloqueantes e simultâneas)**: múltiplas janelas de Propriedades podem ser abertas lado a lado com fundo interativo, incluindo **editor nativo de permissões NTFS (ACL Win32)** no Windows e **editor POSIX modernizado** no Linux (proprietário/grupo, presets, octal ao vivo, bits especiais e aplicação recursiva), além do verificador de atualizações estáveis e menu **Sobre**.
 
 ### Internacionalização (`Project Fluent`)
@@ -86,7 +86,7 @@ O **Vagnarok File Manager** (`dev.vagnarok.FileManager`) combina interface reati
 | `Ctrl+L` / `Ctrl+Shift+L` | Editar caminho na barra de endereço / Bloquear todos os cofres criptografados |
 | `Ctrl+P` / `Ctrl+Shift+P` | Quick Jump (ir para pasta) / Command Palette (qualquer ação) |
 | `Ctrl+K` / `Ctrl+Shift+F` | Focar busca rápida / Abrir busca avançada e `"Pesquisar contendo..."` |
-| `Space` | Abrir ou fechar QuickLook |
+| `Space` | Abrir ou fechar QuickLook (no PDF: `←`/`→`/`PageUp`/`PageDown`/`Home`/`End` trocam páginas, `Ctrl+Scroll` dá zoom e arraste 2D com mãozinha) |
 | `Alt+←` / `Alt+→` / `Alt+↑` / `Backspace` | Voltar / Avançar / Diretório pai |
 | `Setas` / `Enter` | Navegar na grade ou lista / Abrir item focado |
 | `Ctrl+A` / `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Selecionar tudo / Copiar / Recortar / Colar |
@@ -115,7 +115,7 @@ vagnarok_file_manager/
 │   ├── fm-fs/               # LocalFs (Linux rustix / Windows Win32), ArchiveVfs, volumes .001, CopyEngine, wallpaper, config TOML
 │   ├── fm-index/            # Watchers notify e busca fuzzy/profunda (nucleo-matcher + ignore)
 │   ├── fm-telemetry/        # Workers canceláveis: Git (gix), SHA-256, MIME (infer), cache redb
-│   ├── fm-preview/          # Thumbnails SIMD, SVG (resvg), cache redb e QuickLook (syntect)
+│   ├── fm-preview/          # Thumbnails SIMD, SVG (resvg), PDF 100% Rust (hayro), cache redb e QuickLook (syntect)
 │   ├── fm-telegram/         # Vagnarok Telegram Drive 100% Rust (MTProto 2.0 grammers, E2EE VGE1, Backups, anti-flood)
 │   ├── fm-theme/            # Paletas ObsidianFlow / AetherLight e estilos Iced
 │   └── fm-app/              # Binário vagnarok-file-manager: shell Iced, viewports e janelas
@@ -125,7 +125,7 @@ vagnarok_file_manager/
 │   └── windows/             # Script do instalador Inno Setup 6 (vagnarok.iss)
 ├── scripts/
 │   └── cut-release.sh       # Helper para bump SemVer, checagem, commit e tag anotada
-└── specs/                   # Spec Kit de engenharia (00 a 06)
+└── specs/                   # Spec Kit de engenharia (00 a 07)
 ```
 
 ---
@@ -133,7 +133,7 @@ vagnarok_file_manager/
 ## Como Compilar e Executar
 
 ### Pré-requisitos
-* **Rust**: `1.88+` (edition `2024`).
+* **Rust**: `1.92+` (edition `2024`).
 * **Linux (Debian/Ubuntu)** — cabeçalhos de GUI/Vulkan/Wayland/X11:
 
 ```bash
@@ -167,15 +167,15 @@ cargo test --workspace
 O projeto possui workflows em [`.github/workflows/ci.yml`](.github/workflows/ci.yml) e [`.github/workflows/release.yml`](.github/workflows/release.yml) para distribuição multiplataforma:
 
 * **Linux `.deb`** (`ubuntu-22.04` com `cargo-deb` a partir de `[package.metadata.deb]` em [crates/fm-app/Cargo.toml](crates/fm-app/Cargo.toml)).
-* **Linux Flatpak** (`ubuntu-24.04`, runtime `org.freedesktop.Platform//24.08`, build offline vendored com [dev.vagnarok.FileManager.yml](packaging/flatpak/dev.vagnarok.FileManager.yml)).
+* **Linux Flatpak** (`ubuntu-24.04`, runtime `org.freedesktop.Platform//25.08`, build offline vendored com [dev.vagnarok.FileManager.yml](packaging/flatpak/dev.vagnarok.FileManager.yml)).
 * **Windows Installer & Portable** (`windows-latest`, instalador via **Inno Setup 6** em [vagnarok.iss](packaging/windows/vagnarok.iss) + arquivo `.zip` portátil).
 * **GitHub Releases**: disparado em tags `v*.*.*` (ou via `workflow_dispatch`), publicando todos os pacotes acompanhados de `SHA256SUMS.txt`.
 
 Para preparar uma nova tag localmente após atualizar o [CHANGELOG.md](CHANGELOG.md) e o [README.md](README.md):
 
 ```bash
-./scripts/cut-release.sh 0.1.0-alpha.14
-git push origin main v0.1.0-alpha.14
+./scripts/cut-release.sh 0.2.0-beta.2
+git push origin main v0.2.0-beta.2
 ```
 
 ---

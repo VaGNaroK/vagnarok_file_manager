@@ -31,6 +31,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.2.0-beta.2" date="2026-12-06">
+      <description>
+        <p>Beta 2 release: adds 100% pure-Rust native PDF preview in QuickLook (Space) and Inspector sidebar via hayro (supporting local PDFs, archives, and unlocked encrypted vaults, with page navigation, automatic scroll-to-top on page change, proportional 50%-250% zoom via buttons/Ctrl++/Ctrl+Scroll, and 2D click-and-drag panning with Grab/Grabbing hand cursor); fixes Telegram Drive channel discovery with full active/archived dialog pagination, deterministic selection of the populated canonical Vagnarok Drive channel, and host-persistent Flatpak session storage with automatic migration.</p>
+      </description>
+    </release>
     <release version="0.2.0-beta.1" date="2026-12-04">
       <description>
         <p>First Beta release: adds 100% pure-Rust support for .tar.xz (.txz), .tar.bz2 (.tbz2/.tbz), and .tar.zst (.tzst) archives (double-click ArchiveVfs browsing, selective/full extraction, .001 split volumes, and .tar.xz/.tar.bz2 compression); drag-and-drop extraction from open archives directly onto Sidebar Quick Access folders, Favorites, mounted Drives, and Dual-Pane; automatic debounced sync when switching Telegram Drive tabs; fixes Telegram Drive Open in New Tab infinite loading, Escape/clear button/Ctrl+K in Telegram Drive search; adds horizontal mouse-wheel scrolling to the action toolbar for smaller monitors/high DPI; unifies context menu and Disk Space Analyzer icon colors with the active theme; and enables hidden-scrollbar overflow scrolling on context menus.</p>
