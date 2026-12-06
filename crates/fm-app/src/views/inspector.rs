@@ -18,8 +18,10 @@ use lucide_icons::iced::{
 
 use crate::app::{
     App, Message, TextInputTarget, command_palette_input_id, deep_search_content_input_id,
-    deep_search_input_id, note_tag_input_id, quick_jump_input_id, thumbnail_key_for_entry,
+    deep_search_input_id, note_tag_input_id, quick_jump_input_id, quicklook_pdf_scroll_id,
+    thumbnail_key_for_entry,
 };
+use crate::views::canvas::wrap_ctrl_wheel_zoom;
 use crate::views::{
     modal_overlay_backdrop, render_entry_icon, sanitize_single_line, wrap_text_input_context_menu,
 };
@@ -518,36 +520,59 @@ pub fn quicklook_modal<'a>(
             .into()
         } else if let Some(handle) = img_handle {
             let zoom = pdf.zoom_scale;
-            let page_viewport: Element<'a, Message> = if zoom > 1.01 {
-                let zoomed_h = pdf_view_h * zoom;
-                scrollable(
-                    container(
-                        image(handle.clone())
-                            .width(Length::Fill)
-                            .height(Length::Fixed(zoomed_h))
-                            .content_fit(ContentFit::Contain),
-                    )
-                    .width(Length::Fill)
-                    .padding(10)
-                    .align_x(Center),
-                )
-                .width(Length::Fill)
-                .height(Length::Fixed(pdf_view_h))
-                .into()
+            let min_w = (modal_w - 4.0).max(320.0);
+            let min_h = (pdf_view_h - 2.0).max(200.0);
+            let avail_w = (min_w - 20.0).max(200.0);
+            let avail_h = (min_h - 20.0).max(200.0);
+            let aspect = pdf.page_aspect.clamp(0.25, 4.0);
+            let fit_w = (avail_h * aspect).min(avail_w);
+            let fit_h = fit_w / aspect;
+            let disp_w = (fit_w * zoom).max(120.0);
+            let disp_h = (fit_h * zoom).max(120.0);
+            let needs_horizontal = disp_w + 20.0 > min_w;
+            let needs_vertical = disp_h + 20.0 > min_h;
+
+            let page_box = container(
+                image(handle.clone())
+                    .width(Length::Fixed(disp_w))
+                    .height(Length::Fixed(disp_h))
+                    .content_fit(ContentFit::Contain),
+            )
+            .width(if needs_horizontal {
+                Length::Fixed(disp_w + 20.0)
             } else {
-                container(
-                    image(handle.clone())
-                        .width(Length::Fill)
-                        .height(Length::Fixed((pdf_view_h - 20.0).max(200.0)))
-                        .content_fit(ContentFit::Contain),
-                )
-                .width(Length::Fill)
-                .height(Length::Fixed(pdf_view_h))
-                .padding(10)
-                .align_x(Center)
-                .align_y(Center)
-                .into()
+                Length::Fill
+            })
+            .height(Length::Fixed((disp_h + 20.0).max(min_h)))
+            .padding(10)
+            .align_x(Center)
+            .align_y(if needs_vertical {
+                iced::alignment::Vertical::Top
+            } else {
+                iced::alignment::Vertical::Center
+            });
+
+            let direction = if needs_horizontal {
+                scrollable::Direction::Both {
+                    vertical: scrollable::Scrollbar::default(),
+                    horizontal: scrollable::Scrollbar::default(),
+                }
+            } else {
+                scrollable::Direction::Vertical(scrollable::Scrollbar::default())
             };
+
+            let scroll = scrollable(page_box)
+                .id(quicklook_pdf_scroll_id())
+                .direction(direction)
+                .width(Length::Fill)
+                .height(Length::Fixed(pdf_view_h));
+
+            let page_viewport: Element<'a, Message> = wrap_ctrl_wheel_zoom(
+                scroll.into(),
+                true,
+                app.current_modifiers.control(),
+                Message::QuickLookPdfWheelZoom,
+            );
 
             let can_prev = pdf.current_page > 0;
             let can_next = pdf.current_page + 1 < pdf.total_pages;

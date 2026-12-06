@@ -60,6 +60,10 @@ pub fn action_toolbar_scroll_id() -> Id {
     Id::new("fm_action_toolbar_scroll")
 }
 
+pub fn quicklook_pdf_scroll_id() -> Id {
+    Id::new("fm_quicklook_pdf_scroll")
+}
+
 pub fn deep_search_input_id() -> Id {
     Id::new("fm_deep_search_input")
 }
@@ -607,6 +611,7 @@ pub enum Message {
     },
     QuickLookPdfStepPage(isize),
     QuickLookPdfZoom(f32),
+    QuickLookPdfWheelZoom(mouse::ScrollDelta),
     QuickLookOpenExternal,
     QuickLookEditorAction(text_editor::Action),
     DirectoryChangedOnDisk {
@@ -1047,8 +1052,10 @@ pub struct QuickLookPdfState {
     pub path: PathBuf,
     pub bytes: Option<Arc<Vec<u8>>>,
     pub current_page: usize,
+    pub rendered_page: Option<usize>,
     pub total_pages: usize,
     pub zoom_scale: f32,
+    pub page_aspect: f32,
     pub loading: bool,
     pub error: Option<fm_preview::PdfPreviewError>,
 }
@@ -3147,28 +3154,40 @@ impl App {
                 }
                 match result {
                     Ok(rendered) => {
+                        let page_aspect = if rendered.rgba.height > 0 {
+                            (rendered.rgba.width as f32 / rendered.rgba.height as f32)
+                                .clamp(0.25, 4.0)
+                        } else {
+                            0.707
+                        };
                         let handle = image::Handle::from_rgba(
                             rendered.rgba.width,
                             rendered.rgba.height,
                             rendered.rgba.pixels,
                         );
                         self.quicklook_image = Some((path.clone(), handle));
-                        let prev_zoom = self
-                            .quicklook_pdf
-                            .as_ref()
-                            .filter(|p| p.path == path)
-                            .map(|p| p.zoom_scale)
-                            .unwrap_or(1.0);
+                        let prev_same_path = self.quicklook_pdf.as_ref().filter(|p| p.path == path);
+                        let prev_zoom = prev_same_path.map(|p| p.zoom_scale).unwrap_or(1.0);
+                        let prev_rendered_page = prev_same_path.and_then(|p| p.rendered_page);
+                        let page_changed = prev_rendered_page != Some(rendered.page_index);
                         let kept_bytes = if self.quicklook_open { bytes } else { None };
                         self.quicklook_pdf = Some(QuickLookPdfState {
                             path,
                             bytes: kept_bytes,
                             current_page: rendered.page_index,
+                            rendered_page: Some(rendered.page_index),
                             total_pages: rendered.total_pages,
                             zoom_scale: prev_zoom,
+                            page_aspect,
                             loading: false,
                             error: None,
                         });
+                        if self.quicklook_open && page_changed {
+                            return operation::snap_to(
+                                quicklook_pdf_scroll_id(),
+                                RelativeOffset::START,
+                            );
+                        }
                     }
                     Err(fm_preview::PdfPreviewError::Cancelled) => {}
                     Err(err) => {
@@ -3177,8 +3196,10 @@ impl App {
                             path,
                             bytes: None,
                             current_page: 0,
+                            rendered_page: None,
                             total_pages: 0,
                             zoom_scale: 1.0,
+                            page_aspect: 0.707,
                             loading: false,
                             error: Some(err),
                         });
@@ -3200,7 +3221,10 @@ impl App {
                     return Task::none();
                 }
                 let zoom = pdf.zoom_scale;
-                self.render_quicklook_pdf_page(next_page, zoom)
+                Task::batch([
+                    self.render_quicklook_pdf_page(next_page, zoom),
+                    operation::snap_to(quicklook_pdf_scroll_id(), RelativeOffset::START),
+                ])
             }
             Message::QuickLookPdfZoom(delta) => {
                 let Some(pdf) = self.quicklook_pdf.as_ref() else {
@@ -3214,11 +3238,18 @@ impl App {
                 } else {
                     (pdf.zoom_scale + delta).clamp(0.5, 2.5)
                 };
-                if (next_zoom - pdf.zoom_scale).abs() < 0.01 {
+                if (next_zoom - pdf.zoom_scale).abs() < 0.005 {
                     return Task::none();
                 }
                 let page = pdf.current_page;
                 self.render_quicklook_pdf_page(page, next_zoom)
+            }
+            Message::QuickLookPdfWheelZoom(delta) => {
+                let zoom_delta = pdf_wheel_zoom_delta(delta);
+                if zoom_delta.abs() <= f32::EPSILON {
+                    return Task::none();
+                }
+                self.update(Message::QuickLookPdfZoom(zoom_delta))
             }
             Message::QuickLookOpenExternal => {
                 let selected_idx = self.current_tab().and_then(|t| {
@@ -8847,8 +8878,10 @@ impl App {
                 path: path.clone(),
                 bytes: None,
                 current_page: 0,
+                rendered_page: None,
                 total_pages: 0,
                 zoom_scale: 1.0,
+                page_aspect: 0.707,
                 loading: true,
                 error: None,
             });
@@ -10806,6 +10839,19 @@ fn wheel_zoom_delta(delta: mouse::ScrollDelta) -> f32 {
     }
 }
 
+fn pdf_wheel_zoom_delta(delta: mouse::ScrollDelta) -> f32 {
+    match delta {
+        mouse::ScrollDelta::Lines { y, .. } => {
+            if y.abs() <= f32::EPSILON {
+                0.0
+            } else {
+                (y * 0.15).clamp(-0.25, 0.25)
+            }
+        }
+        mouse::ScrollDelta::Pixels { y, .. } => (y * 0.0025).clamp(-0.25, 0.25),
+    }
+}
+
 fn resolve_cli_initial_dir(arg: &std::ffi::OsStr) -> Option<PathBuf> {
     let raw = arg.to_string_lossy();
     let candidate = if let Some(rest) = raw.strip_prefix("file://") {
@@ -11396,8 +11442,8 @@ fn is_path_strictly_inside_vault_roots(
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_dragged_sidebar_width, fit_window_size_to_monitor, percent_decode_uri_path,
-        resolve_cli_initial_dir, wheel_zoom_delta,
+        compute_dragged_sidebar_width, fit_window_size_to_monitor, pdf_wheel_zoom_delta,
+        percent_decode_uri_path, resolve_cli_initial_dir, wheel_zoom_delta,
     };
     use iced::Size;
     use iced::mouse::ScrollDelta;
@@ -11440,6 +11486,20 @@ mod tests {
         );
         assert_eq!(
             wheel_zoom_delta(ScrollDelta::Pixels { x: 12.0, y: 0.0 }),
+            0.0
+        );
+    }
+
+    #[test]
+    fn pdf_wheel_zoom_delta_maps_lines_and_pixels() {
+        assert!((pdf_wheel_zoom_delta(ScrollDelta::Lines { x: 0.0, y: 1.0 }) - 0.15).abs() < 1e-6);
+        assert!((pdf_wheel_zoom_delta(ScrollDelta::Lines { x: 0.0, y: -1.0 }) + 0.15).abs() < 1e-6);
+        assert!((pdf_wheel_zoom_delta(ScrollDelta::Lines { x: 0.0, y: 3.0 }) - 0.25).abs() < 1e-6);
+        assert!(
+            (pdf_wheel_zoom_delta(ScrollDelta::Pixels { x: 0.0, y: 40.0 }) - 0.10).abs() < 1e-6
+        );
+        assert_eq!(
+            pdf_wheel_zoom_delta(ScrollDelta::Pixels { x: 12.0, y: 0.0 }),
             0.0
         );
     }

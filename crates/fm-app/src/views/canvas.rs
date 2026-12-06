@@ -2136,8 +2136,22 @@ struct CtrlWheelState {
     ctrl_held: bool,
 }
 
-/// Wrapper that intercepts mouse wheel events over the central canvas while
-/// `Ctrl` is held so the grid zooms smoothly in place without scrolling.
+/// Wrapper that intercepts mouse wheel events over a viewport while
+/// `Ctrl` is held so zooming occurs smoothly in place without scrolling.
+pub(crate) fn wrap_ctrl_wheel_zoom<'a, Message: 'a>(
+    content: Element<'a, Message>,
+    can_zoom: bool,
+    intercept: bool,
+    on_wheel: impl Fn(mouse::ScrollDelta) -> Message + 'a,
+) -> Element<'a, Message> {
+    Element::new(CtrlWheelZoom {
+        content,
+        can_zoom,
+        intercept,
+        on_wheel: Box::new(on_wheel),
+    })
+}
+
 struct CtrlWheelZoom<'a, Message> {
     content: Element<'a, Message>,
     can_zoom: bool,
