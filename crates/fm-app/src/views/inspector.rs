@@ -7,8 +7,8 @@ use fm_theme::{
 use iced::Alignment::Center;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, stroke};
 use iced::widget::{
-    Space, button, column, container, image, pick_list, row, scrollable, space, text, text_editor,
-    text_input,
+    Space, button, column, container, image, mouse_area, pick_list, row, scrollable, space, text,
+    text_editor, text_input,
 };
 use iced::{ContentFit, Element, Length, Padding, Point, Radians, Rectangle, Renderer, Theme};
 use lucide_icons::iced::{
@@ -21,7 +21,7 @@ use crate::app::{
     deep_search_input_id, note_tag_input_id, quick_jump_input_id, quicklook_pdf_scroll_id,
     thumbnail_key_for_entry,
 };
-use crate::views::canvas::wrap_ctrl_wheel_zoom;
+use crate::views::canvas::{wrap_ctrl_wheel_zoom, wrap_drag_pan};
 use crate::views::{
     modal_overlay_backdrop, render_entry_icon, sanitize_single_line, wrap_text_input_context_menu,
 };
@@ -531,6 +531,7 @@ pub fn quicklook_modal<'a>(
             let disp_h = (fit_h * zoom).max(120.0);
             let needs_horizontal = disp_w + 20.0 > min_w;
             let needs_vertical = disp_h + 20.0 > min_h;
+            let can_pan = needs_horizontal || needs_vertical;
 
             let page_box = container(
                 image(handle.clone())
@@ -552,6 +553,14 @@ pub fn quicklook_modal<'a>(
                 iced::alignment::Vertical::Center
             });
 
+            let page_content: Element<'a, Message> = if can_pan {
+                mouse_area(page_box)
+                    .interaction(iced::mouse::Interaction::Grab)
+                    .into()
+            } else {
+                page_box.into()
+            };
+
             let direction = if needs_horizontal {
                 scrollable::Direction::Both {
                     vertical: scrollable::Scrollbar::default(),
@@ -561,14 +570,18 @@ pub fn quicklook_modal<'a>(
                 scrollable::Direction::Vertical(scrollable::Scrollbar::default())
             };
 
-            let scroll = scrollable(page_box)
+            let scroll = scrollable(page_content)
                 .id(quicklook_pdf_scroll_id())
                 .direction(direction)
                 .width(Length::Fill)
                 .height(Length::Fixed(pdf_view_h));
 
+            let pannable = wrap_drag_pan(scroll.into(), can_pan, |dx, dy| {
+                Message::QuickLookPdfPan { dx, dy }
+            });
+
             let page_viewport: Element<'a, Message> = wrap_ctrl_wheel_zoom(
-                scroll.into(),
+                pannable,
                 true,
                 app.current_modifiers.control(),
                 Message::QuickLookPdfWheelZoom,

@@ -612,6 +612,10 @@ pub enum Message {
     QuickLookPdfStepPage(isize),
     QuickLookPdfZoom(f32),
     QuickLookPdfWheelZoom(mouse::ScrollDelta),
+    QuickLookPdfPan {
+        dx: f32,
+        dy: f32,
+    },
     QuickLookOpenExternal,
     QuickLookEditorAction(text_editor::Action),
     DirectoryChangedOnDisk {
@@ -3250,6 +3254,12 @@ impl App {
                     return Task::none();
                 }
                 self.update(Message::QuickLookPdfZoom(zoom_delta))
+            }
+            Message::QuickLookPdfPan { dx, dy } => {
+                if !self.quicklook_open || self.quicklook_pdf.is_none() {
+                    return Task::none();
+                }
+                operation::scroll_by(quicklook_pdf_scroll_id(), AbsoluteOffset { x: dx, y: dy })
             }
             Message::QuickLookOpenExternal => {
                 let selected_idx = self.current_tab().and_then(|t| {
