@@ -45,6 +45,11 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 
 ## [Não lançado]
 
+### Alterado
+- **Identidade oficial do desenvolvedor (`VaGNaroK`) e contato (`indialuz42@gmail.com`) na UI, pacotes e Spec Kit**:
+  - Substituído o placeholder `"em desenvolvimento"` por **`VaGNaroK`** e adicionada a linha **Contato (`indialuz42@gmail.com`)** na aba **Preferências → Sobre** (nos 6 idiomas `.ftl` e no texto copiado por *"Copiar informações"*), além da detecção automática do **Estágio** (`Alpha` / `Beta` / `Estável`) a partir de `CARGO_PKG_VERSION`.
+  - Atualizados os metadados oficiais de autoria, publisher e contato em `Cargo.toml`, `crates/fm-app/Cargo.toml`, `crates/fm-app/build.rs` (Win32 `CompanyName`/`LegalCopyright`), `packaging/linux/dev.vagnarok.FileManager.metainfo.xml` (`<developer>` e `<url type="contact">`), `packaging/windows/vagnarok.iss` (`AppPublisher`/`AppContact`), `README.md`, `ARCHITECTURE.md`, `AGENTS.md` e Spec Kit (`specs/00-spec-index.md`, `specs/04-ui-components-and-views.md` e `specs/05-tech-stack-prototype.md`).
+
 ---
 
 ## [0.2.0-beta.2] — 2026-12-06

@@ -11,9 +11,11 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <developer id="dev.vagnarok">
-    <name>Vagnarok (em desenvolvimento)</name>
+    <name>VaGNaroK</name>
   </developer>
   <url type="homepage">https://github.com/VaGNaroK/vagnarok_file_manager</url>
+  <url type="bugtracker">https://github.com/VaGNaroK/vagnarok_file_manager/issues</url>
+  <url type="contact">mailto:indialuz42@gmail.com</url>
   <description>
     <p>
       Vagnarok File Manager is a native GPU-accelerated desktop file manager built

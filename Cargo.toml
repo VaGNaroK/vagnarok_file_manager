@@ -14,7 +14,10 @@ members = [
 [workspace.package]
 version = "0.2.0-beta.2"
 edition = "2024"
+authors = ["VaGNaroK <indialuz42@gmail.com>"]
 license = "GPL-3.0-or-later"
+homepage = "https://github.com/VaGNaroK/vagnarok_file_manager"
+repository = "https://github.com/VaGNaroK/vagnarok_file_manager"
 rust-version = "1.92"
 
 [workspace.dependencies]

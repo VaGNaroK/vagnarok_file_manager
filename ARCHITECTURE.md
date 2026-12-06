@@ -1,6 +1,8 @@
 # Arquitetura do Projeto — Vagnarok File Manager
 
 > Gerenciador de arquivos desktop de alta performance para **Linux** e **Windows**, escrito **100% em Rust** sobre **Iced + wgpu**, com foco em latência sub-milissegundo, baixo consumo de memória e estética *Fluent Glass Minimalist* (*Obsidian Flow* / *Aether Light*).
+>
+> **Desenvolvedor / Mantenedor:** `VaGNaroK` · **Contato:** `indialuz42@gmail.com` · **Licença:** `GPL-3.0-or-later`
 
 ---
 

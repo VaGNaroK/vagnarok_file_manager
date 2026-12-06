@@ -20,6 +20,13 @@ fn main() {
     res.set_manifest_file(manifest.to_string_lossy().as_ref());
     res.set("ProductName", "Vagnarok File Manager");
     res.set("FileDescription", "Native Cross-Platform Rust File Manager");
+    res.set("CompanyName", "VaGNaroK");
+    res.set(
+        "LegalCopyright",
+        "Copyright (C) 2026 VaGNaroK (GPL-3.0-or-later)",
+    );
+    res.set("CompanyName", "VaGNaroK");
+    res.set("LegalCopyright", "Copyright (C) 2026 VaGNaroK (GPL-3.0-or-later)");
     if let Err(err) = res.compile() {
         println!("cargo:warning=failed to embed Windows resources: {err}");
     }

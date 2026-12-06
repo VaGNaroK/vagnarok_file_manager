@@ -60,7 +60,10 @@ members = [
 
 [workspace.package]
 edition = "2024" # ou "2021" conforme toolchain instalado
+authors = ["VaGNaroK <indialuz42@gmail.com>"]
 license = "GPL-3.0-or-later"
+homepage = "https://github.com/VaGNaroK/vagnarok_file_manager"
+repository = "https://github.com/VaGNaroK/vagnarok_file_manager"
 
 [profile.dev.package."*"]
 opt-level = 2 # Mantém Iced/wgpu/image fluidos mesmo em build de desenvolvimento
@@ -122,6 +125,8 @@ Para evitar qualquer discrepância entre a tag Git, a janela *Sobre*, o `.deb`, 
 | `packaging/windows/vagnarok.iss` | Fallbacks `AppVersion` e `NumericVersion` | `AppVersion` = `<versão>`; `NumericVersion` = `<major>.<minor>.<patch>.<pre_num>` (ex.: `0.1.0.14` para `0.1.0-alpha.14`, `0.2.0.0` para `0.2.0`) |
 | `crates/fm-app/vagnarok.manifest` | `assemblyIdentity version="..."` | Igual a `NumericVersion` (`<major>.<minor>.<patch>.<pre_num>`) |
 
+* **Identidade oficial do desenvolvedor nos pacotes e UI**:
+  * **Desenvolvedor / Publisher**: `VaGNaroK` · **Contato**: `indialuz42@gmail.com` (definidos em `fm_core::version::{APP_DEVELOPER_NAME, APP_CONTACT_EMAIL}`, `[workspace.package].authors`, `[package.metadata.deb]`, `crates/fm-app/build.rs` Win32 `CompanyName`/`LegalCopyright`, `packaging/linux/dev.vagnarok.FileManager.metainfo.xml` `<developer>`/`<url type="contact">`, `packaging/windows/vagnarok.iss` `AppPublisher`/`AppContact` e aba **Preferências → Sobre** nos 6 locales `.ftl`).
 * **Atualização in-place (Linux e Windows)**:
   * **Linux `.deb`**: pacote de nome fixo `vagnarok-file-manager` sobrescreve binário e assets preservando `~/.config/vagnarok-file-manager/`.
   * **Linux Flatpak**: `id: dev.vagnarok.FileManager` com `--share=network` em `finish-args`.

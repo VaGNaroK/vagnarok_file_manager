@@ -4,8 +4,11 @@
 
 use std::cmp::Ordering;
 
+pub const APP_DEVELOPER_NAME: &str = "VaGNaroK";
+pub const APP_CONTACT_EMAIL: &str = "indialuz42@gmail.com";
 pub const GITHUB_OWNER: &str = "VaGNaroK";
 pub const GITHUB_REPO: &str = "vagnarok_file_manager";
+pub const GITHUB_REPO_URL: &str = "https://github.com/VaGNaroK/vagnarok_file_manager";
 pub const GITHUB_RELEASES_API_URL: &str =
     "https://api.github.com/repos/VaGNaroK/vagnarok_file_manager/releases?per_page=10";
 pub const GITHUB_RELEASES_PAGE_PREFIX: &str =

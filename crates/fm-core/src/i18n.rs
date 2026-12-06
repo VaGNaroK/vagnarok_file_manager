@@ -322,8 +322,11 @@ pub struct Strings {
     pub about_version_label: &'static str,
     pub about_developer_label: &'static str,
     pub about_developer_value: &'static str,
+    pub about_contact_label: &'static str,
     pub about_stage_label: &'static str,
     pub about_stage_alpha: &'static str,
+    pub about_stage_beta: &'static str,
+    pub about_stage_stable: &'static str,
     pub about_license_label: &'static str,
     pub about_stack_label: &'static str,
     pub about_copy_info: &'static str,
@@ -1205,8 +1208,11 @@ impl Strings {
         let about_version_label = resolve("about-version-label");
         let about_developer_label = resolve("about-developer-label");
         let about_developer_value = resolve("about-developer-value");
+        let about_contact_label = resolve("about-contact-label");
         let about_stage_label = resolve("about-stage-label");
         let about_stage_alpha = resolve("about-stage-alpha");
+        let about_stage_beta = resolve("about-stage-beta");
+        let about_stage_stable = resolve("about-stage-stable");
         let about_license_label = resolve("about-license-label");
         let about_stack_label = resolve("about-stack-label");
         let about_copy_info = resolve("about-copy-info");
@@ -1857,8 +1863,11 @@ impl Strings {
             about_version_label,
             about_developer_label,
             about_developer_value,
+            about_contact_label,
             about_stage_label,
             about_stage_alpha,
+            about_stage_beta,
+            about_stage_stable,
             about_license_label,
             about_stack_label,
             about_copy_info,

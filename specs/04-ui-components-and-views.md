@@ -87,3 +87,12 @@ Layout desktop de **3 painéis** dentro de uma janela fixa com barra superior in
 ### F. Bottom Status Footer (`30px`)
 * Esquerda: contagem de itens visíveis (`14 items`), seleção atual (`1 item selecionado • 8.9 KB` ou `Selected: None`), atalho contextual (`Space: QuickLook`).
 * Direita: `SHA-256` resumido do item selecionado (quando pronto) + espaço livre do volume ativo (`248.4 GB free of 1.0 TB`).
+
+### G. Preferências — Aba Sobre (`Sobre` / `About`)
+* Cartão de identidade com nome do app, badge da versão (`CARGO_PKG_VERSION`) e subtítulo localizado.
+* Cartão técnico de metadados exibindo:
+  * **Versão** (`vX.Y.Z[-pre]`) e **Estágio** derivado automaticamente do SemVer (`Alpha`, `Beta` ou `Estável`, sem strings fixas defasadas).
+  * **Desenvolvedor**: `VaGNaroK` (traduzido/sincronizado nos 6 catálogos `.ftl` e `fm_core::version::APP_DEVELOPER_NAME`).
+  * **Contato**: `indialuz42@gmail.com` (`fm_core::version::APP_CONTACT_EMAIL`, fonte monoespaçada).
+  * **Licença**: `GNU GPL v3.0 (GPL-3.0-or-later)` e **Motor / Stack**: `Rust · Iced 0.14 + wgpu`.
+* Verificador assíncrono de atualizações estáveis no GitHub Releases + botão **Copiar informações** (incluindo versão, SO/arquitetura, desenvolvedor, contato e licença).

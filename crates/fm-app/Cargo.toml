@@ -2,7 +2,10 @@
 name = "fm-app"
 version.workspace = true
 edition.workspace = true
+authors.workspace = true
 license.workspace = true
+homepage.workspace = true
+repository.workspace = true
 rust-version.workspace = true
 
 [[bin]]
@@ -40,7 +43,7 @@ window-vibrancy.workspace = true
 [package.metadata.deb]
 name = "vagnarok-file-manager"
 maintainer = "VaGNaroK <indialuz42@gmail.com>"
-copyright = "2026, Vagnarok File Manager Contributors"
+copyright = "2026, VaGNaroK <indialuz42@gmail.com>"
 license-file = ["../../LICENSE", "0"]
 extended-description = """\
 Native cross-platform desktop file manager written 100% in Rust with \

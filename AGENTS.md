@@ -1,6 +1,6 @@
 # AGENTS.md — Guia de Engenharia para Agentes
 
-Este repositório implementa o **Vagnarok File Manager**, um gerenciador de arquivos desktop nativo para **Linux e Windows**, escrito **100% em Rust** com **Iced + wgpu**.
+Este repositório implementa o **Vagnarok File Manager**, um gerenciador de arquivos desktop nativo para **Linux e Windows**, escrito **100% em Rust** com **Iced + wgpu**, desenvolvido e mantido por **VaGNaroK** (`indialuz42@gmail.com`).
 
 Antes de propor alterações ou escrever código, leia os documentos abaixo na ordem indicada.
 

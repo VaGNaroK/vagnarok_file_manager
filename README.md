@@ -189,6 +189,9 @@ git push origin main v0.2.0-beta.2
 
 ---
 
-## Licença
+## Autor, Contato e Licença
 
-Distribuído sob a licença **GNU General Public License v3.0 ou posterior (`GPL-3.0-or-later`)**. Consulte o arquivo [LICENSE](LICENSE) para o texto integral.
+* **Desenvolvedor**: **VaGNaroK**
+* **Contato**: `indialuz42@gmail.com`
+* **Repositório**: https://github.com/VaGNaroK/vagnarok_file_manager
+* **Licença**: distribuído sob a licença **GNU General Public License v3.0 ou posterior (`GPL-3.0-or-later`)**. Consulte o arquivo [LICENSE](LICENSE) para o texto integral.

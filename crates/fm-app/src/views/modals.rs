@@ -3693,11 +3693,21 @@ fn about_tab_view<'a>(
     palette: ThemePalette,
     strings: Strings,
 ) -> Element<'a, Message> {
+    let raw_version = env!("CARGO_PKG_VERSION");
     let version_tag = concat!("v", env!("CARGO_PKG_VERSION"));
+    let stage_value = if raw_version.contains("-alpha") {
+        strings.about_stage_alpha
+    } else if raw_version.contains("-beta") || raw_version.contains("-rc") {
+        strings.about_stage_beta
+    } else {
+        strings.about_stage_stable
+    };
     let copy_payload = format!(
-        "Vagnarok File Manager {version_tag} ({} / {}) · GNU GPL v3.0 (GPL-3.0-or-later)",
+        "Vagnarok File Manager {version_tag} ({} / {}) · {} <{}> · GNU GPL v3.0 (GPL-3.0-or-later)",
         std::env::consts::OS,
-        std::env::consts::ARCH
+        std::env::consts::ARCH,
+        fm_core::version::APP_DEVELOPER_NAME,
+        fm_core::version::APP_CONTACT_EMAIL,
     );
     let copied_notice = strings.about_info_copied.to_owned();
 
@@ -3760,7 +3770,7 @@ fn about_tab_view<'a>(
             ),
             prop_kv_row(
                 strings.about_stage_label,
-                strings.about_stage_alpha.to_owned(),
+                stage_value.to_owned(),
                 false,
                 palette,
             ),
@@ -3768,6 +3778,12 @@ fn about_tab_view<'a>(
                 strings.about_developer_label,
                 strings.about_developer_value.to_owned(),
                 false,
+                palette,
+            ),
+            prop_kv_row(
+                strings.about_contact_label,
+                fm_core::version::APP_CONTACT_EMAIL.to_owned(),
+                true,
                 palette,
             ),
             prop_kv_row(

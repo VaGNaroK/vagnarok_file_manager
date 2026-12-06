@@ -2,6 +2,15 @@
 
 Este diretório contém a especificação executável do **Vagnarok File Manager** para uso por engenheiros e agentes de código.
 
+## Metadados Oficiais do Projeto
+| Campo | Valor Canônico |
+| :--- | :--- |
+| **Aplicativo** | Vagnarok File Manager (`dev.vagnarok.FileManager`) |
+| **Desenvolvedor** | `VaGNaroK` |
+| **E-mail de Contato** | `indialuz42@gmail.com` |
+| **Repositório** | https://github.com/VaGNaroK/vagnarok_file_manager |
+| **Licença** | `GPL-3.0-or-later` (GNU GPL v3.0) |
+
 ## Arquivos da Especificação
 1. [01-mockup-reconciliation.md](01-mockup-reconciliation.md) — Decisões oficiais que resolvem divergências entre [DESIGN.md](../DESIGN.md), `code.html` e o mockup inicial `screen.png`.
 2. [02-design-system-tokens.md](02-design-system-tokens.md) — Paletas (`ObsidianFlow` Dark e `AetherLight` Light), tipografia (`Inter`, `JetBrains Mono`), espaçamento, raios e elevação para o crate `fm-theme`.
