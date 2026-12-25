@@ -786,3 +786,6 @@ view-popover-show-extensions = Mostra estensioni dei file
 tip-view-options = Opzioni di visualizzazione
 tip-refresh = Aggiorna cartella (F5)
 theme-silver-mist = Silver Mist (Grigio Chiaro)
+sort-popover-title = Ordina per
+sort-folders-first = Sempre prima
+sort-folders-mixed = Mescolate

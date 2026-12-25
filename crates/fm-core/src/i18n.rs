@@ -725,6 +725,9 @@ pub struct Strings {
     pub view_popover_group_grid: &'static str,
     pub view_popover_center_grid: &'static str,
     pub view_popover_show_extensions: &'static str,
+    pub sort_popover_title: &'static str,
+    pub sort_folders_first: &'static str,
+    pub sort_folders_mixed: &'static str,
     pub tip_view_options: &'static str,
     pub tip_refresh: &'static str,
     pub theme_silver_mist: &'static str,
@@ -1653,6 +1656,9 @@ impl Strings {
         let view_popover_group_grid = resolve("view-popover-group-grid");
         let view_popover_center_grid = resolve("view-popover-center-grid");
         let view_popover_show_extensions = resolve("view-popover-show-extensions");
+        let sort_popover_title = resolve("sort-popover-title");
+        let sort_folders_first = resolve("sort-folders-first");
+        let sort_folders_mixed = resolve("sort-folders-mixed");
         let tip_view_options = resolve("tip-view-options");
         let tip_refresh = resolve("tip-refresh");
         let theme_silver_mist = resolve("theme-silver-mist");
@@ -2350,6 +2356,9 @@ impl Strings {
             view_popover_group_grid,
             view_popover_center_grid,
             view_popover_show_extensions,
+            sort_popover_title,
+            sort_folders_first,
+            sort_folders_mixed,
             tip_view_options,
             tip_refresh,
             theme_silver_mist,

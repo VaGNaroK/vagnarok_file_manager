@@ -1,6 +1,6 @@
 use fm_core::{
-    CopyMode, DIR_FILTER_SENTINEL, FileEntry, JobProgress, SelectionModifiers, SortDirection,
-    SortField, Strings, TabState, ViewMode, display_entry_name, format_bytes,
+    CopyMode, DIR_FILTER_SENTINEL, FileEntry, IconThemeMode, JobProgress, SelectionModifiers,
+    SortDirection, SortField, Strings, TabState, ViewMode, display_entry_name, format_bytes,
 };
 use fm_theme::{
     FONT_MONO, FONT_MONO_BOLD, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD, ThemePalette, styles,
@@ -21,14 +21,14 @@ use iced::{
     Vector,
 };
 use lucide_icons::iced::{
-    icon_arrow_left, icon_arrow_right, icon_arrow_up, icon_arrow_up_down, icon_clipboard_paste,
-    icon_copy, icon_file_archive, icon_filter, icon_pencil, icon_pie_chart, icon_plus,
-    icon_rotate_ccw, icon_scissors, icon_shield_alert, icon_star, icon_terminal, icon_trash_2,
-    icon_x,
+    icon_arrow_down, icon_arrow_left, icon_arrow_right, icon_arrow_up, icon_arrow_up_down,
+    icon_clipboard_paste, icon_copy, icon_file_archive, icon_filter, icon_pencil, icon_pie_chart,
+    icon_plus, icon_rotate_ccw, icon_scissors, icon_shapes, icon_shield_alert, icon_star,
+    icon_terminal, icon_trash_2, icon_x,
 };
 
 use crate::app::{
-    App, InternalEntryDrag, Message, SplitPane, SplitViewState, pane_scroll_id,
+    App, ContextMenuKind, InternalEntryDrag, Message, SplitPane, SplitViewState, pane_scroll_id,
     selected_id_set_contains, thumbnail_key_for_entry,
 };
 use crate::disk_analyzer::DiskAnalyzerMsg;
@@ -737,17 +737,6 @@ fn action_bar<'a>(
         );
     }
 
-    let sort_name = match tab.sort.field {
-        SortField::Name => strings.col_name,
-        SortField::Size => strings.col_size,
-        SortField::Modified => strings.col_modified,
-        SortField::Kind => strings.col_type,
-    };
-    let dir_arrow = match tab.sort.direction {
-        SortDirection::Ascending => "↑",
-        SortDirection::Descending => "↓",
-    };
-
     let new_btn = with_tooltip(
         button(
             row![
@@ -935,29 +924,50 @@ fn action_bar<'a>(
         palette,
     );
 
+    let sort_popover_open = matches!(
+        app.context_menu.as_ref().map(|m| &m.kind),
+        Some(ContextMenuKind::SortPopover)
+    );
+    let sort_dir_icon = match tab.sort.direction {
+        SortDirection::Ascending => icon_arrow_up().size(12),
+        SortDirection::Descending => icon_arrow_down().size(12),
+    };
     let sort_btn = with_tooltip(
         button(
             row![
-                icon_arrow_up_down().size(13),
-                text(format!("{}: {sort_name}", strings.sort)).size(12),
+                icon_arrow_up_down().size(13).color(if sort_popover_open {
+                    palette.accent_primary
+                } else {
+                    palette.text_secondary
+                }),
+                sort_dir_icon.color(if sort_popover_open {
+                    palette.accent_primary
+                } else {
+                    palette.text_muted
+                }),
             ]
-            .spacing(6)
+            .spacing(4)
             .align_y(Center),
         )
-        .padding([6, 12])
+        .padding([6, 10])
         .style(styles::pill_secondary_button(palette))
-        .on_press(Message::CycleSortField),
+        .on_press(Message::ToggleSortPopover),
         strings.tip_sort,
         tooltip::Position::Bottom,
         palette,
     );
 
-    let sort_dir_btn = with_tooltip(
-        button(text(dir_arrow).size(12).font(FONT_MONO_BOLD))
-            .padding([6, 10])
-            .style(styles::pill_secondary_button(palette))
-            .on_press(Message::ToggleSortDirection),
-        strings.tip_sort_dir,
+    let sys_icons_active = app.config.icon_theme_mode == IconThemeMode::HostSystem;
+    let icons_btn = with_tooltip(
+        button(icon_shapes().size(14).color(if sys_icons_active {
+            palette.accent_primary
+        } else {
+            palette.text_secondary
+        }))
+        .padding([6, 9])
+        .style(styles::pill_secondary_button(palette))
+        .on_press(Message::ToggleSystemIcons),
+        strings.tip_system_icons,
         tooltip::Position::Bottom,
         palette,
     );
@@ -1068,9 +1078,9 @@ fn action_bar<'a>(
     toolbar_right = toolbar_right
         .push(ops_row)
         .push(sort_btn)
-        .push(sort_dir_btn)
         .push(filter_btn)
         .push(terminal_btn)
+        .push(icons_btn)
         .push(fav_btn);
 
     let sidebar_w = if app.config.sidebar_collapsed {

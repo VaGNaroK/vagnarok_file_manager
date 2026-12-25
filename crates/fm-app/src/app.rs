@@ -167,6 +167,7 @@ pub enum ContextMenuKind {
     LanguageMenu,
     PreferencesMenu,
     ViewPopover,
+    SortPopover,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -639,12 +640,14 @@ pub enum Message {
     DragHoverFolderExit(PathBuf),
     DragHoverSidebarEnter(PathBuf),
     DragHoverSidebarExit(PathBuf),
-    CycleSortField,
     SortByField {
         pane: SplitPane,
         field: SortField,
     },
-    ToggleSortDirection,
+    SetSortField(SortField),
+    SetSortDirection(SortDirection),
+    SetDirsFirst(bool),
+    ToggleSortPopover,
     ToggleHidden,
     FilterChanged(String),
     FilterSearchSubmit,
@@ -2744,18 +2747,6 @@ impl App {
                 }
                 Task::none()
             }
-            Message::CycleSortField => {
-                if let Some(tab) = self.current_tab_mut() {
-                    tab.sort.field = match tab.sort.field {
-                        SortField::Name => SortField::Size,
-                        SortField::Size => SortField::Modified,
-                        SortField::Modified => SortField::Kind,
-                        SortField::Kind => SortField::Name,
-                    };
-                    apply_tab_filter(tab);
-                }
-                self.queue_visible_thumbnails()
-            }
             Message::SortByField { pane, field } => {
                 self.focus_split_pane(pane);
                 if let Some(tab) = self.current_tab_mut() {
@@ -2769,12 +2760,56 @@ impl App {
                 }
                 self.queue_visible_thumbnails()
             }
-            Message::ToggleSortDirection => {
+            Message::SetSortField(field) => {
                 if let Some(tab) = self.current_tab_mut() {
-                    tab.sort.direction = tab.sort.direction.toggled();
+                    tab.sort.field = field;
                     apply_tab_filter(tab);
                 }
                 self.queue_visible_thumbnails()
+            }
+            Message::SetSortDirection(direction) => {
+                if let Some(tab) = self.current_tab_mut() {
+                    tab.sort.direction = direction;
+                    apply_tab_filter(tab);
+                }
+                self.queue_visible_thumbnails()
+            }
+            Message::SetDirsFirst(enabled) => {
+                if self.config.dirs_first == enabled {
+                    return Task::none();
+                }
+                self.config.dirs_first = enabled;
+                for tab in &mut self.tabs {
+                    tab.sort.dirs_first = enabled;
+                    apply_tab_filter(tab);
+                }
+                if let Some(split) = &mut self.split_view {
+                    split.right_tab.sort.dirs_first = enabled;
+                    apply_tab_filter(&mut split.right_tab);
+                }
+                Task::batch([self.persist_config_task(), self.queue_visible_thumbnails()])
+            }
+            Message::ToggleSortPopover => {
+                self.breadcrumb_menu = None;
+                let is_open = matches!(
+                    self.context_menu.as_ref().map(|m| &m.kind),
+                    Some(ContextMenuKind::SortPopover)
+                );
+                if is_open {
+                    self.context_menu = None;
+                } else {
+                    let popover_w = 330.0_f32;
+                    let max_x = (self.window_size.width - popover_w - 12.0).max(12.0);
+                    let anchor_x = (self.cursor_position.x - popover_w * 0.5).clamp(12.0, max_x);
+                    let anchor_y = (self.cursor_position.y + 18.0)
+                        .max(Spacing::TITLEBAR_HEIGHT + Spacing::NAVBAR_HEIGHT + 44.0);
+                    self.context_menu = Some(ContextMenuState {
+                        kind: ContextMenuKind::SortPopover,
+                        position: iced::Point::new(anchor_x, anchor_y),
+                        send_to_open: false,
+                    });
+                }
+                Task::none()
             }
             Message::ToggleHidden => {
                 if let Some(tab) = self.current_tab_mut() {

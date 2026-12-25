@@ -2,8 +2,8 @@ use std::path::Path;
 
 use fm_core::{
     ConflictPolicy, DIR_FILTER_SENTINEL, FileEntry, IconThemeMode, Language, OpenWithApp,
-    PermissionsMeta, Strings, ThemePreset, ViewMode, WindowDecorationsMode, format_bytes,
-    is_posix_executable, toggle_posix_executable_mode,
+    PermissionsMeta, SortDirection, SortField, Strings, ThemePreset, ViewMode,
+    WindowDecorationsMode, format_bytes, is_posix_executable, toggle_posix_executable_mode,
 };
 use fm_theme::{
     FONT_MONO, FONT_MONO_BOLD, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD, ThemePalette, styles,
@@ -15,14 +15,15 @@ use iced::widget::{
 };
 use iced::{Background, Border, Color, Element, Length, Padding, border::Radius, mouse, window};
 use lucide_icons::iced::{
-    icon_archive, icon_arrow_left, icon_arrow_up_from_line, icon_check, icon_check_square,
-    icon_chevron_right, icon_clipboard_copy, icon_clipboard_paste, icon_clock, icon_copy,
-    icon_disc_3, icon_download, icon_external_link, icon_eye, icon_file_archive, icon_file_plus,
-    icon_file_text, icon_filter, icon_folder, icon_folder_plus, icon_hard_drive, icon_image,
-    icon_info, icon_layout_grid, icon_link_2, icon_list, icon_lock, icon_monitor, icon_pencil,
-    icon_plug, icon_plus, icon_power, icon_refresh_cw, icon_rotate_ccw, icon_scissors, icon_search,
-    icon_send, icon_settings, icon_shield_alert, icon_shield_check, icon_sliders_horizontal,
-    icon_star, icon_star_off, icon_terminal, icon_trash_2, icon_upload, icon_x,
+    icon_archive, icon_arrow_down, icon_arrow_left, icon_arrow_up, icon_arrow_up_from_line,
+    icon_check, icon_check_square, icon_chevron_right, icon_clipboard_copy, icon_clipboard_paste,
+    icon_clock, icon_copy, icon_disc_3, icon_download, icon_external_link, icon_eye,
+    icon_file_archive, icon_file_plus, icon_file_text, icon_filter, icon_folder, icon_folder_plus,
+    icon_hard_drive, icon_image, icon_info, icon_layout_grid, icon_link_2, icon_list, icon_lock,
+    icon_monitor, icon_pencil, icon_plug, icon_plus, icon_power, icon_refresh_cw, icon_rotate_ccw,
+    icon_scissors, icon_search, icon_send, icon_settings, icon_shield_alert, icon_shield_check,
+    icon_sliders_horizontal, icon_star, icon_star_off, icon_terminal, icon_trash_2, icon_upload,
+    icon_x,
 };
 
 use crate::app::{
@@ -5293,6 +5294,131 @@ pub fn context_menu_overlay<'a>(
 
             items = items.push(popover_body);
         }
+        ContextMenuKind::SortPopover => {
+            let current_sort = app.current_tab().map(|t| t.sort).unwrap_or_default();
+
+            let dir_btn = |icon: iced::widget::Text<'a, iced::Theme>, dir: SortDirection| {
+                let active = current_sort.direction == dir;
+                button(icon.color(if active {
+                    palette.accent_primary
+                } else {
+                    palette.text_secondary
+                }))
+                .padding([5, 10])
+                .style(styles::tab_button(palette, active))
+                .on_press(Message::SetSortDirection(dir))
+            };
+
+            let dir_toggle = container(
+                row![
+                    dir_btn(icon_arrow_up().size(13), SortDirection::Ascending),
+                    dir_btn(icon_arrow_down().size(13), SortDirection::Descending),
+                ]
+                .spacing(2)
+                .align_y(Center),
+            )
+            .padding(2)
+            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 8.0));
+
+            let field_btn = |label: &'static str, field: SortField| {
+                let active = current_sort.field == field;
+                button(
+                    text(label)
+                        .size(12)
+                        .font(if active { FONT_UI_BOLD } else { FONT_UI })
+                        .color(if active {
+                            palette.text_primary
+                        } else {
+                            palette.text_secondary
+                        })
+                        .wrapping(text::Wrapping::None),
+                )
+                .width(Length::Fill)
+                .padding([7, 10])
+                .style(styles::tab_button(palette, active))
+                .on_press(Message::SetSortField(field))
+            };
+
+            let fields_grid = container(
+                column![
+                    row![
+                        field_btn(strings.col_name, SortField::Name),
+                        field_btn(strings.col_modified, SortField::Modified),
+                    ]
+                    .spacing(4),
+                    row![
+                        field_btn(strings.col_type, SortField::Kind),
+                        field_btn(strings.col_size, SortField::Size),
+                    ]
+                    .spacing(4),
+                    row![
+                        field_btn(strings.created, SortField::Created),
+                        field_btn(strings.permissions, SortField::Permissions),
+                    ]
+                    .spacing(4),
+                ]
+                .spacing(4),
+            )
+            .width(Length::Fill)
+            .padding(4)
+            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0));
+
+            let folder_btn = |label: &'static str, dirs_first: bool| {
+                let active = app.config.dirs_first == dirs_first;
+                button(
+                    text(label)
+                        .size(12)
+                        .font(if active { FONT_UI_SEMIBOLD } else { FONT_UI })
+                        .color(if active {
+                            palette.text_primary
+                        } else {
+                            palette.text_secondary
+                        })
+                        .align_x(Center),
+                )
+                .width(Length::Fill)
+                .padding([6, 10])
+                .style(styles::tab_button(palette, active))
+                .on_press(Message::SetDirsFirst(dirs_first))
+            };
+
+            let folders_track = container(
+                row![
+                    folder_btn(strings.sort_folders_first, true),
+                    folder_btn(strings.sort_folders_mixed, false),
+                ]
+                .spacing(4)
+                .align_y(Center),
+            )
+            .width(Length::Fill)
+            .padding(3)
+            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0));
+
+            let popover_body = column![
+                row![
+                    text(strings.sort_popover_title)
+                        .size(12)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_secondary),
+                    space::horizontal(),
+                    dir_toggle,
+                ]
+                .align_y(Center),
+                fields_grid,
+                container(Space::new().width(Length::Fill).height(1))
+                    .style(styles::divider_line(palette)),
+                text(strings.folders)
+                    .size(12)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_secondary),
+                folders_track,
+            ]
+            .spacing(8)
+            .padding([6, 8])
+            .width(Length::Fill);
+
+            items = items.push(popover_body);
+        }
         ContextMenuKind::Background => {
             if !app.is_current_tab_trash() && !app.is_current_tab_recent() {
                 items = items
@@ -5831,9 +5957,13 @@ pub fn context_menu_overlay<'a>(
         ContextMenuKind::LanguageMenu => 246.0,
         ContextMenuKind::PreferencesMenu => 84.0,
         ContextMenuKind::ViewPopover => 360.0,
+        ContextMenuKind::SortPopover => 260.0,
     };
 
-    let menu_width = if matches!(menu.kind, ContextMenuKind::ViewPopover) {
+    let menu_width = if matches!(
+        menu.kind,
+        ContextMenuKind::ViewPopover | ContextMenuKind::SortPopover
+    ) {
         312.0
     } else {
         estimate_context_menu_width(base_menu_width, max_label_chars)

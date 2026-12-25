@@ -46,6 +46,9 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 ## [Não lançado]
 
 ### Adicionado
+- **Mini janela (popover) de Ordenação e restauração do botão de ícones do sistema na barra de ações**:
+  - Substituídos os dois botões separados (`Ordenar: ...` e `↑/↓`) por um botão compacto (`↑↓ ↑/↓`) que abre o popover **Ordenar por** com alternador segmentado de direção (`↑` / `↓`), grade em 2 colunas de critérios (**Nome**, **Modificado**, **Tipo**, **Tamanho**, **Criado em** e **Permissões** — novos `SortField::Created` e `SortField::Permissions` em `fm-core`) e seletor **Pastas** (**Sempre primeiro** / **Misturadas**), traduzido nos 6 idiomas `.ftl`.
+  - Restaurado o botão rápido de alternar **ícones padrão do app / ícones nativos do sistema** (`icon_shapes`) diretamente na barra de ações.
 - **Painel Inspetor redimensionável/responsivo e botão de recolher Acesso Rápido na barra superior**:
   - **Inspetor redimensionável com adaptação automática à janela**: adicionada alça vertical arrastável na borda esquerda do painel Inspetor (com destaque visual no hover, clique direito para restaurar a largura padrão e persistência em `config.inspector_width`), adaptação automática (`clamp_inspector_width`) quando a janela principal diminui de tamanho para nunca esmagar a área de arquivos, e ajuste de espaçamento interno + scrollbar fina de `6px` evitando que a barra de rolagem sobreponha os cards de metadados ou o rótulo *"Salvo"*.
   - **Botão de recolher/expandir barra lateral (`Acesso Rápido`) na barra superior**: adicionado o ícone de painel lateral (`icon_panel_left`) logo após `← → ↻` no topo esquerdo da barra de navegação (`Ctrl+B`), recolhendo a barra de Acesso Rápido para o modo compacto apenas com ícones.

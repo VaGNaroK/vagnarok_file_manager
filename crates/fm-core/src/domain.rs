@@ -633,6 +633,8 @@ pub enum SortField {
     Size,
     Modified,
     Kind,
+    Created,
+    Permissions,
 }
 
 /// Direção de ordenação.
@@ -701,6 +703,19 @@ impl SortSpec {
                 .unwrap_or("")
                 .cmp(b.extension.as_deref().unwrap_or(""))
                 .then_with(|| a.name.cmp(&b.name)),
+            SortField::Created => a
+                .created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.name.cmp(&b.name)),
+            SortField::Permissions => {
+                let perm_bits = |p: PermissionsMeta| match p {
+                    PermissionsMeta::PosixMode(m) => m & 0o7777,
+                    PermissionsMeta::WinAttributes(a) => a,
+                };
+                perm_bits(a.permissions)
+                    .cmp(&perm_bits(b.permissions))
+                    .then_with(|| a.name.cmp(&b.name))
+            }
         };
 
         match self.direction {
