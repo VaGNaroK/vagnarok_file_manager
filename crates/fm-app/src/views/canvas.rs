@@ -1073,30 +1073,53 @@ fn action_bar<'a>(
         .push(terminal_btn)
         .push(fav_btn);
 
-    let toolbar_scroll = mouse_area(
-        scrollable(container(toolbar_right).padding(Padding {
-            top: 0.0,
-            right: 2.0,
-            bottom: 3.0,
-            left: 0.0,
-        }))
-        .id(crate::app::action_toolbar_scroll_id())
-        .direction(scrollable::Direction::Horizontal(
-            scrollable::Scrollbar::new()
-                .width(4)
-                .scroller_width(4)
-                .margin(0)
-                .spacing(2),
-        ))
-        .width(Length::Shrink),
+    let sidebar_w = if app.config.sidebar_collapsed {
+        fm_theme::Spacing::SIDEBAR_COLLAPSED_WIDTH
+    } else {
+        super::sidebar::effective_sidebar_width(app, strings)
+    };
+    let inspector_w = super::inspector::effective_inspector_width(app);
+    let divider_w = if app.config.sidebar_collapsed {
+        1.0
+    } else {
+        10.0
+    } + if app.config.show_inspector { 10.0 } else { 0.0 };
+    let outer_pad = if app.split_view.is_some() { 24.0 } else { 40.0 };
+    let bar_w =
+        (app.window_size.width - sidebar_w - inspector_w - divider_w - outer_pad).max(280.0);
+    let min_left_w = (bar_w * 0.42).clamp(180.0, 360.0);
+    let max_toolbar_w = (bar_w - min_left_w - 10.0).max(160.0);
+
+    let toolbar_scroll = container(
+        mouse_area(
+            scrollable(container(toolbar_right).padding(Padding {
+                top: 0.0,
+                right: 2.0,
+                bottom: 3.0,
+                left: 0.0,
+            }))
+            .id(crate::app::action_toolbar_scroll_id())
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new()
+                    .width(4)
+                    .scroller_width(4)
+                    .margin(0)
+                    .spacing(2),
+            ))
+            .width(Length::Shrink),
+        )
+        .on_scroll(Message::ActionToolbarScrolled),
     )
-    .on_scroll(Message::ActionToolbarScrolled);
+    .width(Length::Shrink)
+    .max_width(max_toolbar_w)
+    .clip(true);
 
     row![
-        left_info,
+        container(left_info).width(Length::Fill).clip(true),
         Space::new().width(Length::Fixed(10.0)),
         toolbar_scroll,
     ]
+    .width(Length::Fill)
     .align_y(Center)
     .into()
 }

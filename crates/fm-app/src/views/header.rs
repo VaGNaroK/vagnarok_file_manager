@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use fm_core::{Strings, TabState, ThemePreset, ViewMode, WindowDecorationsMode};
 use fm_theme::{FONT_MONO, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD, Spacing, ThemePalette, styles};
 use iced::Alignment::Center;
-use iced::widget::{Space, button, container, mouse_area, row, space, text, text_input, tooltip};
+use iced::widget::{
+    Space, button, container, mouse_area, row, scrollable, space, text, text_input, tooltip,
+};
 use iced::{Element, Length, Padding};
 use lucide_icons::iced::{
     icon_arrow_left, icon_arrow_right, icon_arrow_up, icon_chevron_down, icon_chevron_right,
@@ -546,12 +548,28 @@ pub(crate) fn unified_breadcrumb<'a>(
         mouse_area(Space::new().width(Length::Fill).height(Length::Fixed(24.0)))
             .on_press(Message::TogglePathEdit);
 
-    container(
-        row![crumbs, click_to_edit_spacer, edit_hint_btn]
+    let crumbs_scroll = scrollable(
+        row![crumbs, click_to_edit_spacer]
             .spacing(4)
             .align_y(Center),
     )
+    .direction(scrollable::Direction::Horizontal(
+        scrollable::Scrollbar::new()
+            .width(3)
+            .scroller_width(3)
+            .margin(0)
+            .spacing(1),
+    ))
+    .width(Length::Fill);
+
+    container(
+        row![crumbs_scroll, edit_hint_btn]
+            .spacing(4)
+            .width(Length::Fill)
+            .align_y(Center),
+    )
     .width(Length::Fill)
+    .clip(true)
     .padding([3, 8])
     .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
     .into()

@@ -61,6 +61,9 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Bloqueio preventivo estrito ao **Apagar (Lixeira e Exclusão Permanente)**, **Renomear (`F2`)** e **Mover (`Ctrl+X`/`Ctrl+V` ou arraste)** (com fallback automático em erros `ERROR_SHARING_VIOLATION` / `EBUSY`), exibindo o modal **`Arquivo ou pasta em uso`** com os itens bloqueados, os programas/serviços responsáveis (nome amigável, processo, PID e badge de tipo), botão **Tentar novamente** e **Ignorar bloqueados e continuar** em seleções múltiplas (traduzido nos 6 idiomas `.ftl`).
 
 ### Corrigido
+- **Recorte/rolagem do breadcrumb e rolagem horizontal da barra de ações em janelas menores**:
+  - Aplicado `.clip(true)` e rolagem horizontal na pílula de caminho (`unified_breadcrumb` em `views/header.rs`), impedindo que caminhos longos vazem por cima do botão **+ Novo** e mantendo o botão de edição (lápis) sempre visível à direita.
+  - Calculado `max_width` responsivo para `toolbar_scroll` em `views/canvas.rs` com base na largura real da janela, barra lateral e Inspetor, restaurando o deslizamento horizontal dos botões de ação com a roda do mouse (`ActionToolbarScrolled`) quando a tela fica menor.
 - **Ativação imediata dos ícones nativos do sistema no primeiro clique no Windows**:
   - Inicializado COM em modo STA (`CoInitializeEx(..., COINIT_APARTMENTTHREADED)` com guarda RAII `CoUninitialize`) e adicionada serialização leve (`SHELL_ICON_LOCK`) + retry a frio em `fm-fs::icons::windows` (`SHGetFileInfoW` / `SHGetKnownFolderIDList`), eliminando a falha silenciosa do primeiro lote que exigia clicar novamente no botão de ícones do sistema após instalar no Windows.
   - Reforçado `Message::ToggleSystemIcons` para limpar `in_flight_system_icons` e incrementar `system_icon_generation` ao ativar `IconThemeMode::HostSystem`.
