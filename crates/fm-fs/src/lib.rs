@@ -26,7 +26,9 @@ pub use open_with::{
     discover_open_with_catalog, open_with_type_key_for_path, reset_open_with_system_default,
     save_open_with_system_default,
 };
-pub use vault::{UnlockedVaultSummary, VaultSessionManager};
+pub use vault::{
+    UnlockedVaultSummary, VaultSessionManager, read_key_backup_file, write_key_backup_file,
+};
 pub use wallpaper::{is_supported_wallpaper_image, set_desktop_wallpaper};
 
 #[cfg(target_os = "linux")]

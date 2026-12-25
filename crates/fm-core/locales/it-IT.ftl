@@ -750,3 +750,24 @@ file-in-use-kind-system = Sistema
 file-in-use-unknown-holder = Un altro processo o servizio di sistema (non visibile con i permessi o la sandbox attuali)
 file-in-use-retry = Riprova
 file-in-use-skip-locked = Ignora elementi bloccati e continua
+
+
+# Backup e ripristino chiave della cassaforte
+vault-backup-key-action = Esegui backup della chiave...
+vault-backup-key-banner = Backup chiave
+vault-backup-key-title = Backup della chiave della cassaforte
+vault-backup-key-auth-hint = Inserisci la password attuale della cassaforte per confermare la tua identità e generare la chiave di ripristino.
+vault-backup-key-verify-btn = Verifica password
+vault-backup-key-warning = Conserva questa chiave in un luogo sicuro (chiavetta USB separata, carta o password manager). Chiunque possieda questa chiave può aprire questa cassaforte.
+vault-backup-key-code-label = Codice di ripristino
+vault-backup-key-dest-label = Percorso per salvare il file .vgnkey (fuori dalla cassaforte)
+vault-backup-key-save-btn = Salva file .vgnkey
+vault-backup-key-copy-btn = Copia codice
+vault-backup-key-copied = Codice di ripristino copiato
+vault-backup-key-saved = Backup della chiave salvato correttamente
+vault-recover-key-action = Ripristina accesso con chiave di backup...
+vault-recover-key-title = Ripristina accesso alla cassaforte
+vault-recover-key-hint = Carica un file .vgnkey o incolla il codice di ripristino (VGNK-...) e imposta una nuova password per ripristinare l'accesso.
+vault-recover-key-file-label = Percorso del file .vgnkey (opzionale)
+vault-recover-key-load-btn = Carica .vgnkey
+vault-recover-key-submit-btn = Ripristina accesso e sblocca

@@ -70,9 +70,11 @@ pub use state::{
 };
 pub use vault::{
     VAULT_BLOBS_DIRNAME, VAULT_CHUNK_SIZE, VAULT_DEFAULT_SUFFIX, VAULT_INDEX_FILENAME,
-    VAULT_META_FILENAME, VaultAutoLock, VaultId, VaultPublicHeader, evaluate_password_strength,
-    hex_decode, hex_encode, is_inside_vault_path, is_vault_internal_storage_name,
-    is_vault_root_dir, resolve_vault_subpath,
+    VAULT_KEY_BACKUP_EXT, VAULT_KEY_BACKUP_FORMAT, VAULT_META_FILENAME, VaultAutoLock, VaultId,
+    VaultKeyBackup, VaultPublicHeader, decode_recovery_code, encode_recovery_code,
+    evaluate_password_strength, hex_decode, hex_encode, is_inside_vault_path,
+    is_recoverable_vault_dir, is_vault_internal_storage_name, is_vault_root_dir,
+    resolve_vault_subpath,
 };
 pub use version::{
     GITHUB_OWNER, GITHUB_RELEASES_API_URL, GITHUB_RELEASES_FALLBACK_URL,

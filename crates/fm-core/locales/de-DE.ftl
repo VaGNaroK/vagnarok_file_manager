@@ -750,3 +750,24 @@ file-in-use-kind-system = System
 file-in-use-unknown-holder = Ein anderer Systemprozess oder Dienst (mit aktuellen Berechtigungen oder Sandbox nicht sichtbar)
 file-in-use-retry = Erneut versuchen
 file-in-use-skip-locked = Gesperrte überspringen und fortfahren
+
+
+# Tresor-Schlüsselsicherung und Wiederherstellung
+vault-backup-key-action = Tresor-Schlüssel sichern...
+vault-backup-key-banner = Schlüsselsicherung
+vault-backup-key-title = Tresor-Schlüsselsicherung
+vault-backup-key-auth-hint = Geben Sie das aktuelle Tresor-Passwort ein, um Ihre Identität zu bestätigen und den Wiederherstellungsschlüssel zu erzeugen.
+vault-backup-key-verify-btn = Passwort prüfen
+vault-backup-key-warning = Bewahren Sie diesen Schlüssel sicher auf (separater USB-Stick, Papier oder Passwortmanager). Jeder mit diesem Schlüssel kann den Tresor öffnen.
+vault-backup-key-code-label = Wiederherstellungscode
+vault-backup-key-dest-label = Speicherpfad für .vgnkey-Datei (außerhalb des Tresors)
+vault-backup-key-save-btn = .vgnkey speichern
+vault-backup-key-copy-btn = Code kopieren
+vault-backup-key-copied = Wiederherstellungscode kopiert
+vault-backup-key-saved = Schlüsselsicherung erfolgreich gespeichert
+vault-recover-key-action = Zugriff mit Sicherungsschlüssel wiederherstellen...
+vault-recover-key-title = Tresor-Zugriff wiederherstellen
+vault-recover-key-hint = Laden Sie eine .vgnkey-Datei oder fügen Sie den Wiederherstellungscode (VGNK-...) ein und legen Sie ein neues Passwort fest.
+vault-recover-key-file-label = Pfad zur .vgnkey-Datei (optional)
+vault-recover-key-load-btn = .vgnkey laden
+vault-recover-key-submit-btn = Zugriff wiederherstellen & entsperren

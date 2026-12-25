@@ -742,7 +742,12 @@ pub enum Message {
     OpenCreateVaultModal,
     OpenEncryptFolderVaultModal(PathBuf),
     OpenChangeVaultPasswordModal(PathBuf),
+    OpenExportVaultKeyModal(PathBuf),
+    OpenRecoverVaultKeyModal(PathBuf),
     VaultModal(VaultModalMsg),
+    VaultKeyExported(Result<fm_core::VaultKeyBackup, FsError>),
+    VaultKeyFileSaved(Result<PathBuf, FsError>),
+    VaultKeyFileLoaded(Result<fm_core::VaultKeyBackup, FsError>),
     VaultModalFinished {
         vault_root: PathBuf,
         result: Result<(), FsError>,
@@ -3578,6 +3583,84 @@ impl App {
                 self.vault_modal = Some(VaultModalState::new_change_password(vault_root));
                 Task::none()
             }
+            Message::OpenExportVaultKeyModal(vault_root) => {
+                self.context_menu = None;
+                let fallback_dir = self
+                    .places
+                    .documents
+                    .clone()
+                    .unwrap_or_else(|| self.places.home.clone());
+                self.vault_modal = Some(VaultModalState::new_export_key(vault_root, &fallback_dir));
+                Task::none()
+            }
+            Message::OpenRecoverVaultKeyModal(vault_root) => {
+                self.context_menu = None;
+                let fallback_dir = self
+                    .places
+                    .documents
+                    .clone()
+                    .unwrap_or_else(|| self.places.home.clone());
+                self.vault_modal =
+                    Some(VaultModalState::new_recover_key(vault_root, &fallback_dir));
+                Task::none()
+            }
+            Message::VaultKeyExported(result) => {
+                let strings = self.strings();
+                if let Some(m) = self.vault_modal.as_mut() {
+                    m.busy = false;
+                    match result {
+                        Ok(backup) => {
+                            m.exported_backup = Some(backup);
+                            m.current_password.clear();
+                            m.error_message = None;
+                        }
+                        Err(err) => {
+                            m.error_message = Some(format_fs_error_for_ui(&err, strings));
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::VaultKeyFileSaved(result) => {
+                let strings = self.strings();
+                let saved_msg = strings.vault_backup_key_saved.to_owned();
+                if let Some(m) = self.vault_modal.as_mut() {
+                    m.busy = false;
+                    match result {
+                        Ok(saved_path) => {
+                            m.error_message = None;
+                            m.info_message =
+                                Some(format!("{saved_msg}: {}", saved_path.to_string_lossy()));
+                        }
+                        Err(err) => {
+                            m.info_message = None;
+                            m.error_message = Some(format_fs_error_for_ui(&err, strings));
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::VaultKeyFileLoaded(result) => {
+                let strings = self.strings();
+                if let Some(m) = self.vault_modal.as_mut() {
+                    m.busy = false;
+                    match result {
+                        Ok(backup) => {
+                            m.recovery_code_input = backup.recovery_code;
+                            m.error_message = None;
+                            m.info_message = Some(format!(
+                                "{} (ID: {})",
+                                backup.vault_name_hint, backup.key_fingerprint
+                            ));
+                        }
+                        Err(err) => {
+                            m.info_message = None;
+                            m.error_message = Some(format_fs_error_for_ui(&err, strings));
+                        }
+                    }
+                }
+                Task::none()
+            }
             Message::VaultModal(msg) => self.handle_vault_modal_msg(msg),
             Message::VaultModalFinished { vault_root, result } => {
                 if let Some(m) = self.vault_modal.as_mut() {
@@ -3585,11 +3668,24 @@ impl App {
                 }
                 match result {
                     Ok(()) => {
+                        let was_recover = self
+                            .vault_modal
+                            .as_ref()
+                            .is_some_and(|m| matches!(m.kind, VaultModalKind::RecoverKey { .. }));
                         let was_create_or_encrypt = self.vault_modal.as_ref().is_some_and(|m| {
-                            !matches!(m.kind, VaultModalKind::ChangePassword { .. })
+                            matches!(
+                                m.kind,
+                                VaultModalKind::CreateNew { .. }
+                                    | VaultModalKind::EncryptFolder { .. }
+                            )
                         });
                         self.vault_modal = None;
                         self.sync_unlocked_vaults_cache();
+                        if was_recover {
+                            self.vault_unlock_error = None;
+                            self.tab_locked_vaults.retain(|_, r| r != &vault_root);
+                            return self.refresh_visible_panes();
+                        }
                         if was_create_or_encrypt {
                             self.pending_select_path = Some(vault_root);
                         }
@@ -8257,6 +8353,17 @@ impl App {
                 modal.error_message = None;
                 Task::none()
             }
+            VaultModalMsg::KeyFilePathChanged(v) => {
+                modal.key_file_path = v;
+                modal.error_message = None;
+                modal.info_message = None;
+                Task::none()
+            }
+            VaultModalMsg::RecoveryCodeChanged(v) => {
+                modal.recovery_code_input = v;
+                modal.error_message = None;
+                Task::none()
+            }
             VaultModalMsg::ToggleShowPasswords => {
                 modal.show_passwords = !modal.show_passwords;
                 Task::none()
@@ -8269,17 +8376,123 @@ impl App {
                 modal.remove_source = remove;
                 Task::none()
             }
+            VaultModalMsg::CopyRecoveryCode => {
+                if let Some(backup) = modal.exported_backup.clone() {
+                    let copied_notice = strings.vault_backup_key_copied.to_owned();
+                    modal.info_message = Some(copied_notice.clone());
+                    return self.update(Message::CopyText(backup.recovery_code, copied_notice));
+                }
+                Task::none()
+            }
+            VaultModalMsg::SaveKeyBackupFile => {
+                if modal.busy {
+                    return Task::none();
+                }
+                let VaultModalKind::ExportKey { vault_root } = modal.kind.clone() else {
+                    return Task::none();
+                };
+                let Some(backup) = modal.exported_backup.clone() else {
+                    return Task::none();
+                };
+                let dest_raw = modal.key_file_path.trim().to_owned();
+                if dest_raw.is_empty() {
+                    modal.error_message = Some(strings.vault_backup_key_dest_label.to_owned());
+                    return Task::none();
+                }
+                let dest_path = PathBuf::from(dest_raw);
+                modal.busy = true;
+                modal.error_message = None;
+                modal.info_message = None;
+                Task::perform(
+                    async move {
+                        let out_path = dest_path.clone();
+                        tokio::task::spawn_blocking(move || {
+                            fm_fs::write_key_backup_file(&vault_root, &dest_path, &backup)
+                                .map(|()| out_path)
+                        })
+                        .await
+                        .unwrap_or_else(|e| {
+                            Err(FsError::Io {
+                                path: PathBuf::new(),
+                                message: e.to_string(),
+                            })
+                        })
+                    },
+                    Message::VaultKeyFileSaved,
+                )
+            }
+            VaultModalMsg::LoadKeyBackupFile => {
+                if modal.busy {
+                    return Task::none();
+                }
+                let raw_path = modal.key_file_path.trim().to_owned();
+                if raw_path.is_empty() {
+                    modal.error_message = Some(strings.vault_recover_key_file_label.to_owned());
+                    return Task::none();
+                }
+                let path = PathBuf::from(raw_path);
+                modal.busy = true;
+                modal.error_message = None;
+                modal.info_message = None;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || fm_fs::read_key_backup_file(&path))
+                            .await
+                            .unwrap_or_else(|e| {
+                                Err(FsError::Io {
+                                    path: PathBuf::new(),
+                                    message: e.to_string(),
+                                })
+                            })
+                    },
+                    Message::VaultKeyFileLoaded,
+                )
+            }
             VaultModalMsg::Submit => {
                 if modal.busy {
                     return Task::none();
+                }
+                let kind = modal.kind.clone();
+                if let VaultModalKind::ExportKey { vault_root } = kind {
+                    if modal.current_password.is_empty() {
+                        modal.error_message = Some(strings.vault_invalid_password.to_owned());
+                        return Task::none();
+                    }
+                    let cur_pw = modal.current_password.clone();
+                    modal.busy = true;
+                    modal.error_message = None;
+                    return Task::perform(
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                vaults.export_vault_key_backup(&vault_root, &cur_pw)
+                            })
+                            .await
+                            .unwrap_or_else(|e| {
+                                Err(FsError::Io {
+                                    path: PathBuf::new(),
+                                    message: e.to_string(),
+                                })
+                            })
+                        },
+                        Message::VaultKeyExported,
+                    );
                 }
                 if modal.password.is_empty() || modal.password != modal.confirm_password {
                     modal.error_message = Some(strings.vault_password_mismatch.to_owned());
                     return Task::none();
                 }
-                let kind = modal.kind.clone();
+                if matches!(kind, VaultModalKind::RecoverKey { .. })
+                    && modal.recovery_code_input.trim().is_empty()
+                {
+                    modal.error_message = Some(strings.vault_backup_key_code_label.to_owned());
+                    return Task::none();
+                }
                 let clean_name = modal.vault_name.trim().to_owned();
-                if !matches!(kind, VaultModalKind::ChangePassword { .. }) && clean_name.is_empty() {
+                if !matches!(
+                    kind,
+                    VaultModalKind::ChangePassword { .. } | VaultModalKind::RecoverKey { .. }
+                ) && clean_name.is_empty()
+                {
                     modal.error_message = Some(strings.vault_name_label.to_owned());
                     return Task::none();
                 }
@@ -8287,6 +8500,7 @@ impl App {
                 modal.busy = true;
                 let pw = modal.password.clone();
                 let cur_pw = modal.current_password.clone();
+                let recovery_code = modal.recovery_code_input.clone();
                 let auto_lock = modal.auto_lock;
                 let remove_source = modal.remove_source;
 
@@ -8296,7 +8510,9 @@ impl App {
                         .parent()
                         .unwrap_or_else(|| std::path::Path::new("/"))
                         .join(&clean_name),
-                    VaultModalKind::ChangePassword { vault_root } => vault_root.clone(),
+                    VaultModalKind::ChangePassword { vault_root }
+                    | VaultModalKind::ExportKey { vault_root }
+                    | VaultModalKind::RecoverKey { vault_root } => vault_root.clone(),
                 };
                 let ret_root = target_root.clone();
 
@@ -8318,6 +8534,14 @@ impl App {
                             VaultModalKind::ChangePassword { .. } => {
                                 vaults.change_vault_password(&target_root, &cur_pw, &pw)
                             }
+                            VaultModalKind::RecoverKey { .. } => vaults
+                                .recover_vault_with_recovery_code(
+                                    &target_root,
+                                    &recovery_code,
+                                    &pw,
+                                    auto_lock,
+                                ),
+                            VaultModalKind::ExportKey { .. } => Ok(()),
                         })
                         .await
                         .unwrap_or_else(|e| {

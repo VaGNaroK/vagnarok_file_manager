@@ -4690,11 +4690,37 @@ pub fn context_menu_overlay<'a>(
                                 close_sub_on_hover,
                             ));
                         }
+                        items = items
+                            .push(ctx_entry_item(
+                                icon_shield_check().size(14).color(ctx_icon_color).into(),
+                                "Alterar senha do cofre...",
+                                palette.text_primary,
+                                Message::OpenChangeVaultPasswordModal(path.clone()),
+                                palette,
+                                close_sub_on_hover,
+                            ))
+                            .push(ctx_entry_item(
+                                icon_lock().size(14).color(ctx_icon_color).into(),
+                                strings.vault_backup_key_action,
+                                palette.text_primary,
+                                Message::OpenExportVaultKeyModal(path.clone()),
+                                palette,
+                                close_sub_on_hover,
+                            ))
+                            .push(ctx_entry_item(
+                                icon_rotate_ccw().size(14).color(ctx_icon_color).into(),
+                                strings.vault_recover_key_action,
+                                palette.text_primary,
+                                Message::OpenRecoverVaultKeyModal(path.clone()),
+                                palette,
+                                close_sub_on_hover,
+                            ));
+                    } else if fm_core::is_recoverable_vault_dir(path) {
                         items = items.push(ctx_entry_item(
-                            icon_shield_check().size(14).color(ctx_icon_color).into(),
-                            "Alterar senha do cofre...",
+                            icon_rotate_ccw().size(14).color(ctx_icon_color).into(),
+                            strings.vault_recover_key_action,
                             palette.text_primary,
-                            Message::OpenChangeVaultPasswordModal(path.clone()),
+                            Message::OpenRecoverVaultKeyModal(path.clone()),
                             palette,
                             close_sub_on_hover,
                         ));

@@ -750,3 +750,24 @@ file-in-use-kind-system = Sistema
 file-in-use-unknown-holder = Otro proceso o servicio del sistema (no visible con los permisos o sandbox actuales)
 file-in-use-retry = Reintentar
 file-in-use-skip-locked = Omitir bloqueados y continuar
+
+
+# Copia de seguridad y recuperación de clave de bóveda
+vault-backup-key-action = Hacer copia de la clave de bóveda...
+vault-backup-key-banner = Copia de clave
+vault-backup-key-title = Copia de seguridad de clave de bóveda
+vault-backup-key-auth-hint = Introduce la contraseña actual de la bóveda para confirmar tu identidad y generar la clave de recuperación.
+vault-backup-key-verify-btn = Verificar contraseña
+vault-backup-key-warning = Guarda esta clave en un lugar seguro (USB separado, papel o gestor de contraseñas). Cualquiera con esta clave puede abrir esta bóveda.
+vault-backup-key-code-label = Código de recuperación
+vault-backup-key-dest-label = Ruta para guardar el archivo .vgnkey (fuera de la bóveda)
+vault-backup-key-save-btn = Guardar archivo .vgnkey
+vault-backup-key-copy-btn = Copiar código
+vault-backup-key-copied = Código de recuperación copiado
+vault-backup-key-saved = Copia de la clave guardada correctamente
+vault-recover-key-action = Recuperar acceso con clave de respaldo...
+vault-recover-key-title = Recuperar acceso a la bóveda
+vault-recover-key-hint = Carga un archivo .vgnkey o pega el código de recuperación (VGNK-...) y define una nueva contraseña para restaurar el acceso.
+vault-recover-key-file-label = Ruta del archivo .vgnkey (opcional)
+vault-recover-key-load-btn = Cargar .vgnkey
+vault-recover-key-submit-btn = Restaurar acceso y desbloquear

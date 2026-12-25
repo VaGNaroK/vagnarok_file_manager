@@ -16,11 +16,13 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use compact_str::CompactString;
 use fm_core::{
     DirectorySnapshot, EntryKind, FileEntry, FsError, PermissionsMeta, VAULT_BLOBS_DIRNAME,
-    VAULT_CHUNK_SIZE, VAULT_INDEX_FILENAME, VAULT_META_FILENAME, VaultAutoLock, VaultId,
-    VaultPublicHeader, compute_entry_id, hex_decode, hex_encode,
+    VAULT_CHUNK_SIZE, VAULT_INDEX_FILENAME, VAULT_KEY_BACKUP_FORMAT, VAULT_META_FILENAME,
+    VaultAutoLock, VaultId, VaultKeyBackup, VaultPublicHeader, compute_entry_id,
+    decode_recovery_code, encode_recovery_code, hex_decode, hex_encode,
 };
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
@@ -418,6 +420,134 @@ impl VaultSessionManager {
             vault_root,
         )?;
         write_header_atomic(vault_root, &next_header)
+    }
+
+    /// Reautentica com a senha atual e exporta o backup portátil da chave mestra do cofre.
+    pub fn export_vault_key_backup(
+        &self,
+        vault_root: &Path,
+        current_pw: &str,
+    ) -> Result<VaultKeyBackup, FsError> {
+        if current_pw.is_empty() {
+            return Err(FsError::InvalidPassword(vault_root.to_path_buf()));
+        }
+        let header = read_header(vault_root)?;
+        let salt = hex_decode(&header.salt_hex).map_err(|message| FsError::VaultCorrupted {
+            path: vault_root.to_path_buf(),
+            message,
+        })?;
+        let nonce_bytes = hex_decode(&header.wrapped_key_nonce_hex).map_err(|message| {
+            FsError::VaultCorrupted {
+                path: vault_root.to_path_buf(),
+                message,
+            }
+        })?;
+        let ct =
+            hex_decode(&header.wrapped_key_ct_hex).map_err(|message| FsError::VaultCorrupted {
+                path: vault_root.to_path_buf(),
+                message,
+            })?;
+        if nonce_bytes.len() != 24 {
+            return Err(FsError::VaultCorrupted {
+                path: vault_root.to_path_buf(),
+                message: "nonce inválido no cabeçalho do cofre".to_owned(),
+            });
+        }
+        let kek = derive_kek(
+            current_pw,
+            &salt,
+            header.kdf_mem_kib,
+            header.kdf_iters,
+            header.kdf_parallelism,
+            vault_root,
+        )?;
+        let cipher = XChaCha20Poly1305::new((&*kek).into());
+        let unwrapped = cipher
+            .decrypt(
+                XNonce::from_slice(&nonce_bytes),
+                Payload {
+                    msg: &ct,
+                    aad: AAD_WRAP_KEY,
+                },
+            )
+            .map_err(|_| FsError::InvalidPassword(vault_root.to_path_buf()))?;
+        if unwrapped.len() != 32 {
+            return Err(FsError::VaultCorrupted {
+                path: vault_root.to_path_buf(),
+                message: "tamanho inválido da chave mestra".to_owned(),
+            });
+        }
+        let mut master_key = Zeroizing::new([0u8; 32]);
+        master_key.copy_from_slice(&unwrapped);
+
+        // Valida que a chave mestra decifra o índice autenticado do cofre.
+        let _ = read_encrypted_index(vault_root, &master_key)?;
+
+        let vault_name_hint = vault_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "vault".to_owned());
+
+        Ok(VaultKeyBackup {
+            format: VAULT_KEY_BACKUP_FORMAT.to_owned(),
+            version: 1,
+            vault_name_hint,
+            key_fingerprint: compute_key_fingerprint(&master_key),
+            created_unix: now_unix_secs(),
+            recovery_code: encode_recovery_code(&master_key),
+        })
+    }
+
+    /// Recupera o acesso a um cofre usando o código de recuperação (ou arquivo `.vgnkey`),
+    /// valida a chave matematicamente via AEAD em `index.vgn`, reconstrói `vault.vgnmeta`
+    /// atomicamente com a nova senha (mesmo se `vault.vgnmeta` tiver sido perdido/corrompido)
+    /// e desbloqueia o cofre imediatamente na sessão atual.
+    pub fn recover_vault_with_recovery_code(
+        &self,
+        vault_root: &Path,
+        raw_code: &str,
+        new_pw: &str,
+        auto_lock: VaultAutoLock,
+    ) -> Result<(), FsError> {
+        if new_pw.is_empty() {
+            return Err(FsError::InvalidPassword(vault_root.to_path_buf()));
+        }
+        let decoded = decode_recovery_code(raw_code).map_err(|message| FsError::Io {
+            path: vault_root.to_path_buf(),
+            message,
+        })?;
+        let master_key = Zeroizing::new(decoded);
+
+        // Prova criptográfica AEAD de que esta chave pertence exatamente a este cofre.
+        let index = read_encrypted_index(vault_root, &master_key)
+            .map_err(|_| FsError::InvalidPassword(vault_root.to_path_buf()))?;
+
+        let mut salt = [0u8; 16];
+        rand::rng().fill_bytes(&mut salt);
+        let next_header = build_public_header(
+            new_pw,
+            &master_key,
+            &salt,
+            auto_lock,
+            PROD_KDF_MEM_KIB,
+            PROD_KDF_ITERS,
+            PROD_KDF_PARALLELISM,
+            vault_root,
+        )?;
+        write_header_atomic(vault_root, &next_header)?;
+
+        if let Ok(mut guard) = self.sessions.write() {
+            guard.insert(
+                vault_root.to_path_buf(),
+                UnlockedVaultSession {
+                    master_key,
+                    index,
+                    auto_lock,
+                    last_activity_unix: now_unix_secs(),
+                },
+            );
+        }
+        Ok(())
     }
 
     /// Lista entradas decifradas para o diretório relativo `rel_dir` dentro de um cofre aberto.
@@ -1536,6 +1666,97 @@ fn map_io(path: &Path, err: std::io::Error) -> FsError {
     }
 }
 
+fn compute_key_fingerprint(master_key: &[u8; 32]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(master_key);
+    hasher.update(b"vagnarok-vault-v1-fp");
+    let digest = hasher.finalize();
+    hex_encode(&digest[..8])
+}
+
+/// Salva o arquivo `.vgnkey` de forma atômica fora da pasta do cofre, com permissões restritas (`0600` no Linux).
+pub fn write_key_backup_file(
+    vault_root: &Path,
+    dest_path: &Path,
+    backup: &VaultKeyBackup,
+) -> Result<(), FsError> {
+    let canon_vault =
+        std::fs::canonicalize(vault_root).unwrap_or_else(|_| vault_root.to_path_buf());
+    let dest_parent = dest_path.parent().unwrap_or_else(|| Path::new("."));
+    let canon_parent =
+        std::fs::canonicalize(dest_parent).unwrap_or_else(|_| dest_parent.to_path_buf());
+    if dest_path.starts_with(vault_root)
+        || canon_parent == canon_vault
+        || canon_parent.starts_with(&canon_vault)
+    {
+        return Err(FsError::Io {
+            path: dest_path.to_path_buf(),
+            message: "Não é permitido salvar o backup da chave dentro do próprio cofre.".to_owned(),
+        });
+    }
+
+    if let Some(parent) = dest_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| map_io(parent, e))?;
+    }
+
+    let raw = serde_json::to_string_pretty(backup).map_err(|e| FsError::Io {
+        path: dest_path.to_path_buf(),
+        message: e.to_string(),
+    })?;
+    let tmp_path = dest_path.with_extension("vgnkey.tmp");
+    {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp_path)
+            .map_err(|e| map_io(&tmp_path, e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
+        file.write_all(raw.as_bytes())
+            .map_err(|e| map_io(&tmp_path, e))?;
+        let _ = file.sync_all();
+    }
+    std::fs::rename(&tmp_path, dest_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        map_io(dest_path, e)
+    })
+}
+
+/// Lê e valida um arquivo `.vgnkey` (limite seguro de 64 KiB).
+pub fn read_key_backup_file(path: &Path) -> Result<VaultKeyBackup, FsError> {
+    let file = open_shared_read_file(path)?;
+    let mut limited = file.take(64 * 1024 + 1);
+    let mut buf = Vec::new();
+    limited.read_to_end(&mut buf).map_err(|e| map_io(path, e))?;
+    if buf.len() > 64 * 1024 {
+        return Err(FsError::Io {
+            path: path.to_path_buf(),
+            message: "Arquivo de chave muito grande ou inválido.".to_owned(),
+        });
+    }
+    let backup: VaultKeyBackup = serde_json::from_slice(&buf).map_err(|e| FsError::Io {
+        path: path.to_path_buf(),
+        message: format!("Arquivo .vgnkey inválido: {e}"),
+    })?;
+    if backup.format != VAULT_KEY_BACKUP_FORMAT {
+        return Err(FsError::Io {
+            path: path.to_path_buf(),
+            message: "Formato de arquivo de chave não reconhecido.".to_owned(),
+        });
+    }
+    decode_recovery_code(&backup.recovery_code).map_err(|message| FsError::Io {
+        path: path.to_path_buf(),
+        message,
+    })?;
+    Ok(backup)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1743,6 +1964,78 @@ mod tests {
             }
         }
         assert!(any_corrupted, "tampered blob must trigger VaultCorrupted");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn key_backup_export_blocks_saving_inside_vault_and_recovers_even_without_meta() {
+        let base = std::env::temp_dir().join(format!(
+            "fm_vault_key_backup_test_{}_{}",
+            std::process::id(),
+            now_unix_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let vault_root = base.join("Documentos.vault");
+        let backup_file = base.join("Documentos.vgnkey");
+        let mgr = VaultSessionManager::new();
+        let cancel = CancellationToken::new();
+
+        mgr.create_vault(&vault_root, "SenhaAntiga@1", VaultAutoLock::Minutes5)
+            .expect("create vault");
+        let src_plain = base.join("contrato_src.txt");
+        std::fs::write(&src_plain, b"conteudo-critico-recuperavel").expect("write plain src");
+        mgr.import_host_file(&vault_root, "contrato.txt", &src_plain, &cancel)
+            .expect("import secret");
+
+        // Senha incorreta deve falhar na exportação.
+        assert!(matches!(
+            mgr.export_vault_key_backup(&vault_root, "SenhaErrada"),
+            Err(FsError::InvalidPassword(_))
+        ));
+
+        // Exportação com senha correta gera backup válido.
+        let backup = mgr
+            .export_vault_key_backup(&vault_root, "SenhaAntiga@1")
+            .expect("export backup");
+        assert_eq!(backup.format, VAULT_KEY_BACKUP_FORMAT);
+        assert_eq!(backup.key_fingerprint.len(), 16);
+
+        // Bloqueia salvar o arquivo `.vgnkey` dentro do próprio cofre.
+        assert!(
+            write_key_backup_file(&vault_root, &vault_root.join("chave.vgnkey"), &backup).is_err()
+        );
+
+        // Salva fora do cofre e relê com sucesso.
+        write_key_backup_file(&vault_root, &backup_file, &backup).expect("write backup outside");
+        let loaded = read_key_backup_file(&backup_file).expect("read backup file");
+        assert_eq!(loaded.recovery_code, backup.recovery_code);
+
+        // Simula desastre: bloqueia cofre E remove `vault.vgnmeta` completamente!
+        mgr.lock_vault(&vault_root);
+        std::fs::remove_file(vault_root.join(VAULT_META_FILENAME)).expect("delete meta");
+        assert!(!fm_core::is_vault_root_dir(&vault_root));
+        assert!(fm_core::is_recoverable_vault_dir(&vault_root));
+
+        // Recupera usando a chave de backup e define nova senha.
+        mgr.recover_vault_with_recovery_code(
+            &vault_root,
+            &loaded.recovery_code,
+            "NovaSenha@2026",
+            VaultAutoLock::Minutes15,
+        )
+        .expect("recover vault without meta");
+
+        assert!(fm_core::is_vault_root_dir(&vault_root));
+        let recovered_bytes = mgr
+            .read_rel_bytes(&vault_root, Path::new("contrato.txt"), 1024 * 1024, &cancel)
+            .expect("read recovered file");
+        assert_eq!(recovered_bytes, b"conteudo-critico-recuperavel");
+
+        // Rebloqueia e confirma que a nova senha abre normalmente.
+        mgr.lock_vault(&vault_root);
+        mgr.unlock_vault(&vault_root, "NovaSenha@2026", None)
+            .expect("unlock with new password");
 
         let _ = std::fs::remove_dir_all(&base);
     }

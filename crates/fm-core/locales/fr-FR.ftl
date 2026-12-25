@@ -750,3 +750,24 @@ file-in-use-kind-system = Système
 file-in-use-unknown-holder = Un autre processus ou service système (non visible avec les permissions ou le bac à sable actuels)
 file-in-use-retry = Réessayer
 file-in-use-skip-locked = Ignorer les éléments verrouillés et continuer
+
+
+# Sauvegarde et récupération de clé de coffre
+vault-backup-key-action = Sauvegarder la clé du coffre...
+vault-backup-key-banner = Sauvegarde clé
+vault-backup-key-title = Sauvegarde de la clé du coffre
+vault-backup-key-auth-hint = Saisissez le mot de passe actuel du coffre pour confirmer votre identité et générer la clé de récupération.
+vault-backup-key-verify-btn = Vérifier le mot de passe
+vault-backup-key-warning = Conservez cette clé en lieu sûr (clé USB séparée, papier ou gestionnaire de mots de passe). Toute personne possédant cette clé peut ouvrir ce coffre.
+vault-backup-key-code-label = Code de récupération
+vault-backup-key-dest-label = Chemin pour enregistrer le fichier .vgnkey (hors du coffre)
+vault-backup-key-save-btn = Enregistrer .vgnkey
+vault-backup-key-copy-btn = Copier le code
+vault-backup-key-copied = Code de récupération copié
+vault-backup-key-saved = Sauvegarde de la clé enregistrée avec succès
+vault-recover-key-action = Récupérer l'accès avec une clé de sauvegarde...
+vault-recover-key-title = Récupérer l'accès au coffre
+vault-recover-key-hint = Chargez un fichier .vgnkey ou collez le code de récupération (VGNK-...) et définissez un nouveau mot de passe.
+vault-recover-key-file-label = Chemin du fichier .vgnkey (optionnel)
+vault-recover-key-load-btn = Charger .vgnkey
+vault-recover-key-submit-btn = Restaurer l'accès et déverrouiller

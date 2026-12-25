@@ -750,3 +750,24 @@ file-in-use-kind-system = System
 file-in-use-unknown-holder = Another system process or service (not visible under current permissions or sandbox)
 file-in-use-retry = Try again
 file-in-use-skip-locked = Skip locked and continue
+
+
+# Vault key backup and recovery
+vault-backup-key-action = Back up vault key...
+vault-backup-key-banner = Key backup
+vault-backup-key-title = Vault key backup
+vault-backup-key-auth-hint = Enter the current vault password to verify your identity and generate the recovery key.
+vault-backup-key-verify-btn = Verify password
+vault-backup-key-warning = Store this key in a safe place (separate USB drive, paper, or password manager). Anyone with this key can unlock this vault.
+vault-backup-key-code-label = Recovery code
+vault-backup-key-dest-label = Path to save the .vgnkey file (outside the vault)
+vault-backup-key-save-btn = Save .vgnkey file
+vault-backup-key-copy-btn = Copy code
+vault-backup-key-copied = Recovery code copied
+vault-backup-key-saved = Vault key backup saved successfully
+vault-recover-key-action = Recover access with backup key...
+vault-recover-key-title = Recover vault access
+vault-recover-key-hint = Load a .vgnkey file or paste the recovery code (VGNK-...) and set a new password to restore access to the vault.
+vault-recover-key-file-label = Path to .vgnkey file (optional)
+vault-recover-key-load-btn = Load .vgnkey
+vault-recover-key-submit-btn = Restore access and unlock

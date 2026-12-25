@@ -698,6 +698,24 @@ pub struct Strings {
     pub file_in_use_unknown_holder: &'static str,
     pub file_in_use_retry: &'static str,
     pub file_in_use_skip_locked: &'static str,
+    pub vault_backup_key_action: &'static str,
+    pub vault_backup_key_banner: &'static str,
+    pub vault_backup_key_title: &'static str,
+    pub vault_backup_key_auth_hint: &'static str,
+    pub vault_backup_key_verify_btn: &'static str,
+    pub vault_backup_key_warning: &'static str,
+    pub vault_backup_key_code_label: &'static str,
+    pub vault_backup_key_dest_label: &'static str,
+    pub vault_backup_key_save_btn: &'static str,
+    pub vault_backup_key_copy_btn: &'static str,
+    pub vault_backup_key_copied: &'static str,
+    pub vault_backup_key_saved: &'static str,
+    pub vault_recover_key_action: &'static str,
+    pub vault_recover_key_title: &'static str,
+    pub vault_recover_key_hint: &'static str,
+    pub vault_recover_key_file_label: &'static str,
+    pub vault_recover_key_load_btn: &'static str,
+    pub vault_recover_key_submit_btn: &'static str,
 }
 
 impl std::fmt::Debug for Strings {
@@ -1596,6 +1614,24 @@ impl Strings {
         let file_in_use_unknown_holder = resolve("file-in-use-unknown-holder");
         let file_in_use_retry = resolve("file-in-use-retry");
         let file_in_use_skip_locked = resolve("file-in-use-skip-locked");
+        let vault_backup_key_action = resolve("vault-backup-key-action");
+        let vault_backup_key_banner = resolve("vault-backup-key-banner");
+        let vault_backup_key_title = resolve("vault-backup-key-title");
+        let vault_backup_key_auth_hint = resolve("vault-backup-key-auth-hint");
+        let vault_backup_key_verify_btn = resolve("vault-backup-key-verify-btn");
+        let vault_backup_key_warning = resolve("vault-backup-key-warning");
+        let vault_backup_key_code_label = resolve("vault-backup-key-code-label");
+        let vault_backup_key_dest_label = resolve("vault-backup-key-dest-label");
+        let vault_backup_key_save_btn = resolve("vault-backup-key-save-btn");
+        let vault_backup_key_copy_btn = resolve("vault-backup-key-copy-btn");
+        let vault_backup_key_copied = resolve("vault-backup-key-copied");
+        let vault_backup_key_saved = resolve("vault-backup-key-saved");
+        let vault_recover_key_action = resolve("vault-recover-key-action");
+        let vault_recover_key_title = resolve("vault-recover-key-title");
+        let vault_recover_key_hint = resolve("vault-recover-key-hint");
+        let vault_recover_key_file_label = resolve("vault-recover-key-file-label");
+        let vault_recover_key_load_btn = resolve("vault-recover-key-load-btn");
+        let vault_recover_key_submit_btn = resolve("vault-recover-key-submit-btn");
 
         let inner = Box::leak(Box::new(StringsInner {
             language: lang,
@@ -2263,6 +2299,24 @@ impl Strings {
             file_in_use_unknown_holder,
             file_in_use_retry,
             file_in_use_skip_locked,
+            vault_backup_key_action,
+            vault_backup_key_banner,
+            vault_backup_key_title,
+            vault_backup_key_auth_hint,
+            vault_backup_key_verify_btn,
+            vault_backup_key_warning,
+            vault_backup_key_code_label,
+            vault_backup_key_dest_label,
+            vault_backup_key_save_btn,
+            vault_backup_key_copy_btn,
+            vault_backup_key_copied,
+            vault_backup_key_saved,
+            vault_recover_key_action,
+            vault_recover_key_title,
+            vault_recover_key_hint,
+            vault_recover_key_file_label,
+            vault_recover_key_load_btn,
+            vault_recover_key_submit_btn,
         }
     }
 }

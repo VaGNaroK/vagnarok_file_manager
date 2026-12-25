@@ -750,3 +750,24 @@ file-in-use-kind-system = Sistema
 file-in-use-unknown-holder = Outro processo ou serviço do sistema (não visível pelas permissões ou sandbox atuais)
 file-in-use-retry = Tentar novamente
 file-in-use-skip-locked = Ignorar bloqueados e continuar
+
+
+# Backup e importação de chave do cofre
+vault-backup-key-action = Fazer backup da chave do cofre...
+vault-backup-key-banner = Backup da chave
+vault-backup-key-title = Backup da chave do cofre
+vault-backup-key-auth-hint = Digite a senha atual do cofre para confirmar sua identidade e gerar a chave de recuperação.
+vault-backup-key-verify-btn = Verificar senha
+vault-backup-key-warning = Guarde esta chave em local seguro (pendrive separado, papel ou gerenciador de senhas). Qualquer pessoa com esta chave pode abrir este cofre.
+vault-backup-key-code-label = Código de recuperação
+vault-backup-key-dest-label = Caminho para salvar o arquivo .vgnkey (fora do cofre)
+vault-backup-key-save-btn = Salvar arquivo .vgnkey
+vault-backup-key-copy-btn = Copiar código
+vault-backup-key-copied = Código de recuperação copiado
+vault-backup-key-saved = Backup da chave salvo com sucesso
+vault-recover-key-action = Recuperar acesso com chave de backup...
+vault-recover-key-title = Recuperar acesso ao cofre
+vault-recover-key-hint = Carregue um arquivo .vgnkey ou cole o código de recuperação (VGNK-...) e defina uma nova senha para restaurar o acesso ao cofre.
+vault-recover-key-file-label = Caminho do arquivo .vgnkey (opcional)
+vault-recover-key-load-btn = Carregar .vgnkey
+vault-recover-key-submit-btn = Restaurar acesso e desbloquear

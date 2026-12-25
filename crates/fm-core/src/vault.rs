@@ -16,6 +16,32 @@ pub const VAULT_BLOBS_DIRNAME: &str = "blobs";
 /// Sufixo recomendado ao criar novos cofres criptografados.
 pub const VAULT_DEFAULT_SUFFIX: &str = ".vault";
 
+/// Identificador de formato do arquivo de backup da chave de recuperação (`.vgnkey`).
+pub const VAULT_KEY_BACKUP_FORMAT: &str = "vagnarok-vault-key-v1";
+
+/// Extensão padrão do arquivo de backup da chave de recuperação de um cofre.
+pub const VAULT_KEY_BACKUP_EXT: &str = "vgnkey";
+
+/// Arquivo portátil `.vgnkey` contendo a chave de recuperação de um cofre `.vault`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultKeyBackup {
+    pub format: String,
+    pub version: u32,
+    pub vault_name_hint: String,
+    pub key_fingerprint: String,
+    pub created_unix: u64,
+    pub recovery_code: String,
+}
+
+/// Verifica se `dir` contém a estrutura mínima recuperável de um cofre (`vault.vgnmeta`
+/// ou `index.vgn` + `blobs/` caso o cabeçalho `vault.vgnmeta` tenha sido perdido).
+#[must_use]
+pub fn is_recoverable_vault_dir(dir: &Path) -> bool {
+    !dir.as_os_str().is_empty()
+        && (dir.join(VAULT_META_FILENAME).is_file()
+            || (dir.join(VAULT_INDEX_FILENAME).is_file() && dir.join(VAULT_BLOBS_DIRNAME).is_dir()))
+}
+
 /// Tamanho de cada chunk de arquivo criptografado (64 KiB).
 pub const VAULT_CHUNK_SIZE: usize = 64 * 1024;
 
@@ -181,6 +207,113 @@ fn hex_nibble(b: u8) -> Result<u8, String> {
     }
 }
 
+/// Alfabeto Base32 de 32 símbolos únicos sem caracteres ambíguos (`0/O`, `1/I`).
+const RECOVERY_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+fn crc16_ccitt(data: &[u8]) -> u16 {
+    let mut crc: u16 = 0xFFFF;
+    for &byte in data {
+        crc ^= u16::from(byte) << 8;
+        for _ in 0..8 {
+            if (crc & 0x8000) != 0 {
+                crc = (crc << 1) ^ 0x1021;
+            } else {
+                crc <<= 1;
+            }
+        }
+    }
+    crc
+}
+
+/// Codifica uma chave mestra de 32 bytes em código de recuperação legível com checksum CRC-16:
+/// `VGNK-XXXXX-XXXXX-...` (11 blocos de 5 caracteres Base32 sem ambiguidade).
+#[must_use]
+pub fn encode_recovery_code(master_key: &[u8; 32]) -> String {
+    let checksum = crc16_ccitt(master_key).to_be_bytes();
+    let mut payload = [0u8; 34];
+    payload[..32].copy_from_slice(master_key);
+    payload[32..34].copy_from_slice(&checksum);
+
+    let mut chars = Vec::with_capacity(55);
+    let mut bit_buf: u32 = 0;
+    let mut bits_in_buf: u8 = 0;
+    for &b in &payload {
+        bit_buf = (bit_buf << 8) | u32::from(b);
+        bits_in_buf += 8;
+        while bits_in_buf >= 5 {
+            bits_in_buf -= 5;
+            let idx = ((bit_buf >> bits_in_buf) & 0x1F) as usize;
+            chars.push(RECOVERY_ALPHABET[idx] as char);
+        }
+    }
+    if bits_in_buf > 0 {
+        let idx = ((bit_buf << (5 - bits_in_buf)) & 0x1F) as usize;
+        chars.push(RECOVERY_ALPHABET[idx] as char);
+    }
+
+    let mut out = String::from("VGNK");
+    for chunk in chars.chunks(5) {
+        out.push('-');
+        for &c in chunk {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Decodifica e valida o checksum de um código de recuperação `VGNK-...` (tolerando espaços,
+/// hífens e minúsculas).
+pub fn decode_recovery_code(raw: &str) -> Result<[u8; 32], String> {
+    let trimmed = raw.trim();
+    let body = trimmed
+        .strip_prefix("VGNK")
+        .or_else(|| trimmed.strip_prefix("vgnk"))
+        .unwrap_or(trimmed);
+
+    let mut values: Vec<u8> = Vec::with_capacity(55);
+    for ch in body.chars() {
+        if ch == '-' || ch.is_whitespace() {
+            continue;
+        }
+        let upper = ch.to_ascii_uppercase() as u8;
+        let Some(pos) = RECOVERY_ALPHABET.iter().position(|&c| c == upper) else {
+            return Err("Código de recuperação contém caracteres inválidos.".to_owned());
+        };
+        values.push(pos as u8);
+    }
+
+    if values.len() != 55 {
+        return Err("Comprimento do código de recuperação inválido.".to_owned());
+    }
+
+    let mut payload = Vec::with_capacity(34);
+    let mut bit_buf: u32 = 0;
+    let mut bits_in_buf: u8 = 0;
+    for val in values {
+        bit_buf = (bit_buf << 5) | u32::from(val);
+        bits_in_buf += 5;
+        if bits_in_buf >= 8 {
+            bits_in_buf -= 8;
+            payload.push(((bit_buf >> bits_in_buf) & 0xFF) as u8);
+        }
+    }
+
+    if payload.len() != 34 || (bits_in_buf > 0 && (bit_buf & ((1u32 << bits_in_buf) - 1)) != 0) {
+        return Err("Payload decodificado inválido.".to_owned());
+    }
+
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&payload[..32]);
+    let expected = crc16_ccitt(&key).to_be_bytes();
+    if payload[32..34] != expected {
+        return Err(
+            "Checksum do código de recuperação inválido — verifique se há erro de digitação."
+                .to_owned(),
+        );
+    }
+    Ok(key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,5 +342,26 @@ mod tests {
         assert!(!is_inside_vault_path(&base));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn recovery_code_roundtrip_and_checksum_detects_typos() {
+        let mut key = [0u8; 32];
+        for (i, b) in key.iter_mut().enumerate() {
+            *b = (i as u8).wrapping_mul(17).wrapping_add(5);
+        }
+        let code = encode_recovery_code(&key);
+        assert!(code.starts_with("VGNK-"));
+        assert_eq!(decode_recovery_code(&code).expect("decode valid"), key);
+        assert_eq!(
+            decode_recovery_code(&code.to_lowercase().replace('-', " ")).expect("decode relaxed"),
+            key
+        );
+
+        let mut corrupted = code.into_bytes();
+        let last = corrupted.len() - 1;
+        corrupted[last] = if corrupted[last] == b'A' { b'B' } else { b'A' };
+        let bad = String::from_utf8(corrupted).expect("utf8");
+        assert!(decode_recovery_code(&bad).is_err());
     }
 }
