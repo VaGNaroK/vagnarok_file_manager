@@ -8,7 +8,8 @@ use iced::{Element, Length, Padding};
 use lucide_icons::iced::{
     icon_arrow_left, icon_arrow_right, icon_arrow_up, icon_chevron_down, icon_chevron_right,
     icon_columns_2, icon_contrast, icon_home, icon_info, icon_layout_grid, icon_list, icon_minus,
-    icon_moon, icon_pencil, icon_plus, icon_refresh_cw, icon_search, icon_square, icon_sun, icon_x,
+    icon_moon, icon_panel_left, icon_pencil, icon_plus, icon_refresh_cw, icon_search, icon_square,
+    icon_sun, icon_x,
 };
 
 use crate::app::{App, ContextMenuKind, Message, TextInputTarget, path_input_id, search_input_id};
@@ -214,6 +215,24 @@ fn navigation_row<'a>(
         palette,
     );
 
+    let sidebar_toggle_btn = with_tooltip(
+        button(
+            icon_panel_left()
+                .size(15)
+                .color(if app.config.sidebar_collapsed {
+                    palette.accent_primary
+                } else {
+                    palette.text_secondary
+                }),
+        )
+        .padding([6, 8])
+        .style(styles::ghost_button(palette, 8.0))
+        .on_press(Message::ToggleSidebar),
+        strings.tip_toggle_sidebar,
+        tooltip::Position::Bottom,
+        palette,
+    );
+
     let nav_buttons = row![
         with_tooltip(
             back_btn,
@@ -228,6 +247,7 @@ fn navigation_row<'a>(
             palette
         ),
         refresh_btn,
+        sidebar_toggle_btn,
     ]
     .spacing(3)
     .align_y(Center);

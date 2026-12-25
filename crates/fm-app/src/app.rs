@@ -1084,9 +1084,12 @@ pub enum Message {
     CopyText(String, String),
     StartColumnResize(usize),
     StartSidebarResize,
+    StartInspectorResize,
     StartPropertiesResize(window::Id),
     SidebarDividerHovered(bool),
     ResetSidebarWidth,
+    InspectorDividerHovered(bool),
+    ResetInspectorWidth,
     EndColumnResize(window::Id),
     StepGridCardWidth(f32),
     ResetGridCardWidth,
@@ -1192,6 +1195,8 @@ pub struct App {
     pub resizing_col: Option<(usize, f32, [f32; 5])>,
     pub resizing_sidebar: Option<(f32, f32)>,
     pub sidebar_divider_hovered: bool,
+    pub resizing_inspector: Option<(f32, f32)>,
+    pub inspector_divider_hovered: bool,
     pub properties_z_order: Vec<window::Id>,
     pub resizing_properties_modal: Option<(window::Id, Point, f32, f32, f32, f32)>,
     pub dragging_properties_modal: Option<(window::Id, Point, f32, f32)>,
@@ -1430,6 +1435,8 @@ impl App {
             resizing_col: None,
             resizing_sidebar: None,
             sidebar_divider_hovered: false,
+            resizing_inspector: None,
+            inspector_divider_hovered: false,
             properties_z_order: Vec::new(),
             resizing_properties_modal: None,
             dragging_properties_modal: None,
@@ -6291,6 +6298,16 @@ impl App {
                 self.resizing_sidebar = Some((start_x, current_w));
                 Task::none()
             }
+            Message::StartInspectorResize => {
+                let current_w = views::inspector::effective_inspector_width(self);
+                let start_x = if self.cursor_position.x > 1.0 {
+                    self.cursor_position.x
+                } else {
+                    (self.window_size.width - current_w).max(0.0)
+                };
+                self.resizing_inspector = Some((start_x, current_w));
+                Task::none()
+            }
             Message::StartPropertiesResize(window_id) => {
                 self.bring_properties_window_to_front(window_id);
                 if let Some(props) = self.properties_windows.get(&window_id) {
@@ -6310,6 +6327,19 @@ impl App {
             Message::ResetSidebarWidth => {
                 self.resizing_sidebar = None;
                 self.config.sidebar_width = None;
+                self.persist_config_task()
+            }
+            Message::InspectorDividerHovered(hovered) => {
+                self.inspector_divider_hovered = hovered;
+                Task::none()
+            }
+            Message::ResetInspectorWidth => {
+                self.resizing_inspector = None;
+                self.config.inspector_width = None;
+                self.canvas_viewport_width = None;
+                if let Some(split) = &mut self.split_view {
+                    split.right_viewport_width = None;
+                }
                 self.persist_config_task()
             }
             Message::EndColumnResize(window_id) => {
@@ -6338,7 +6368,9 @@ impl App {
                     modal.resizing_modal = None;
                 }
                 let mut tasks = Vec::new();
-                if self.resizing_sidebar.take().is_some() {
+                if self.resizing_sidebar.take().is_some()
+                    || self.resizing_inspector.take().is_some()
+                {
                     tasks.push(self.persist_config_task());
                 }
                 if self.entry_drag.is_some() {
@@ -6422,6 +6454,18 @@ impl App {
                         self.window_size.width,
                     ));
                 }
+                if let Some((start_x, initial_w)) = self.resizing_inspector {
+                    self.config.inspector_width = Some(compute_dragged_inspector_width(
+                        initial_w,
+                        start_x,
+                        pos.x,
+                        self.window_size.width,
+                    ));
+                    self.canvas_viewport_width = None;
+                    if let Some(split) = &mut self.split_view {
+                        split.right_viewport_width = None;
+                    }
+                }
                 if let Some(split) = &mut self.split_view
                     && let Some((start_x, initial_ratio)) = split.resizing
                 {
@@ -6431,7 +6475,12 @@ impl App {
                         self.config.sidebar_width.unwrap_or(Spacing::SIDEBAR_WIDTH)
                     };
                     let inspector_w = if self.config.show_inspector {
-                        Spacing::INSPECTOR_WIDTH
+                        views::inspector::clamp_inspector_width(
+                            self.config
+                                .inspector_width
+                                .unwrap_or(Spacing::INSPECTOR_WIDTH),
+                            self.window_size.width,
+                        )
                     } else {
                         0.0
                     };
@@ -7026,10 +7075,66 @@ impl App {
                 .into()
         };
 
+        let inspector_divider: Element<'_, Message> = if !self.config.show_inspector {
+            iced::widget::Space::new().width(0).height(0).into()
+        } else {
+            let active = self.resizing_inspector.is_some();
+            let highlighted = active || self.inspector_divider_hovered;
+            let line_color = if highlighted {
+                palette.accent_primary
+            } else {
+                palette.border
+            };
+            let line_width = if highlighted { 2.0 } else { 1.0 };
+            let full_line = container(
+                container(
+                    iced::widget::Space::new()
+                        .width(line_width)
+                        .height(Length::Fill),
+                )
+                .style(move |_| {
+                    fm_theme::styles::panel_surface(line_color, iced::Color::TRANSPARENT, 0.0)
+                }),
+            )
+            .width(Length::Fixed(10.0))
+            .height(Length::Fill)
+            .align_x(iced::Alignment::Center);
+
+            let content: Element<'_, Message> = if highlighted {
+                let grip = container(
+                    container(iced::widget::Space::new().width(4.0).height(36.0)).style(
+                        move |_| {
+                            fm_theme::styles::panel_surface(
+                                palette.accent_primary,
+                                iced::Color::TRANSPARENT,
+                                9999.0,
+                            )
+                        },
+                    ),
+                )
+                .width(Length::Fixed(10.0))
+                .height(Length::Fill)
+                .align_x(iced::Alignment::Center)
+                .align_y(iced::Alignment::Center);
+                stack![full_line, grip].into()
+            } else {
+                full_line.into()
+            };
+
+            iced::widget::mouse_area(content)
+                .interaction(mouse::Interaction::ResizingHorizontally)
+                .on_enter(Message::InspectorDividerHovered(true))
+                .on_exit(Message::InspectorDividerHovered(false))
+                .on_press(Message::StartInspectorResize)
+                .on_right_press(Message::ResetInspectorWidth)
+                .into()
+        };
+
         let body_row = row![
             views::sidebar::view(self, palette, strings),
             sidebar_divider,
             views::canvas::view(self, tab, palette, strings),
+            inspector_divider,
             views::inspector::drawer(self, tab, palette, strings),
         ]
         .height(Length::Fill)
@@ -8938,11 +9043,7 @@ impl App {
                 } else {
                     views::sidebar::effective_sidebar_width(self, self.strings())
                 };
-                let inspector_w = if self.config.show_inspector {
-                    Spacing::INSPECTOR_WIDTH
-                } else {
-                    0.0
-                };
+                let inspector_w = views::inspector::effective_inspector_width(self);
                 let canvas_w = (self.window_size.width - sidebar_w - inspector_w).max(1.0);
                 let rel_x = (self.cursor_position.x - sidebar_w).clamp(0.0, canvas_w);
                 if rel_x / canvas_w <= split.ratio {
@@ -10621,11 +10722,7 @@ impl App {
         } else {
             views::sidebar::effective_sidebar_width(self, self.strings())
         };
-        let inspector = if self.config.show_inspector {
-            Spacing::INSPECTOR_WIDTH
-        } else {
-            0.0
-        };
+        let inspector = views::inspector::effective_inspector_width(self);
         let total = (self.window_size.width - sidebar - inspector - 40.0).max(200.0);
         if let Some(split) = &self.split_view {
             let frac = match pane {
@@ -11659,6 +11756,16 @@ fn compute_dragged_sidebar_width(
     views::sidebar::clamp_sidebar_width(initial_w + (pos_x - start_x)).clamp(min_w, max_w)
 }
 
+/// Calcula a largura do painel Inspetor durante o arraste da borda esquerda, respeitando limites e largura da janela.
+fn compute_dragged_inspector_width(
+    initial_w: f32,
+    start_x: f32,
+    pos_x: f32,
+    window_width: f32,
+) -> f32 {
+    views::inspector::clamp_inspector_width(initial_w + (start_x - pos_x), window_width)
+}
+
 pub(crate) fn resolve_open_in_new_tab_targets(
     clicked_path: &std::path::Path,
     clicked_is_dir: bool,
@@ -12089,6 +12196,30 @@ mod tests {
         assert_eq!(
             compute_dragged_sidebar_width(350.0, 355.0, 700.0, 720.0),
             440.0
+        );
+    }
+
+    #[test]
+    fn inspector_resize_drags_from_left_edge_and_adapts_to_small_window() {
+        // Arrastar para a esquerda (pos_x < start_x) aumenta o Inspetor.
+        assert_eq!(
+            super::compute_dragged_inspector_width(280.0, 1000.0, 920.0, 1280.0),
+            360.0
+        );
+        // Arrastar para a direita (pos_x > start_x) diminui o Inspetor até o mínimo.
+        assert_eq!(
+            super::compute_dragged_inspector_width(280.0, 1000.0, 1100.0, 1280.0),
+            super::views::inspector::INSPECTOR_WIDTH_MIN
+        );
+        // Janela pequena limita automaticamente a largura do Inspetor.
+        assert_eq!(
+            super::views::inspector::clamp_inspector_width(420.0, 640.0),
+            640.0 * 0.42
+        );
+        // Janela muito estreita mantém espaço para o canvas.
+        assert_eq!(
+            super::views::inspector::clamp_inspector_width(280.0, 500.0),
+            180.0
         );
     }
 

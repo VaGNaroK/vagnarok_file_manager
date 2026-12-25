@@ -46,6 +46,9 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 ## [Não lançado]
 
 ### Adicionado
+- **Painel Inspetor redimensionável/responsivo e botão de recolher Acesso Rápido na barra superior**:
+  - **Inspetor redimensionável com adaptação automática à janela**: adicionada alça vertical arrastável na borda esquerda do painel Inspetor (com destaque visual no hover, clique direito para restaurar a largura padrão e persistência em `config.inspector_width`), adaptação automática (`clamp_inspector_width`) quando a janela principal diminui de tamanho para nunca esmagar a área de arquivos, e ajuste de espaçamento interno + scrollbar fina de `6px` evitando que a barra de rolagem sobreponha os cards de metadados ou o rótulo *"Salvo"*.
+  - **Botão de recolher/expandir barra lateral (`Acesso Rápido`) na barra superior**: adicionado o ícone de painel lateral (`icon_panel_left`) logo após `← → ↻` no topo esquerdo da barra de navegação (`Ctrl+B`), recolhendo a barra de Acesso Rápido para o modo compacto apenas com ícones.
 - **Remodelagem da barra de navegação, mini janela (popover) de opções de visualização e novo tema Cinza Claro (`SilverMist`)**:
   - **Novo tema oficial `SilverMist` (Cinza Claro)** em `fm-theme` (contraste validado em WCAG AA+), alternável diretamente pelo botão de tema no cabeçalho (`Aether Light` → `Silver Mist` → `Obsidian Flow` → `Aether Light`) e também selecionável individualmente em **Preferências → Aparência**.
   - **Barra de navegação remodelada (`views/header.rs`)**: histórico (`← → ↻`) separado do botão subir (`↑`) + pílula expansiva de breadcrumb com pasta atual em negrito, clique na área vazia ou ícone lápis (`Ctrl+L`) para edição direta, controle segmentado `[Grade | Tabela | ⌄]` e botões compactos de `Dual-Pane (F3)` e `Inspetor (Alt+I)`.

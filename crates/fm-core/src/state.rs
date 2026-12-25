@@ -573,6 +573,8 @@ pub struct AppConfig {
     pub sidebar_collapsed: bool,
     #[serde(default)]
     pub sidebar_width: Option<f32>,
+    #[serde(default)]
+    pub inspector_width: Option<f32>,
     pub window_decorations: WindowDecorationsMode,
     #[serde(default)]
     pub default_view_mode: ViewMode,
@@ -629,6 +631,7 @@ impl Default for AppConfig {
             show_inspector: false,
             sidebar_collapsed: false,
             sidebar_width: None,
+            inspector_width: None,
             window_decorations: WindowDecorationsMode::NativeWm,
             default_view_mode: ViewMode::Grid,
             grid_group_folders: true,

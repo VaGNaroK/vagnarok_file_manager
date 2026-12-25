@@ -26,6 +26,37 @@ use crate::views::{
     modal_overlay_backdrop, render_entry_icon, sanitize_single_line, wrap_text_input_context_menu,
 };
 
+pub const INSPECTOR_WIDTH_MIN: f32 = 220.0;
+pub const INSPECTOR_WIDTH_MAX: f32 = 520.0;
+
+pub fn clamp_inspector_width(width: f32, window_width: f32) -> f32 {
+    let max_w = if window_width.is_finite() && window_width > 0.0 {
+        let by_ratio = (window_width * 0.42).min(INSPECTOR_WIDTH_MAX);
+        let by_canvas = (window_width - 320.0).max(160.0);
+        by_ratio.min(by_canvas).clamp(160.0, INSPECTOR_WIDTH_MAX)
+    } else {
+        INSPECTOR_WIDTH_MAX
+    };
+    let min_w = INSPECTOR_WIDTH_MIN.min(max_w);
+    let base = if width.is_finite() {
+        width
+    } else {
+        Spacing::INSPECTOR_WIDTH
+    };
+    base.clamp(min_w, max_w)
+}
+
+pub fn effective_inspector_width(app: &App) -> f32 {
+    if !app.config.show_inspector {
+        return 0.0;
+    }
+    let desired = app
+        .config
+        .inspector_width
+        .unwrap_or(Spacing::INSPECTOR_WIDTH);
+    clamp_inspector_width(desired, app.window_size.width)
+}
+
 pub fn drawer<'a>(
     app: &'a App,
     tab: Option<&'a TabState>,
@@ -258,23 +289,35 @@ pub fn drawer<'a>(
                     .on_press(Message::ToggleInspector),
             ]
             .align_y(Center),
-            scrollable(body).height(Length::Fill),
+            scrollable(container(body).width(Length::Fill).padding(Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 0.0,
+                left: 0.0,
+            }),)
+            .height(Length::Fill)
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new()
+                    .width(6)
+                    .scroller_width(6)
+                    .margin(2),
+            )),
         ]
         .spacing(12)
         .width(Length::Fill)
         .height(Length::Fill),
     )
-    .width(Length::Fixed(Spacing::INSPECTOR_WIDTH))
+    .width(Length::Fixed(effective_inspector_width(app)))
     .height(Length::Fill)
-    .padding(Padding::from([14, 14]))
+    .padding(Padding {
+        top: 14.0,
+        right: 6.0,
+        bottom: 14.0,
+        left: 14.0,
+    })
     .style(styles::inspector_container(palette));
 
-    row![
-        container(Space::new().width(1).height(Length::Fill)).style(styles::divider_line(palette)),
-        drawer_panel,
-    ]
-    .height(Length::Fill)
-    .into()
+    drawer_panel.into()
 }
 
 fn meta_row<'a>(label: &'a str, value: String, palette: ThemePalette) -> Element<'a, Message> {
