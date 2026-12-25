@@ -735,3 +735,18 @@ tg-sign-out = Déconnexion
 tg-refresh = Synchroniser
 tg-empty-state = Aucun fichier dans cette section. Cliquez sur « + Nouveau » pour envoyer des fichiers vers Vagnarok Drive.
 tg-backups-soon = Les sauvegardes automatiques de dossiers locaux arriveront en Phase 3.
+
+
+# Fichier ou dossier en cours d'utilisation
+file-in-use-title = Fichier ou dossier en cours d'utilisation
+file-in-use-desc-delete = Impossible de supprimer car l'élément est utilisé par un autre programme ou service. Fermez l'application ci-dessous puis réessayez.
+file-in-use-desc-rename = Impossible de renommer car l'élément est utilisé par un autre programme ou service. Fermez l'application ci-dessous puis réessayez.
+file-in-use-desc-move = Impossible de déplacer car l'élément est utilisé par un autre programme ou service. Fermez l'application ci-dessous puis réessayez.
+file-in-use-items-label = Éléments verrouillés
+file-in-use-holders-label = Utilisé par
+file-in-use-kind-app = Application
+file-in-use-kind-service = Service
+file-in-use-kind-system = Système
+file-in-use-unknown-holder = Un autre processus ou service système (non visible avec les permissions ou le bac à sable actuels)
+file-in-use-retry = Réessayer
+file-in-use-skip-locked = Ignorer les éléments verrouillés et continuer

@@ -735,3 +735,18 @@ tg-sign-out = Cerrar sesión
 tg-refresh = Sincronizar
 tg-empty-state = No hay archivos en esta sección. Haz clic en "+ Nuevo" para subir archivos a Vagnarok Drive.
 tg-backups-soon = Las copias automáticas de carpetas locales llegarán en la Fase 3.
+
+
+# Archivo o carpeta en uso
+file-in-use-title = Archivo o carpeta en uso
+file-in-use-desc-delete = No se puede eliminar porque el elemento está siendo usado por otro programa o servicio. Cierra la aplicación abajo e inténtalo de nuevo.
+file-in-use-desc-rename = No se puede renombrar porque el elemento está siendo usado por otro programa o servicio. Cierra la aplicación abajo e inténtalo de nuevo.
+file-in-use-desc-move = No se puede mover porque el elemento está siendo usado por otro programa o servicio. Cierra la aplicación abajo e inténtalo de nuevo.
+file-in-use-items-label = Elementos bloqueados
+file-in-use-holders-label = En uso por
+file-in-use-kind-app = Aplicación
+file-in-use-kind-service = Servicio
+file-in-use-kind-system = Sistema
+file-in-use-unknown-holder = Otro proceso o servicio del sistema (no visible con los permisos o sandbox actuales)
+file-in-use-retry = Reintentar
+file-in-use-skip-locked = Omitir bloqueados y continuar

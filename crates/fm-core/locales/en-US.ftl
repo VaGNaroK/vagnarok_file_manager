@@ -735,3 +735,18 @@ tg-sign-out = Sign out
 tg-refresh = Sync
 tg-empty-state = No files in this section yet. Click "+ New" to upload files to your private Vagnarok Drive channel.
 tg-backups-soon = Automated local folder backups with version retention are planned for Phase 3.
+
+
+# File or folder in use
+file-in-use-title = File or folder in use
+file-in-use-desc-delete = Cannot delete because the item is currently in use by another program or service. Close the application below and try again.
+file-in-use-desc-rename = Cannot rename because the item is currently in use by another program or service. Close the application below and try again.
+file-in-use-desc-move = Cannot move because the item is currently in use by another program or service. Close the application below and try again.
+file-in-use-items-label = Locked items
+file-in-use-holders-label = In use by
+file-in-use-kind-app = Application
+file-in-use-kind-service = Service
+file-in-use-kind-system = System
+file-in-use-unknown-holder = Another system process or service (not visible under current permissions or sandbox)
+file-in-use-retry = Try again
+file-in-use-skip-locked = Skip locked and continue

@@ -447,6 +447,204 @@ pub fn dialog_modal<'a>(
             .spacing(12)
             .into()
         }
+        ActiveDialog::FileInUse {
+            op,
+            report,
+            rechecking,
+        } => {
+            let desc = match op.kind() {
+                fm_core::LockBlockedOperation::Delete { .. } => strings.file_in_use_desc_delete,
+                fm_core::LockBlockedOperation::Rename => strings.file_in_use_desc_rename,
+                fm_core::LockBlockedOperation::Move => strings.file_in_use_desc_move,
+            };
+
+            let fallback_roots = op.target_paths();
+            let roots_iter: &[std::path::PathBuf] = if !report.locked_roots.is_empty() {
+                &report.locked_roots
+            } else {
+                &fallback_roots
+            };
+
+            let mut locked_items_col = column![
+                text(strings.file_in_use_items_label)
+                    .size(11)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_muted),
+            ]
+            .spacing(4);
+            for p in roots_iter.iter().take(4) {
+                let label = p
+                    .file_name()
+                    .map(|n| sanitize_single_line(&n.to_string_lossy()))
+                    .unwrap_or_else(|| sanitize_single_line(&p.to_string_lossy()));
+                locked_items_col = locked_items_col.push(
+                    text(format!("• {label}"))
+                        .size(12)
+                        .font(FONT_MONO)
+                        .color(palette.text_primary),
+                );
+            }
+            if roots_iter.len() > 4 {
+                locked_items_col = locked_items_col.push(
+                    text(format!("+ {} ...", roots_iter.len() - 4))
+                        .size(11)
+                        .font(FONT_MONO)
+                        .color(palette.text_muted),
+                );
+            }
+
+            let mut holders_col = column![
+                text(strings.file_in_use_holders_label)
+                    .size(11)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_muted),
+            ]
+            .spacing(6);
+
+            if report.holders.is_empty() {
+                holders_col = holders_col.push(
+                    text(strings.file_in_use_unknown_holder)
+                        .size(12)
+                        .font(FONT_UI)
+                        .color(palette.text_secondary),
+                );
+            } else {
+                let mut rows = column![].spacing(6);
+                for holder in &report.holders {
+                    let kind_label = match holder.kind {
+                        fm_core::LockHolderKind::Application => strings.file_in_use_kind_app,
+                        fm_core::LockHolderKind::Service => strings.file_in_use_kind_service,
+                        fm_core::LockHolderKind::SystemOrUnknown => strings.file_in_use_kind_system,
+                    };
+                    let badge = container(
+                        text(kind_label)
+                            .size(10)
+                            .font(FONT_UI_SEMIBOLD)
+                            .color(palette.accent_primary),
+                    )
+                    .padding([2, 6])
+                    .style(styles::badge_container(
+                        palette.accent_surface,
+                        palette.accent_border,
+                        palette.accent_primary,
+                        6.0,
+                    ));
+                    let subtitle = if holder.process_name.as_str() != holder.display_name.as_str() {
+                        format!("{} · PID {}", holder.process_name, holder.pid)
+                    } else {
+                        format!("PID {}", holder.pid)
+                    };
+                    rows = rows.push(
+                        row![
+                            column![
+                                text(sanitize_single_line(holder.display_name.as_str()))
+                                    .size(12)
+                                    .font(FONT_UI_SEMIBOLD)
+                                    .color(palette.text_primary),
+                                text(subtitle)
+                                    .size(11)
+                                    .font(FONT_MONO)
+                                    .color(palette.text_muted),
+                            ]
+                            .spacing(1)
+                            .width(Length::Fill),
+                            badge,
+                        ]
+                        .spacing(8)
+                        .align_y(Center),
+                    );
+                }
+                holders_col = holders_col.push(
+                    scrollable(rows)
+                        .direction(scrollable::Direction::Vertical(
+                            scrollable::Scrollbar::new().width(5).scroller_width(5),
+                        ))
+                        .height(Length::Shrink)
+                        .width(Length::Fill),
+                );
+            }
+
+            let mut retry_btn = button(
+                row![
+                    icon_rotate_ccw().size(13),
+                    text(if *rechecking {
+                        strings.loading
+                    } else {
+                        strings.file_in_use_retry
+                    })
+                    .size(12)
+                    .font(FONT_UI_SEMIBOLD),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .padding([7, 14])
+            .style(styles::pill_primary_button(palette));
+            if !*rechecking {
+                retry_btn = retry_btn.on_press(Message::RetryLockedOp);
+            }
+
+            let mut action_buttons = row![
+                button(text(strings.cancel).size(12))
+                    .padding([7, 14])
+                    .style(styles::ghost_button(palette, 8.0))
+                    .on_press(Message::CloseDialog),
+                space::horizontal(),
+            ]
+            .spacing(8)
+            .align_y(Center);
+
+            if op.without_locked(report).is_some() {
+                action_buttons = action_buttons.push(
+                    button(text(strings.file_in_use_skip_locked).size(12))
+                        .padding([7, 12])
+                        .style(styles::pill_secondary_button(palette))
+                        .on_press(Message::SkipLockedOp),
+                );
+            }
+            action_buttons = action_buttons.push(retry_btn);
+
+            column![
+                row![
+                    icon_lock().size(16).color(palette.accent_primary),
+                    text(strings.file_in_use_title)
+                        .size(15)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_primary),
+                    space::horizontal(),
+                    button(icon_x().size(14))
+                        .padding([4, 6])
+                        .style(styles::ghost_button(palette, 6.0))
+                        .on_press(Message::CloseDialog),
+                ]
+                .spacing(8)
+                .align_y(Center),
+                text(desc)
+                    .size(13)
+                    .font(FONT_UI)
+                    .color(palette.text_secondary),
+                container(locked_items_col)
+                    .width(Length::Fill)
+                    .padding(10)
+                    .style(move |_| styles::panel_surface(
+                        palette.surface_low,
+                        palette.border,
+                        8.0
+                    )),
+                container(holders_col)
+                    .width(Length::Fill)
+                    .max_height(180.0)
+                    .padding(10)
+                    .style(move |_| styles::panel_surface(
+                        palette.surface_low,
+                        palette.border,
+                        8.0
+                    )),
+                action_buttons,
+            ]
+            .spacing(12)
+            .into()
+        }
     };
 
     let card = container(column![body].width(Length::Fixed(460.0)))

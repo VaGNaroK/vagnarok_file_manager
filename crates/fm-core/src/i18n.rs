@@ -686,6 +686,18 @@ pub struct Strings {
     pub disk_cat_media: &'static str,
     pub disk_cat_docs: &'static str,
     pub disk_cat_other: &'static str,
+    pub file_in_use_title: &'static str,
+    pub file_in_use_desc_delete: &'static str,
+    pub file_in_use_desc_rename: &'static str,
+    pub file_in_use_desc_move: &'static str,
+    pub file_in_use_items_label: &'static str,
+    pub file_in_use_holders_label: &'static str,
+    pub file_in_use_kind_app: &'static str,
+    pub file_in_use_kind_service: &'static str,
+    pub file_in_use_kind_system: &'static str,
+    pub file_in_use_unknown_holder: &'static str,
+    pub file_in_use_retry: &'static str,
+    pub file_in_use_skip_locked: &'static str,
 }
 
 impl std::fmt::Debug for Strings {
@@ -1572,6 +1584,18 @@ impl Strings {
         let disk_cat_media = resolve("disk-cat-media");
         let disk_cat_docs = resolve("disk-cat-docs");
         let disk_cat_other = resolve("disk-cat-other");
+        let file_in_use_title = resolve("file-in-use-title");
+        let file_in_use_desc_delete = resolve("file-in-use-desc-delete");
+        let file_in_use_desc_rename = resolve("file-in-use-desc-rename");
+        let file_in_use_desc_move = resolve("file-in-use-desc-move");
+        let file_in_use_items_label = resolve("file-in-use-items-label");
+        let file_in_use_holders_label = resolve("file-in-use-holders-label");
+        let file_in_use_kind_app = resolve("file-in-use-kind-app");
+        let file_in_use_kind_service = resolve("file-in-use-kind-service");
+        let file_in_use_kind_system = resolve("file-in-use-kind-system");
+        let file_in_use_unknown_holder = resolve("file-in-use-unknown-holder");
+        let file_in_use_retry = resolve("file-in-use-retry");
+        let file_in_use_skip_locked = resolve("file-in-use-skip-locked");
 
         let inner = Box::leak(Box::new(StringsInner {
             language: lang,
@@ -2227,6 +2251,18 @@ impl Strings {
             disk_cat_media,
             disk_cat_docs,
             disk_cat_other,
+            file_in_use_title,
+            file_in_use_desc_delete,
+            file_in_use_desc_rename,
+            file_in_use_desc_move,
+            file_in_use_items_label,
+            file_in_use_holders_label,
+            file_in_use_kind_app,
+            file_in_use_kind_service,
+            file_in_use_kind_system,
+            file_in_use_unknown_holder,
+            file_in_use_retry,
+            file_in_use_skip_locked,
         }
     }
 }

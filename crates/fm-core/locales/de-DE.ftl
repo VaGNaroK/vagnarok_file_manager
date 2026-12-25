@@ -735,3 +735,18 @@ tg-sign-out = Abmelden
 tg-refresh = Synchronisieren
 tg-empty-state = Keine Dateien in diesem Bereich. Klicke auf „+ Neu“, um Dateien in Vagnarok Drive hochzuladen.
 tg-backups-soon = Automatische lokale Ordner-Backups mit Versionierung folgen in Phase 3.
+
+
+# Datei oder Ordner wird verwendet
+file-in-use-title = Datei oder Ordner wird verwendet
+file-in-use-desc-delete = Löschen nicht möglich, da das Element von einem anderen Programm oder Dienst verwendet wird. Schließen Sie die untenstehende Anwendung und versuchen Sie es erneut.
+file-in-use-desc-rename = Umbenennen nicht möglich, da das Element von einem anderen Programm oder Dienst verwendet wird. Schließen Sie die untenstehende Anwendung und versuchen Sie es erneut.
+file-in-use-desc-move = Verschieben nicht möglich, da das Element von einem anderen Programm oder Dienst verwendet wird. Schließen Sie die untenstehende Anwendung und versuchen Sie es erneut.
+file-in-use-items-label = Gesperrte Elemente
+file-in-use-holders-label = Verwendet von
+file-in-use-kind-app = Anwendung
+file-in-use-kind-service = Dienst
+file-in-use-kind-system = System
+file-in-use-unknown-holder = Ein anderer Systemprozess oder Dienst (mit aktuellen Berechtigungen oder Sandbox nicht sichtbar)
+file-in-use-retry = Erneut versuchen
+file-in-use-skip-locked = Gesperrte überspringen und fortfahren

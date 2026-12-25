@@ -6,12 +6,13 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use compact_str::CompactString;
 use fm_core::{
     AnnotationTag, AppConfig, ClipboardTransfer, ConflictPolicy, CopyMode, DirectorySnapshot,
-    DriveInfo, EntryExtraInfo, EntryId, FileAnnotation, FileEntry, FolderSummary, FsError,
-    IconThemeMode, JobProgress, JobState, Language, NotesStorageMode, OpenWithAssociation,
-    OpenWithCatalog, PermissionsMeta, RecursiveSize, SelectedFileTelemetry, SelectionModifiers,
-    SortDirection, SortField, Strings, SystemIconBucket, SystemIconKey, SystemPlaceKind, TabId,
-    TabState, TagColor, ThemePreset, UpdateInfo, UserPlaces, VaultAutoLock, VfsProvider, ViewMode,
-    VolumeSpace, WindowDecorationsMode, should_auto_check_updates,
+    DriveInfo, EntryExtraInfo, EntryId, FileAnnotation, FileEntry, FileLockReport, FolderSummary,
+    FsError, IconThemeMode, JobProgress, JobState, Language, LockBlockedOperation,
+    NotesStorageMode, OpenWithAssociation, OpenWithCatalog, PermissionsMeta, RecursiveSize,
+    SelectedFileTelemetry, SelectionModifiers, SortDirection, SortField, Strings, SystemIconBucket,
+    SystemIconKey, SystemPlaceKind, TabId, TabState, TagColor, ThemePreset, UpdateInfo, UserPlaces,
+    VaultAutoLock, VfsProvider, ViewMode, VolumeSpace, WindowDecorationsMode,
+    should_auto_check_updates,
 };
 use fm_fs::{LocalFs, UnlockedVaultSummary};
 use fm_index::{
@@ -309,6 +310,86 @@ impl PropertiesWindowState {
     }
 }
 
+/// Operação pendente que exige verificação prévia de bloqueio por outro programa/serviço.
+#[derive(Debug, Clone)]
+pub enum PendingLockCheckedOp {
+    Delete {
+        paths: Vec<PathBuf>,
+        permanent: bool,
+        in_vault: bool,
+    },
+    Rename {
+        src: PathBuf,
+        dst: PathBuf,
+    },
+    Move {
+        sources: Vec<PathBuf>,
+        dest_dir: PathBuf,
+        policy: ConflictPolicy,
+    },
+}
+
+impl PendingLockCheckedOp {
+    #[must_use]
+    pub fn kind(&self) -> LockBlockedOperation {
+        match self {
+            Self::Delete { permanent, .. } => LockBlockedOperation::Delete {
+                permanent: *permanent,
+            },
+            Self::Rename { .. } => LockBlockedOperation::Rename,
+            Self::Move { .. } => LockBlockedOperation::Move,
+        }
+    }
+
+    #[must_use]
+    pub fn target_paths(&self) -> Vec<PathBuf> {
+        match self {
+            Self::Delete { paths, .. } => paths.clone(),
+            Self::Rename { src, .. } => vec![src.clone()],
+            Self::Move { sources, .. } => sources.clone(),
+        }
+    }
+
+    #[must_use]
+    pub fn without_locked(&self, report: &FileLockReport) -> Option<Self> {
+        match self {
+            Self::Delete {
+                paths,
+                permanent,
+                in_vault,
+            } => {
+                let remaining = report.unlocked_paths(paths);
+                if remaining.is_empty() {
+                    None
+                } else {
+                    Some(Self::Delete {
+                        paths: remaining,
+                        permanent: *permanent,
+                        in_vault: *in_vault,
+                    })
+                }
+            }
+            Self::Move {
+                sources,
+                dest_dir,
+                policy,
+            } => {
+                let remaining = report.unlocked_paths(sources);
+                if remaining.is_empty() {
+                    None
+                } else {
+                    Some(Self::Move {
+                        sources: remaining,
+                        dest_dir: dest_dir.clone(),
+                        policy: *policy,
+                    })
+                }
+            }
+            Self::Rename { .. } => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum ActiveDialog {
     CreateItem {
@@ -332,6 +413,11 @@ pub enum ActiveDialog {
         sources: Vec<PathBuf>,
         dest_dir: PathBuf,
         conflicts: usize,
+    },
+    FileInUse {
+        op: PendingLockCheckedOp,
+        report: FileLockReport,
+        rechecking: bool,
     },
 }
 
@@ -783,6 +869,13 @@ pub enum Message {
         to: PathBuf,
         result: Result<(), FsError>,
     },
+    FileLockCheckFinished {
+        op: PendingLockCheckedOp,
+        report: FileLockReport,
+        force_modal_on_empty: bool,
+    },
+    RetryLockedOp,
+    SkipLockedOp,
     UndoLastAction,
     UndoTrashFinished {
         paths: Vec<PathBuf>,
@@ -1205,6 +1298,7 @@ pub struct App {
     pub update_state: UpdateCheckState,
     pub update_banner_dismissed_session: bool,
     pub update_check_cancel: Option<CancellationToken>,
+    pub lock_check_cancel: Option<CancellationToken>,
 }
 
 impl App {
@@ -1442,6 +1536,7 @@ impl App {
             update_state: UpdateCheckState::Idle,
             update_banner_dismissed_session: false,
             update_check_cancel: None,
+            lock_check_cancel: None,
         };
 
         let auto_theme_task = if !app.config.theme_customized {
@@ -4313,6 +4408,9 @@ impl App {
                 Task::none()
             }
             Message::CloseDialog => {
+                if let Some(cancel) = self.lock_check_cancel.take() {
+                    cancel.cancel();
+                }
                 self.active_dialog = None;
                 Task::none()
             }
@@ -4496,6 +4594,13 @@ impl App {
                     Task::batch([active, trash_tab])
                 }
                 Err(err) => {
+                    if fm_core::is_in_use_error_message(&err.to_string()) {
+                        return self.inspect_locks_for_failed_op(PendingLockCheckedOp::Delete {
+                            paths,
+                            permanent: false,
+                            in_vault: false,
+                        });
+                    }
                     self.status_notice = Some(format_fs_error_for_ui(&err, self.strings()));
                     Task::none()
                 }
@@ -4527,10 +4632,62 @@ impl App {
                     Task::batch([relocate_task, self.refresh_visible_panes()])
                 }
                 Err(err) => {
+                    if fm_core::is_in_use_error_message(&err.to_string()) {
+                        return self.inspect_locks_for_failed_op(PendingLockCheckedOp::Rename {
+                            src: from,
+                            dst: to,
+                        });
+                    }
                     self.status_notice = Some(format_fs_error_for_ui(&err, self.strings()));
                     Task::none()
                 }
             },
+            Message::FileLockCheckFinished {
+                op,
+                mut report,
+                force_modal_on_empty,
+            } => {
+                self.lock_check_cancel = None;
+                if force_modal_on_empty && !report.is_blocked() {
+                    report.locked_roots = op.target_paths();
+                    report.sandbox_limited = true;
+                }
+                if report.is_blocked() {
+                    self.active_dialog = Some(ActiveDialog::FileInUse {
+                        op,
+                        report,
+                        rechecking: false,
+                    });
+                    Task::none()
+                } else {
+                    if matches!(self.active_dialog, Some(ActiveDialog::FileInUse { .. })) {
+                        self.active_dialog = None;
+                    }
+                    self.execute_lock_checked_op(op)
+                }
+            }
+            Message::RetryLockedOp => {
+                let op = match &mut self.active_dialog {
+                    Some(ActiveDialog::FileInUse { op, rechecking, .. }) => {
+                        *rechecking = true;
+                        op.clone()
+                    }
+                    _ => return Task::none(),
+                };
+                self.begin_lock_checked_op(op)
+            }
+            Message::SkipLockedOp => {
+                let filtered = match &self.active_dialog {
+                    Some(ActiveDialog::FileInUse { op, report, .. }) => op.without_locked(report),
+                    _ => None,
+                };
+                self.active_dialog = None;
+                if let Some(op) = filtered {
+                    self.execute_lock_checked_op(op)
+                } else {
+                    Task::none()
+                }
+            }
             Message::UndoLastAction => {
                 self.context_menu = None;
                 let action = self.undo_stack.pop().or_else(|| {
@@ -8306,15 +8463,7 @@ impl App {
                     Ok(trimmed) => {
                         self.status_notice = None;
                         let dst = parent.join(trimmed);
-                        let from_undo = src.clone();
-                        let to_undo = dst.clone();
-                        Task::perform(async move { vfs.rename(&src, &dst).await }, move |result| {
-                            Message::RenameOpFinished {
-                                from: from_undo,
-                                to: to_undo,
-                                result,
-                            }
-                        })
+                        self.begin_lock_checked_op(PendingLockCheckedOp::Rename { src, dst })
                     }
                     Err(msg) => {
                         self.active_dialog = Some(ActiveDialog::Rename {
@@ -8327,6 +8476,95 @@ impl App {
                 }
             }
             ActiveDialog::ConfirmDelete {
+                paths,
+                permanent,
+                in_vault,
+            } => self.begin_lock_checked_op(PendingLockCheckedOp::Delete {
+                paths,
+                permanent,
+                in_vault,
+            }),
+            ActiveDialog::ConfirmEmptyTrash => {
+                let notice = self.strings().trash_emptied.to_owned();
+                Task::perform(async move { vfs.empty_trash().await }, move |result| {
+                    Message::TrashActionFinished {
+                        notice: notice.clone(),
+                        clear_trash_undo: true,
+                        result,
+                    }
+                })
+            }
+            ActiveDialog::Conflict { .. } | ActiveDialog::FileInUse { .. } => Task::none(),
+        }
+    }
+
+    fn begin_lock_checked_op(&mut self, op: PendingLockCheckedOp) -> Task<Message> {
+        // Libera imediatamente leituras internas do próprio app antes da inspeção de bloqueios.
+        if let Some(cancel) = self.preview_cancel.take() {
+            cancel.cancel();
+        }
+        if let Some(cancel) = self.selection_telemetry_cancel.take() {
+            cancel.cancel();
+        }
+
+        let skip_check = match &op {
+            PendingLockCheckedOp::Delete { in_vault, .. } if *in_vault => true,
+            _ => op.target_paths().iter().all(|p| {
+                self.is_path_inside_unlocked_vault(p)
+                    || fm_core::is_virtual_readonly_dir(p)
+                    || fm_core::is_virtual_telegram_path(p)
+                    || fm_fs::archive::split_archive_path(p).is_some()
+            }),
+        };
+        if skip_check {
+            return self.execute_lock_checked_op(op);
+        }
+
+        if let Some(prev) = self.lock_check_cancel.take() {
+            prev.cancel();
+        }
+        let cancel = CancellationToken::new();
+        self.lock_check_cancel = Some(cancel.clone());
+        let paths = op.target_paths();
+
+        Task::perform(
+            async move {
+                let report = fm_fs::inspect_file_locks(paths, cancel).await;
+                (op, report)
+            },
+            |(op, report)| Message::FileLockCheckFinished {
+                op,
+                report,
+                force_modal_on_empty: false,
+            },
+        )
+    }
+
+    fn inspect_locks_for_failed_op(&mut self, op: PendingLockCheckedOp) -> Task<Message> {
+        if let Some(prev) = self.lock_check_cancel.take() {
+            prev.cancel();
+        }
+        let cancel = CancellationToken::new();
+        self.lock_check_cancel = Some(cancel.clone());
+        let paths = op.target_paths();
+
+        Task::perform(
+            async move {
+                let report = fm_fs::inspect_file_locks(paths, cancel).await;
+                (op, report)
+            },
+            |(op, report)| Message::FileLockCheckFinished {
+                op,
+                report,
+                force_modal_on_empty: true,
+            },
+        )
+    }
+
+    fn execute_lock_checked_op(&mut self, op: PendingLockCheckedOp) -> Task<Message> {
+        let vfs = Arc::clone(&self.vfs);
+        match op {
+            PendingLockCheckedOp::Delete {
                 paths,
                 permanent,
                 in_vault,
@@ -8350,17 +8588,22 @@ impl App {
                     )
                 }
             }
-            ActiveDialog::ConfirmEmptyTrash => {
-                let notice = self.strings().trash_emptied.to_owned();
-                Task::perform(async move { vfs.empty_trash().await }, move |result| {
-                    Message::TrashActionFinished {
-                        notice: notice.clone(),
-                        clear_trash_undo: true,
+            PendingLockCheckedOp::Rename { src, dst } => {
+                let from_undo = src.clone();
+                let to_undo = dst.clone();
+                Task::perform(async move { vfs.rename(&src, &dst).await }, move |result| {
+                    Message::RenameOpFinished {
+                        from: from_undo,
+                        to: to_undo,
                         result,
                     }
                 })
             }
-            ActiveDialog::Conflict { .. } => Task::none(),
+            PendingLockCheckedOp::Move {
+                sources,
+                dest_dir,
+                policy,
+            } => self.dispatch_transfer_unchecked(CopyMode::Move, sources, dest_dir, policy),
         }
     }
 
@@ -8596,6 +8839,28 @@ impl App {
         }
         let sources = normal_sources;
 
+        if mode == CopyMode::Move {
+            let lock_task = self.begin_lock_checked_op(PendingLockCheckedOp::Move {
+                sources,
+                dest_dir,
+                policy,
+            });
+            archive_tasks.push(lock_task);
+            return Task::batch(archive_tasks);
+        }
+
+        let transfer_task = self.dispatch_transfer_unchecked(mode, sources, dest_dir, policy);
+        archive_tasks.push(transfer_task);
+        Task::batch(archive_tasks)
+    }
+
+    fn dispatch_transfer_unchecked(
+        &mut self,
+        mode: CopyMode,
+        sources: Vec<PathBuf>,
+        dest_dir: PathBuf,
+        policy: ConflictPolicy,
+    ) -> Task<Message> {
         if let Some(prev) = self.transfer_cancel.take() {
             prev.cancel();
         }
