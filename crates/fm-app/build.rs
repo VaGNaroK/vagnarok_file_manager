@@ -25,8 +25,6 @@ fn main() {
         "LegalCopyright",
         "Copyright (C) 2026 VaGNaroK (GPL-3.0-or-later)",
     );
-    res.set("CompanyName", "VaGNaroK");
-    res.set("LegalCopyright", "Copyright (C) 2026 VaGNaroK (GPL-3.0-or-later)");
     if let Err(err) = res.compile() {
         println!("cargo:warning=failed to embed Windows resources: {err}");
     }
