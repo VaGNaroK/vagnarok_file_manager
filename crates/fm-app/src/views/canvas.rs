@@ -664,14 +664,21 @@ fn action_bar<'a>(
     palette: ThemePalette,
     strings: Strings,
 ) -> Element<'a, Message> {
+    let can_up =
+        !fm_core::is_virtual_readonly_dir(&tab.current_path) && tab.current_path.parent().is_some();
+    let mut up_btn = button(icon_arrow_up().size(15))
+        .padding([6, 8])
+        .style(styles::ghost_button(palette, 8.0));
+    if can_up {
+        up_btn = up_btn.on_press(Message::NavigateUp);
+    }
+
     let mut left_info = row![
-        text(sanitize_single_line(tab.title.as_str()))
-            .size(14)
-            .font(FONT_UI_SEMIBOLD)
-            .color(palette.text_primary)
-            .wrapping(text::Wrapping::None),
+        with_tooltip(up_btn, strings.tip_up, tooltip::Position::Bottom, palette),
+        super::header::unified_breadcrumb(app, Some(tab), palette, strings),
     ]
-    .spacing(10)
+    .spacing(6)
+    .width(Length::Fill)
     .align_y(Center);
 
     if app.is_elevated {
@@ -1088,7 +1095,6 @@ fn action_bar<'a>(
     row![
         left_info,
         Space::new().width(Length::Fixed(10.0)),
-        space::horizontal(),
         toolbar_scroll,
     ]
     .align_y(Center)

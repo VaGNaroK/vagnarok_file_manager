@@ -5145,6 +5145,7 @@ pub fn context_menu_overlay<'a>(
                                 }),
                         ]
                         .spacing(4)
+                        .width(Length::Fill)
                         .align_x(Center),
                     )
                     .width(Length::Fill)

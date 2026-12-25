@@ -2861,10 +2861,13 @@ impl App {
                 if is_open {
                     self.context_menu = None;
                 } else {
+                    let popover_w = 330.0_f32;
+                    let max_x = (self.window_size.width - popover_w - 12.0).max(12.0);
+                    let anchor_x = (self.cursor_position.x - popover_w + 22.0).clamp(12.0, max_x);
                     self.context_menu = Some(ContextMenuState {
                         kind: ContextMenuKind::ViewPopover,
                         position: iced::Point::new(
-                            (self.window_size.width - 332.0).max(16.0),
+                            anchor_x,
                             Spacing::TITLEBAR_HEIGHT + Spacing::NAVBAR_HEIGHT + 4.0,
                         ),
                         send_to_open: false,

@@ -189,9 +189,6 @@ fn navigation_row<'a>(
 ) -> Element<'a, Message> {
     let can_back = tab.is_some_and(TabState::can_go_back);
     let can_fwd = tab.is_some_and(TabState::can_go_forward);
-    let can_up = tab.is_some_and(|t| {
-        !fm_core::is_virtual_readonly_dir(&t.current_path) && t.current_path.parent().is_some()
-    });
 
     let mut back_btn = button(icon_arrow_left().size(16))
         .padding([6, 8])
@@ -205,13 +202,6 @@ fn navigation_row<'a>(
         .style(styles::ghost_button(palette, 8.0));
     if can_fwd {
         fwd_btn = fwd_btn.on_press(Message::NavigateForward);
-    }
-
-    let mut up_btn = button(icon_arrow_up().size(16))
-        .padding([6, 8])
-        .style(styles::ghost_button(palette, 8.0));
-    if can_up {
-        up_btn = up_btn.on_press(Message::NavigateUp);
     }
 
     let refresh_btn = with_tooltip(
@@ -238,13 +228,9 @@ fn navigation_row<'a>(
             palette
         ),
         refresh_btn,
-        container(Space::new().width(1).height(16)).style(styles::divider_line(palette)),
-        with_tooltip(up_btn, strings.tip_up, tooltip::Position::Bottom, palette),
     ]
     .spacing(3)
     .align_y(Center);
-
-    let breadcrumb = unified_breadcrumb(app, tab, palette, strings);
 
     let query = tab.map(|t| t.filter_query.as_str()).unwrap_or("");
     let deep_btn = with_tooltip(
@@ -296,7 +282,7 @@ fn navigation_row<'a>(
         .spacing(6)
         .align_y(Center),
     )
-    .width(Length::Fixed(310.0))
+    .width(Length::Fixed(360.0))
     .padding([2, 10])
     .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 9999.0));
 
@@ -384,14 +370,20 @@ fn navigation_row<'a>(
     .spacing(6)
     .align_y(Center);
 
-    row![nav_buttons, breadcrumb, search_box, view_switcher,]
-        .spacing(8)
-        .height(Spacing::NAVBAR_HEIGHT - 4.0)
-        .align_y(Center)
-        .into()
+    row![
+        nav_buttons,
+        space::horizontal(),
+        search_box,
+        space::horizontal(),
+        view_switcher,
+    ]
+    .spacing(8)
+    .height(Spacing::NAVBAR_HEIGHT - 4.0)
+    .align_y(Center)
+    .into()
 }
 
-fn unified_breadcrumb<'a>(
+pub(crate) fn unified_breadcrumb<'a>(
     app: &'a App,
     tab: Option<&'a TabState>,
     palette: ThemePalette,
