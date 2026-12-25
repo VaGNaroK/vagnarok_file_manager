@@ -4703,6 +4703,8 @@ impl App {
                 };
                 if self.config.icon_theme_mode == IconThemeMode::HostSystem {
                     self.system_icon_misses.clear();
+                    self.in_flight_system_icons.clear();
+                    self.system_icon_generation = self.system_icon_generation.wrapping_add(1);
                 }
                 let persist = self.persist_config_task();
                 let queue = self.queue_visible_system_icons();

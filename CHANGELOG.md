@@ -46,6 +46,9 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 ## [Não lançado]
 
 ### Corrigido
+- **Ativação imediata dos ícones nativos do sistema no primeiro clique no Windows**:
+  - Inicializado COM em modo STA (`CoInitializeEx(..., COINIT_APARTMENTTHREADED)` com guarda RAII `CoUninitialize`) e adicionada serialização leve (`SHELL_ICON_LOCK`) + retry a frio em `fm-fs::icons::windows` (`SHGetFileInfoW` / `SHGetKnownFolderIDList`), eliminando a falha silenciosa do primeiro lote que exigia clicar novamente no botão de ícones do sistema após instalar no Windows.
+  - Reforçado `Message::ToggleSystemIcons` para limpar `in_flight_system_icons` e incrementar `system_icon_generation` ao ativar `IconThemeMode::HostSystem`.
 - **Preservação da posição da barra de rolagem ao apagar, renomear, colar ou atualizar (`F5`)**:
   - `refresh_visible_panes`, `reload_matching_dir_tabs` e `Message::Refresh` agora usam recarga in-place (`prepare_tab_for_in_place_reload`) sem ativar `tab.is_loading`, evitando desmontar o viewport `scrollable` e saltar a rolagem de volta ao topo da pasta após apagar ou modificar arquivos.
 - **Remoção das opções de compactação dentro de cofres criptografados (`.vault`)**:

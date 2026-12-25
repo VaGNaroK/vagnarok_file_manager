@@ -3,14 +3,16 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
+use std::sync::Mutex;
 
 use fm_core::{DriveKind, SystemIconBucket, SystemIconKey, SystemIconPayload, SystemPlaceKind};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, GetDC, GetDIBits, HBITMAP, HDC, ReleaseDC,
 };
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
     FOLDERID_Profile, FOLDERID_Public, FOLDERID_RecycleBinFolder, FOLDERID_Templates,
@@ -20,6 +22,33 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 use windows::core::PCWSTR;
+
+/// Serializa chamadas a `SHGetFileInfoW` / `SHGetKnownFolderIDList` para evitar condição de
+/// corrida na inicialização a frio da image list do Shell32 quando dezenas de ícones são
+/// solicitados simultaneamente no primeiro clique em "Ícones do sistema".
+static SHELL_ICON_LOCK: Mutex<()> = Mutex::new(());
+
+/// Inicializa COM em modo STA na thread worker atual conforme exigido por `SHGetFileInfoW`.
+struct ComStaGuard {
+    should_uninit: bool,
+}
+
+impl ComStaGuard {
+    fn init() -> Self {
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let should_uninit = hr == S_OK || hr == S_FALSE;
+        let _ = hr == RPC_E_CHANGED_MODE;
+        Self { should_uninit }
+    }
+}
+
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe { CoUninitialize() };
+        }
+    }
+}
 
 struct OwnedHicon(HICON);
 impl Drop for OwnedHicon {
@@ -69,12 +98,17 @@ pub(super) fn resolve_system_icon(
     key: &SystemIconKey,
     bucket: SystemIconBucket,
 ) -> Option<SystemIconPayload> {
+    let _com = ComStaGuard::init();
+    let _shell_lock = SHELL_ICON_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     let size_flag = match bucket {
         SystemIconBucket::Small24 => SHGFI_SMALLICON,
         SystemIconBucket::Large64 => SHGFI_LARGEICON,
     };
 
-    let hicon = match key {
+    let fetch = || match key {
         SystemIconKey::Directory => sh_icon_for_name("folder", true, size_flag),
         SystemIconKey::Archive => sh_icon_for_name("archive.zip", false, size_flag),
         SystemIconKey::GenericFile => sh_icon_for_name("file", false, size_flag),
@@ -91,8 +125,9 @@ pub(super) fn resolve_system_icon(
             .or_else(|| sh_icon_for_name("folder", true, size_flag)),
         SystemIconKey::Drive(kind) => sh_icon_for_drive(*kind, size_flag)
             .or_else(|| sh_icon_for_name("folder", true, size_flag)),
-    }?;
+    };
 
+    let hicon = fetch().or_else(fetch)?;
     hicon_to_rgba8(&hicon)
 }
 
@@ -123,6 +158,11 @@ pub(super) fn resolve_icon_by_hint(
     icon_hint: &str,
     bucket: SystemIconBucket,
 ) -> Option<SystemIconPayload> {
+    let _com = ComStaGuard::init();
+    let _shell_lock = SHELL_ICON_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     let size_flag = match bucket {
         SystemIconBucket::Small24 => SHGFI_SMALLICON,
         SystemIconBucket::Large64 => SHGFI_LARGEICON,
