@@ -45,6 +45,12 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 
 ## [Não lançado]
 
+### Corrigido
+- **Preservação da posição da barra de rolagem ao apagar, renomear, colar ou atualizar (`F5`)**:
+  - `refresh_visible_panes`, `reload_matching_dir_tabs` e `Message::Refresh` agora usam recarga in-place (`prepare_tab_for_in_place_reload`) sem ativar `tab.is_loading`, evitando desmontar o viewport `scrollable` e saltar a rolagem de volta ao topo da pasta após apagar ou modificar arquivos.
+- **Remoção das opções de compactação dentro de cofres criptografados (`.vault`)**:
+  - Removidas as ações de compactação (`Adicionar ao arquivo (.7z)` e `Compactar como...`) e extração do menu de contexto dentro de cofres `.vault` desbloqueados (bem como desabilitado o comando na Command Palette e bloqueado em `collect_writable_selection`), evitando o travamento em `0%` ao tentar compactar arquivos virtuais de cofre.
+
 ### Alterado
 - **Identidade oficial do desenvolvedor (`VaGNaroK`) e contato (`indialuz42@gmail.com`) na UI, pacotes e Spec Kit**:
   - Substituído o placeholder `"em desenvolvimento"` por **`VaGNaroK`** e adicionada a linha **Contato (`indialuz42@gmail.com`)** na aba **Preferências → Sobre** (nos 6 idiomas `.ftl` e no texto copiado por *"Copiar informações"*), além da detecção automática do **Estágio** (`Alpha` / `Beta` / `Estável`) a partir de `CARGO_PKG_VERSION`.

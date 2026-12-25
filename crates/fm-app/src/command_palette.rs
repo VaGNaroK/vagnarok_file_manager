@@ -316,7 +316,7 @@ pub fn build_catalog(app: &App, strings: Strings) -> Vec<CommandEntry> {
             title: strings.arch_compress_as,
             keywords: "compactar zip 7z tar archive",
             shortcut: "",
-            enabled: has_selection,
+            enabled: has_selection && !app.is_current_tab_vault(),
             message: Message::Archive(ArchiveUiMsg::OpenCompressDialog),
         },
         CommandEntry {

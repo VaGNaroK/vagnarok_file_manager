@@ -4411,9 +4411,17 @@ pub fn context_menu_overlay<'a>(
                         && fm_fs::archive::split_archive_path(&t.current_path).is_none()
                 });
             if tab_is_writable_local {
-                items = items.push(ctx_divider(palette));
-                if sel_count <= 1 && !*is_dir && fm_fs::archive::detect_archive_kind(path).is_some()
-                {
+                let in_vault =
+                    app.is_current_tab_vault() || app.is_path_inside_unlocked_vault(path);
+                let can_extract = !in_vault
+                    && sel_count <= 1
+                    && !*is_dir
+                    && fm_fs::archive::detect_archive_kind(path).is_some();
+                let can_compress = !in_vault;
+                if can_extract || can_compress || *is_dir {
+                    items = items.push(ctx_divider(palette));
+                }
+                if can_extract {
                     let folder_hint = path
                         .file_name()
                         .map(|n| fm_core::strip_known_archive_suffix(&n.to_string_lossy()))
@@ -4445,23 +4453,25 @@ pub fn context_menu_overlay<'a>(
                             close_sub_on_hover,
                         ));
                 }
-                items = items
-                    .push(ctx_entry_item(
-                        icon_file_archive().size(14).color(ctx_icon_color).into(),
-                        strings.arch_add_7z,
-                        palette.text_primary,
-                        Message::Archive(ArchiveUiMsg::QuickAddSevenZ),
-                        palette,
-                        close_sub_on_hover,
-                    ))
-                    .push(ctx_entry_item(
-                        icon_file_archive().size(14).color(ctx_icon_color).into(),
-                        strings.arch_compress_as,
-                        palette.text_primary,
-                        Message::Archive(ArchiveUiMsg::OpenCompressDialog),
-                        palette,
-                        close_sub_on_hover,
-                    ));
+                if can_compress {
+                    items = items
+                        .push(ctx_entry_item(
+                            icon_file_archive().size(14).color(ctx_icon_color).into(),
+                            strings.arch_add_7z,
+                            palette.text_primary,
+                            Message::Archive(ArchiveUiMsg::QuickAddSevenZ),
+                            palette,
+                            close_sub_on_hover,
+                        ))
+                        .push(ctx_entry_item(
+                            icon_file_archive().size(14).color(ctx_icon_color).into(),
+                            strings.arch_compress_as,
+                            palette.text_primary,
+                            Message::Archive(ArchiveUiMsg::OpenCompressDialog),
+                            palette,
+                            close_sub_on_hover,
+                        ));
+                }
                 if *is_dir {
                     items = items.push(ctx_entry_item(
                         icon_search().size(14).color(ctx_icon_color).into(),

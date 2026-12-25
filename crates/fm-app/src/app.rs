@@ -2012,7 +2012,7 @@ impl App {
                     }
                     let req = self.alloc_request_id();
                     if let Some(tab) = self.current_tab_mut() {
-                        prepare_tab_for_load(tab, req);
+                        prepare_tab_for_in_place_reload(tab, req);
                     }
                     let cancel = self.reset_tab_cancel(active);
                     spawn_list_task(Arc::clone(&self.vfs), active, path, req, cancel)
@@ -6910,7 +6910,7 @@ impl App {
         for tab_id in ids {
             let req = self.alloc_request_id();
             let target_path = self.find_tab_mut(tab_id).map(|tab| {
-                prepare_tab_for_load(tab, req);
+                prepare_tab_for_in_place_reload(tab, req);
                 tab.current_path.clone()
             });
             if let Some(path) = target_path {
@@ -6947,7 +6947,7 @@ impl App {
         for tab_id in matching_ids {
             let req = self.alloc_request_id();
             let target_path = self.find_tab_mut(tab_id).map(|tab| {
-                prepare_tab_for_load(tab, req);
+                prepare_tab_for_in_place_reload(tab, req);
                 tab.current_path.clone()
             });
             if let Some(path) = target_path {
@@ -10402,6 +10402,15 @@ fn prepare_tab_for_load(tab: &mut TabState, request_id: u64) {
     tab.title = display_tab_title(&tab.current_path);
 }
 
+/// Prepara a aba para recarga in-place do mesmo diretório (após apagar, renomear,
+/// colar, extrair ou F5) sem ativar `is_loading`, evitando desmontar o `scrollable`
+/// e resetar a posição da barra de rolagem ao topo.
+fn prepare_tab_for_in_place_reload(tab: &mut TabState, request_id: u64) {
+    tab.active_request_id = request_id;
+    tab.last_error = None;
+    tab.title = display_tab_title(&tab.current_path);
+}
+
 fn display_tab_title(path: &std::path::Path) -> CompactString {
     if fm_core::is_virtual_trash_path(path) {
         return CompactString::from("Trash");
@@ -12471,5 +12480,25 @@ mod tests {
             std::path::Path::new("/home/user/Documentos/publico.txt"),
             &summaries
         ));
+    }
+
+    #[test]
+    fn in_place_reload_preserves_loaded_viewport_flag() {
+        let mut tab =
+            fm_core::TabState::new(fm_core::TabId(1), std::path::PathBuf::from("/home/user"));
+        tab.is_loading = false;
+        tab.last_error = Some("erro temporário".to_owned());
+
+        super::prepare_tab_for_in_place_reload(&mut tab, 42);
+        assert_eq!(tab.active_request_id, 42);
+        assert!(
+            !tab.is_loading,
+            "recarga in-place não deve ativar is_loading para não desmontar o scrollable"
+        );
+        assert!(tab.last_error.is_none());
+
+        super::prepare_tab_for_load(&mut tab, 43);
+        assert_eq!(tab.active_request_id, 43);
+        assert!(tab.is_loading);
     }
 }

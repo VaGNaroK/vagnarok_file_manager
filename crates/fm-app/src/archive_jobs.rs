@@ -751,6 +751,8 @@ fn collect_writable_selection(app: &mut App) -> Option<(Vec<PathBuf>, u64, PathB
     let tab = app.current_tab()?;
     if is_virtual_trash_path(&tab.current_path)
         || fm_fs::archive::split_archive_path(&tab.current_path).is_some()
+        || app.is_current_tab_vault()
+        || app.is_path_inside_unlocked_vault(&tab.current_path)
     {
         app.status_notice = Some(strings.br_readonly_error.to_owned());
         return None;
