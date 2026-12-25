@@ -1,6 +1,6 @@
 use iced::border::Radius;
 use iced::overlay::menu;
-use iced::widget::{button, container, pick_list, text_input};
+use iced::widget::{button, container, pick_list, slider, text_input, toggler};
 use iced::{Background, Border, Color, Shadow, Theme, Vector};
 
 use crate::palette::ThemePalette;
@@ -322,10 +322,75 @@ pub fn text_selection_color(p: ThemePalette) -> Color {
             a: 0.75,
             ..p.accent_primary
         },
-        fm_core::ThemePreset::AetherLight => Color {
+        fm_core::ThemePreset::AetherLight | fm_core::ThemePreset::SilverMist => Color {
             a: 0.38,
             ..p.accent_primary
         },
+    }
+}
+
+pub fn themed_slider_style(p: ThemePalette) -> impl Fn(&Theme, slider::Status) -> slider::Style {
+    move |_, status| {
+        let handle_bg = match status {
+            slider::Status::Hovered | slider::Status::Dragged => p.accent_primary_hover,
+            slider::Status::Active => p.accent_primary,
+        };
+        slider::Style {
+            rail: slider::Rail {
+                backgrounds: (
+                    Background::Color(p.accent_primary),
+                    Background::Color(p.surface_high),
+                ),
+                width: 4.5,
+                border: Border {
+                    color: Color::TRANSPARENT,
+                    width: 0.0,
+                    radius: Radius::from(9999.0),
+                },
+            },
+            handle: slider::Handle {
+                shape: slider::HandleShape::Circle { radius: 8.0 },
+                background: Background::Color(handle_bg),
+                border_width: 2.0,
+                border_color: p.surface_lowest,
+            },
+        }
+    }
+}
+
+pub fn themed_toggler_style(p: ThemePalette) -> impl Fn(&Theme, toggler::Status) -> toggler::Style {
+    move |_, status| {
+        let (is_toggled, hovered) = match status {
+            toggler::Status::Active { is_toggled } => (is_toggled, false),
+            toggler::Status::Hovered { is_toggled } => (is_toggled, true),
+            toggler::Status::Disabled { is_toggled } => (is_toggled, false),
+        };
+        let bg = if is_toggled {
+            if hovered {
+                p.accent_primary_hover
+            } else {
+                p.accent_primary
+            }
+        } else if hovered {
+            p.border_strong
+        } else {
+            p.surface_high
+        };
+        toggler::Style {
+            background: Background::Color(bg),
+            background_border_width: 1.0,
+            background_border_color: if is_toggled {
+                p.accent_primary
+            } else {
+                p.border_strong
+            },
+            foreground: Background::Color(Color::WHITE),
+            foreground_border_width: 0.0,
+            foreground_border_color: Color::TRANSPARENT,
+            text_color: Some(p.text_primary),
+            border_radius: Some(Radius::from(9999.0)),
+            padding_ratio: 0.14,
+        }
     }
 }
 

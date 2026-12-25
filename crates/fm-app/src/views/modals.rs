@@ -1,17 +1,17 @@
 use std::path::Path;
 
 use fm_core::{
-    ConflictPolicy, DIR_FILTER_SENTINEL, FileEntry, Language, OpenWithApp, PermissionsMeta,
-    Strings, ThemePreset, ViewMode, WindowDecorationsMode, format_bytes, is_posix_executable,
-    toggle_posix_executable_mode,
+    ConflictPolicy, DIR_FILTER_SENTINEL, FileEntry, IconThemeMode, Language, OpenWithApp,
+    PermissionsMeta, Strings, ThemePreset, ViewMode, WindowDecorationsMode, format_bytes,
+    is_posix_executable, toggle_posix_executable_mode,
 };
 use fm_theme::{
     FONT_MONO, FONT_MONO_BOLD, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD, ThemePalette, styles,
 };
 use iced::Alignment::Center;
 use iced::widget::{
-    Space, button, column, container, image, mouse_area, opaque, pick_list, row, scrollable, space,
-    stack, text, text_input, tooltip,
+    Space, button, column, container, image, mouse_area, opaque, pick_list, row, scrollable,
+    slider, space, stack, text, text_input, toggler, tooltip,
 };
 use iced::{Background, Border, Color, Element, Length, Padding, border::Radius, mouse, window};
 use lucide_icons::iced::{
@@ -19,10 +19,10 @@ use lucide_icons::iced::{
     icon_chevron_right, icon_clipboard_copy, icon_clipboard_paste, icon_clock, icon_copy,
     icon_disc_3, icon_download, icon_external_link, icon_eye, icon_file_archive, icon_file_plus,
     icon_file_text, icon_filter, icon_folder, icon_folder_plus, icon_hard_drive, icon_image,
-    icon_info, icon_link_2, icon_lock, icon_monitor, icon_pencil, icon_plug, icon_plus, icon_power,
-    icon_refresh_cw, icon_rotate_ccw, icon_scissors, icon_search, icon_send, icon_settings,
-    icon_shield_alert, icon_shield_check, icon_sliders_horizontal, icon_star, icon_star_off,
-    icon_terminal, icon_trash_2, icon_upload, icon_x,
+    icon_info, icon_layout_grid, icon_link_2, icon_list, icon_lock, icon_monitor, icon_pencil,
+    icon_plug, icon_plus, icon_power, icon_refresh_cw, icon_rotate_ccw, icon_scissors, icon_search,
+    icon_send, icon_settings, icon_shield_alert, icon_shield_check, icon_sliders_horizontal,
+    icon_star, icon_star_off, icon_terminal, icon_trash_2, icon_upload, icon_x,
 };
 
 use crate::app::{
@@ -3515,10 +3515,31 @@ pub fn preferences_modal<'a>(
     palette: ThemePalette,
     strings: Strings,
 ) -> Element<'a, Message> {
-    let theme_name = match app.config.theme {
-        ThemePreset::AetherLight => "AetherLight",
-        ThemePreset::ObsidianFlow => "ObsidianFlow",
-    };
+    let theme_pills: Element<'a, Message> = row![
+        button(text("Aether Light").size(11).font(FONT_MONO))
+            .padding([4, 9])
+            .style(styles::tab_button(
+                palette,
+                app.config.theme == ThemePreset::AetherLight
+            ))
+            .on_press(Message::SetTheme(ThemePreset::AetherLight)),
+        button(text("Silver Mist").size(11).font(FONT_MONO))
+            .padding([4, 9])
+            .style(styles::tab_button(
+                palette,
+                app.config.theme == ThemePreset::SilverMist
+            ))
+            .on_press(Message::SetTheme(ThemePreset::SilverMist)),
+        button(text("Obsidian Flow").size(11).font(FONT_MONO))
+            .padding([4, 9])
+            .style(styles::tab_button(
+                palette,
+                app.config.theme == ThemePreset::ObsidianFlow
+            ))
+            .on_press(Message::SetTheme(ThemePreset::ObsidianFlow)),
+    ]
+    .spacing(4)
+    .into();
     let deco_name = match app.config.window_decorations {
         WindowDecorationsMode::NativeWm => strings.window_bar_native,
         WindowDecorationsMode::IntegratedCsd => strings.window_bar_csd,
@@ -3624,14 +3645,7 @@ pub fn preferences_modal<'a>(
 
     let tab_body: Element<'a, Message> = match app.prefs_tab {
         PreferencesTab::General => column![
-            pref_row(
-                strings.theme_label,
-                button(text(theme_name).size(12).font(FONT_MONO_BOLD))
-                    .padding([5, 12])
-                    .style(styles::pill_secondary_button(palette))
-                    .on_press(Message::ToggleTheme)
-                    .into(),
-            ),
+            pref_row(strings.theme_label, theme_pills),
             pref_row(strings.lang_label, lang_controls),
             pref_row(
                 strings.hero_card_label,
@@ -5102,6 +5116,182 @@ pub fn context_menu_overlay<'a>(
                     palette,
                 ));
         }
+        ContextMenuKind::ViewPopover => {
+            let current_mode = app
+                .current_tab()
+                .map(|t| t.view_mode)
+                .unwrap_or(ViewMode::Grid);
+            let show_hidden = app.current_tab().is_some_and(|t| t.show_hidden);
+            let sys_icons = app.config.icon_theme_mode == IconThemeMode::HostSystem;
+            let card_px = app.config.grid_card_width.round() as u32;
+
+            let layout_btn =
+                |icon: iced::widget::Text<'a, iced::Theme>, label: &'static str, mode: ViewMode| {
+                    let active = current_mode == mode;
+                    button(
+                        column![
+                            icon.color(if active {
+                                palette.accent_primary
+                            } else {
+                                palette.text_secondary
+                            }),
+                            text(label)
+                                .size(11.5)
+                                .font(if active { FONT_UI_SEMIBOLD } else { FONT_UI })
+                                .color(if active {
+                                    palette.accent_primary
+                                } else {
+                                    palette.text_primary
+                                }),
+                        ]
+                        .spacing(4)
+                        .align_x(Center),
+                    )
+                    .width(Length::Fill)
+                    .padding([8, 10])
+                    .style(styles::tab_button(palette, active))
+                    .on_press(Message::SetViewMode(mode))
+                };
+
+            let layout_track = container(
+                row![
+                    layout_btn(
+                        icon_layout_grid().size(16),
+                        strings.view_popover_grid,
+                        ViewMode::Grid,
+                    ),
+                    layout_btn(
+                        icon_list().size(16),
+                        strings.view_popover_details,
+                        ViewMode::DetailTable,
+                    ),
+                ]
+                .spacing(4)
+                .align_y(Center),
+            )
+            .width(Length::Fill)
+            .padding(3)
+            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0));
+
+            let size_slider = row![
+                button(icon_layout_grid().size(12).color(palette.text_muted))
+                    .padding([4, 5])
+                    .style(styles::ghost_button(palette, 6.0))
+                    .on_press(Message::StepGridCardWidth(-16.0)),
+                slider(
+                    crate::views::virtualized::GRID_CARD_WIDTH_MIN
+                        ..=crate::views::virtualized::GRID_CARD_WIDTH_MAX,
+                    app.config.grid_card_width,
+                    Message::SetGridCardWidthSlider,
+                )
+                .step(4.0_f32)
+                .width(Length::Fill)
+                .style(styles::themed_slider_style(palette)),
+                button(icon_layout_grid().size(16).color(palette.text_muted))
+                    .padding([4, 5])
+                    .style(styles::ghost_button(palette, 6.0))
+                    .on_press(Message::StepGridCardWidth(16.0)),
+            ]
+            .spacing(8)
+            .align_y(Center);
+
+            let switch_row = |label: &'static str,
+                              shortcut: Option<&'static str>,
+                              checked: bool,
+                              msg: Message| {
+                let mut r = row![
+                    text(label)
+                        .size(12)
+                        .font(FONT_UI)
+                        .color(palette.text_primary),
+                    space::horizontal(),
+                ]
+                .spacing(8)
+                .align_y(Center);
+                if let Some(kbd) = shortcut {
+                    r = r.push(
+                        container(
+                            text(kbd)
+                                .size(10)
+                                .font(FONT_MONO)
+                                .color(palette.text_secondary),
+                        )
+                        .padding([2, 6])
+                        .style(styles::badge_container(
+                            palette.surface_high,
+                            palette.border,
+                            palette.text_secondary,
+                            6.0,
+                        )),
+                    );
+                }
+                r.push(
+                    toggler(checked)
+                        .size(18.0)
+                        .style(styles::themed_toggler_style(palette))
+                        .on_toggle(move |_| msg.clone()),
+                )
+            };
+
+            let popover_body = column![
+                text(strings.view_popover_layout)
+                    .size(11)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_muted),
+                layout_track,
+                column![
+                    row![
+                        text(strings.view_popover_item_size)
+                            .size(12)
+                            .font(FONT_UI_SEMIBOLD)
+                            .color(palette.text_primary),
+                        space::horizontal(),
+                        text(format!("{card_px} px"))
+                            .size(11.5)
+                            .font(FONT_MONO)
+                            .color(palette.text_secondary),
+                    ]
+                    .align_y(Center),
+                    size_slider,
+                ]
+                .spacing(6),
+                ctx_divider(palette),
+                switch_row(
+                    strings.view_popover_show_hidden,
+                    Some("Ctrl+H"),
+                    show_hidden,
+                    Message::ToggleHidden,
+                ),
+                switch_row(
+                    strings.view_popover_system_icons,
+                    None,
+                    sys_icons,
+                    Message::ToggleSystemIcons,
+                ),
+                switch_row(
+                    strings.view_popover_group_grid,
+                    None,
+                    app.config.grid_group_folders,
+                    Message::ToggleGridGroupFolders,
+                ),
+                switch_row(
+                    strings.view_popover_center_grid,
+                    None,
+                    app.config.grid_center_items,
+                    Message::ToggleGridCenterItems,
+                ),
+                switch_row(
+                    strings.view_popover_show_extensions,
+                    None,
+                    app.config.show_file_extensions,
+                    Message::ToggleShowFileExtensions,
+                ),
+            ]
+            .spacing(10)
+            .padding([6, 8]);
+
+            items = items.push(popover_body);
+        }
         ContextMenuKind::Background => {
             if !app.is_current_tab_trash() && !app.is_current_tab_recent() {
                 items = items
@@ -5639,9 +5829,14 @@ pub fn context_menu_overlay<'a>(
         ContextMenuKind::FilterMenu => 128.0,
         ContextMenuKind::LanguageMenu => 246.0,
         ContextMenuKind::PreferencesMenu => 84.0,
+        ContextMenuKind::ViewPopover => 360.0,
     };
 
-    let menu_width = estimate_context_menu_width(base_menu_width, max_label_chars);
+    let menu_width = if matches!(menu.kind, ContextMenuKind::ViewPopover) {
+        312.0
+    } else {
+        estimate_context_menu_width(base_menu_width, max_label_chars)
+    };
     let main_card_w = menu_width + 16.0;
     let viewport_max_h = (app.window_size.height - 16.0).max(160.0);
     let rendered_h = est_height.min(viewport_max_h);

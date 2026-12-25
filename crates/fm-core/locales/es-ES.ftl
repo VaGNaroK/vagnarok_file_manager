@@ -771,3 +771,18 @@ vault-recover-key-hint = Carga un archivo .vgnkey o pega el código de recuperac
 vault-recover-key-file-label = Ruta del archivo .vgnkey (opcional)
 vault-recover-key-load-btn = Cargar .vgnkey
 vault-recover-key-submit-btn = Restaurar acceso y desbloquear
+
+
+# Popover de vista y tema Gris Claro
+view-popover-layout = Diseño
+view-popover-grid = Cuadrícula
+view-popover-details = Detalles
+view-popover-item-size = Tamaño de iconos
+view-popover-show-hidden = Mostrar elementos ocultos
+view-popover-system-icons = Usar iconos del sistema
+view-popover-group-grid = Agrupar carpetas y archivos
+view-popover-center-grid = Centrar elementos en cuadrícula
+view-popover-show-extensions = Mostrar extensiones de archivos
+tip-view-options = Opciones de vista
+tip-refresh = Actualizar carpeta (F5)
+theme-silver-mist = Silver Mist (Gris Claro)

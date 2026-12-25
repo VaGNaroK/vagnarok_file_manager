@@ -316,16 +316,39 @@ impl TabState {
 pub enum ThemePreset {
     #[default]
     AetherLight,
+    SilverMist,
     ObsidianFlow,
 }
 
 impl ThemePreset {
     pub fn toggled(self) -> Self {
         match self {
-            Self::AetherLight => Self::ObsidianFlow,
+            Self::AetherLight => Self::SilverMist,
+            Self::SilverMist => Self::ObsidianFlow,
             Self::ObsidianFlow => Self::AetherLight,
         }
     }
+
+    pub const fn is_dark(self) -> bool {
+        matches!(self, Self::ObsidianFlow)
+    }
+}
+
+/// Retorna o nome exibido de uma entrada respeitando `show_extensions` (nunca remove sufixos de
+/// pastas, cofres `.vault` ou dotfiles como `.bashrc`).
+#[must_use]
+pub fn display_entry_name(entry: &FileEntry, show_extensions: bool) -> &str {
+    let raw = entry.name.as_str();
+    if show_extensions || entry.kind.is_dir_like() || entry.is_vault {
+        return raw;
+    }
+    if let Some(dot) = raw.rfind('.')
+        && dot > 0
+        && dot + 1 < raw.len()
+    {
+        return &raw[..dot];
+    }
+    raw
 }
 
 /// Idiomas suportados pela camada de UI.
@@ -561,6 +584,8 @@ pub struct AppConfig {
     pub grid_card_width: f32,
     #[serde(default = "default_true")]
     pub dirs_first: bool,
+    #[serde(default = "default_true")]
+    pub show_file_extensions: bool,
     #[serde(default)]
     pub icon_theme_mode: IconThemeMode,
     #[serde(default)]
@@ -610,6 +635,7 @@ impl Default for AppConfig {
             grid_center_items: false,
             grid_card_width: default_grid_card_width(),
             dirs_first: true,
+            show_file_extensions: true,
             icon_theme_mode: IconThemeMode::Bundled,
             notes_storage_mode: crate::notes::NotesStorageMode::Sidecar,
             favorites: Vec::new(),

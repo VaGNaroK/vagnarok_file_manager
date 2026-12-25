@@ -1,6 +1,6 @@
 use fm_core::{
-    CopyMode, DIR_FILTER_SENTINEL, FileEntry, IconThemeMode, JobProgress, SelectionModifiers,
-    SortDirection, SortField, Strings, TabState, ViewMode, format_bytes,
+    CopyMode, DIR_FILTER_SENTINEL, FileEntry, JobProgress, SelectionModifiers, SortDirection,
+    SortField, Strings, TabState, ViewMode, display_entry_name, format_bytes,
 };
 use fm_theme::{
     FONT_MONO, FONT_MONO_BOLD, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD, ThemePalette, styles,
@@ -21,11 +21,10 @@ use iced::{
     Vector,
 };
 use lucide_icons::iced::{
-    icon_align_center, icon_align_left, icon_arrow_left, icon_arrow_right, icon_arrow_up,
-    icon_arrow_up_down, icon_clipboard_paste, icon_copy, icon_eye, icon_eye_off, icon_file_archive,
-    icon_filter, icon_folder_tree, icon_info, icon_minus, icon_pencil, icon_pie_chart, icon_plus,
-    icon_rotate_ccw, icon_scissors, icon_shapes, icon_shield_alert, icon_star, icon_terminal,
-    icon_trash_2, icon_x,
+    icon_arrow_left, icon_arrow_right, icon_arrow_up, icon_arrow_up_down, icon_clipboard_paste,
+    icon_copy, icon_file_archive, icon_filter, icon_pencil, icon_pie_chart, icon_plus,
+    icon_rotate_ccw, icon_scissors, icon_shield_alert, icon_star, icon_terminal, icon_trash_2,
+    icon_x,
 };
 
 use crate::app::{
@@ -235,7 +234,9 @@ fn split_pane_panel<'a>(
     } else {
         match palette.preset {
             fm_core::ThemePreset::ObsidianFlow => palette.canvas,
-            fm_core::ThemePreset::AetherLight => palette.surface_low,
+            fm_core::ThemePreset::AetherLight | fm_core::ThemePreset::SilverMist => {
+                palette.surface_low
+            }
         }
     };
     let pane_border_color = if is_pane_drop_target {
@@ -991,40 +992,6 @@ fn action_bar<'a>(
         palette,
     );
 
-    let hidden_icon = if tab.show_hidden {
-        icon_eye().size(13)
-    } else {
-        icon_eye_off().size(13)
-    };
-    let hidden_btn = with_tooltip(
-        button(
-            row![hidden_icon, text(strings.hidden).size(12)]
-                .spacing(6)
-                .align_y(Center),
-        )
-        .padding([6, 12])
-        .style(styles::pill_secondary_button(palette))
-        .on_press(Message::ToggleHidden),
-        strings.tip_hidden,
-        tooltip::Position::Bottom,
-        palette,
-    );
-
-    let sys_icons_active = app.config.icon_theme_mode == IconThemeMode::HostSystem;
-    let icons_btn = with_tooltip(
-        button(icon_shapes().size(13).color(if sys_icons_active {
-            palette.accent_primary
-        } else {
-            palette.text_secondary
-        }))
-        .padding([6, 8])
-        .style(styles::pill_secondary_button(palette))
-        .on_press(Message::ToggleSystemIcons),
-        strings.tip_system_icons,
-        tooltip::Position::Bottom,
-        palette,
-    );
-
     let terminal_btn = with_tooltip(
         button(
             row![
@@ -1038,20 +1005,6 @@ fn action_bar<'a>(
         .style(styles::pill_secondary_button(palette))
         .on_press(Message::OpenTerminal),
         strings.tip_terminal,
-        tooltip::Position::Bottom,
-        palette,
-    );
-
-    let info_btn = with_tooltip(
-        button(icon_info().size(16).color(if app.config.show_inspector {
-            palette.accent_primary
-        } else {
-            palette.text_secondary
-        }))
-        .padding([6, 8])
-        .style(styles::ghost_button(palette, 9999.0))
-        .on_press(Message::ToggleInspector),
-        strings.tip_inspector,
         tooltip::Position::Bottom,
         palette,
     );
@@ -1105,97 +1058,13 @@ fn action_bar<'a>(
         );
         toolbar_right = toolbar_right.push(analyze_btn);
     }
-    toolbar_right = toolbar_right.push(ops_row);
-
-    if tab.view_mode == ViewMode::Grid {
-        let card_px = clamp_grid_card_width(app.config.grid_card_width).round() as u32;
-        let group_active = app.config.grid_group_folders;
-        let group_btn = with_tooltip(
-            button(icon_folder_tree().size(13).color(if group_active {
-                palette.accent_primary
-            } else {
-                palette.text_secondary
-            }))
-            .padding([6, 8])
-            .style(styles::pill_secondary_button(palette))
-            .on_press(Message::ToggleGridGroupFolders),
-            strings.tip_group_folders,
-            tooltip::Position::Bottom,
-            palette,
-        );
-
-        let center_active = app.config.grid_center_items;
-        let align_icon = if center_active {
-            icon_align_center().size(13).color(palette.accent_primary)
-        } else {
-            icon_align_left().size(13).color(palette.text_secondary)
-        };
-        let align_btn = with_tooltip(
-            button(align_icon)
-                .padding([6, 8])
-                .style(styles::pill_secondary_button(palette))
-                .on_press(Message::ToggleGridCenterItems),
-            strings.tip_grid_alignment,
-            tooltip::Position::Bottom,
-            palette,
-        );
-
-        let size_controls = container(
-            row![
-                with_tooltip(
-                    button(icon_minus().size(12).color(palette.text_primary))
-                        .padding([4, 6])
-                        .style(styles::ghost_button(palette, 6.0))
-                        .on_press(Message::StepGridCardWidth(-16.0)),
-                    strings.tip_zoom_out,
-                    tooltip::Position::Bottom,
-                    palette,
-                ),
-                with_tooltip(
-                    button(
-                        text(format!("{card_px}px"))
-                            .size(11)
-                            .font(FONT_MONO)
-                            .color(palette.text_secondary),
-                    )
-                    .padding([3, 6])
-                    .style(styles::ghost_button(palette, 6.0))
-                    .on_press(Message::ResetGridCardWidth),
-                    strings.tip_zoom_reset,
-                    tooltip::Position::Bottom,
-                    palette,
-                ),
-                with_tooltip(
-                    button(icon_plus().size(12).color(palette.text_primary))
-                        .padding([4, 6])
-                        .style(styles::ghost_button(palette, 6.0))
-                        .on_press(Message::StepGridCardWidth(16.0)),
-                    strings.tip_zoom_in,
-                    tooltip::Position::Bottom,
-                    palette,
-                ),
-            ]
-            .spacing(2)
-            .align_y(Center),
-        )
-        .padding(2)
-        .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 8.0));
-
-        toolbar_right = toolbar_right
-            .push(group_btn)
-            .push(align_btn)
-            .push(size_controls);
-    }
-
     toolbar_right = toolbar_right
+        .push(ops_row)
         .push(sort_btn)
         .push(sort_dir_btn)
         .push(filter_btn)
-        .push(hidden_btn)
-        .push(icons_btn)
         .push(terminal_btn)
-        .push(fav_btn)
-        .push(info_btn);
+        .push(fav_btn);
 
     let toolbar_scroll = mouse_area(
         scrollable(container(toolbar_right).padding(Padding {
@@ -1648,7 +1517,8 @@ fn grid_item_card<'a>(
         format_bytes(entry.size_bytes).to_string()
     };
 
-    let display_name = truncate_label(&sanitize_single_line(&entry.name), label_chars);
+    let visible_name = display_entry_name(entry, app.config.show_file_extensions);
+    let display_name = truncate_label(&sanitize_single_line(visible_name), label_chars);
     let name_text = text(display_name)
         .size(12)
         .line_height(1.25)
@@ -2012,10 +1882,13 @@ fn detail_table_view<'a>(
             row![
                 icon_widget,
                 single_line_label(
-                    text(sanitize_single_line(entry.name.as_str()))
-                        .size(13)
-                        .font(if selected { FONT_UI_SEMIBOLD } else { FONT_UI })
-                        .color(palette.text_primary),
+                    text(sanitize_single_line(display_entry_name(
+                        entry,
+                        app.config.show_file_extensions,
+                    )))
+                    .size(13)
+                    .font(if selected { FONT_UI_SEMIBOLD } else { FONT_UI })
+                    .color(palette.text_primary),
                 ),
             ]
             .spacing(10)

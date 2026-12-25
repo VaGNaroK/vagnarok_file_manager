@@ -771,3 +771,18 @@ vault-recover-key-hint = Load a .vgnkey file or paste the recovery code (VGNK-..
 vault-recover-key-file-label = Path to .vgnkey file (optional)
 vault-recover-key-load-btn = Load .vgnkey
 vault-recover-key-submit-btn = Restore access and unlock
+
+
+# View options popover and Silver Mist theme
+view-popover-layout = Layout
+view-popover-grid = Grid
+view-popover-details = Details
+view-popover-item-size = Icon size
+view-popover-show-hidden = Show hidden items
+view-popover-system-icons = Use system icons
+view-popover-group-grid = Group folders and files
+view-popover-center-grid = Center grid items
+view-popover-show-extensions = Show file extensions
+tip-view-options = View options
+tip-refresh = Refresh folder (F5)
+theme-silver-mist = Silver Mist (Light Gray)

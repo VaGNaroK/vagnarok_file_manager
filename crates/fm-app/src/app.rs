@@ -166,6 +166,7 @@ pub enum ContextMenuKind {
     FilterMenu,
     LanguageMenu,
     PreferencesMenu,
+    ViewPopover,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -657,6 +658,10 @@ pub enum Message {
     },
     CommitPathDraft,
     ToggleTheme,
+    SetTheme(ThemePreset),
+    ToggleViewPopover,
+    SetGridCardWidthSlider(f32),
+    ToggleShowFileExtensions,
     SystemThemeDetected(iced::theme::Mode),
     OpenLanguageMenu,
     SetLanguage(Language),
@@ -2839,6 +2844,56 @@ impl App {
                 let persist = self.persist_config_task();
                 let vibrancy = apply_window_vibrancy(self.main_window_id, self.config.theme);
                 Task::batch([persist, vibrancy])
+            }
+            Message::SetTheme(theme) => {
+                self.config.theme_customized = true;
+                self.config.theme = theme;
+                let persist = self.persist_config_task();
+                let vibrancy = apply_window_vibrancy(self.main_window_id, self.config.theme);
+                Task::batch([persist, vibrancy])
+            }
+            Message::ToggleViewPopover => {
+                self.breadcrumb_menu = None;
+                let is_open = matches!(
+                    self.context_menu.as_ref().map(|m| &m.kind),
+                    Some(ContextMenuKind::ViewPopover)
+                );
+                if is_open {
+                    self.context_menu = None;
+                } else {
+                    self.context_menu = Some(ContextMenuState {
+                        kind: ContextMenuKind::ViewPopover,
+                        position: iced::Point::new(
+                            (self.window_size.width - 332.0).max(16.0),
+                            Spacing::TITLEBAR_HEIGHT + Spacing::NAVBAR_HEIGHT + 4.0,
+                        ),
+                        send_to_open: false,
+                    });
+                }
+                Task::none()
+            }
+            Message::SetGridCardWidthSlider(raw_width) => {
+                let next = views::virtualized::clamp_grid_card_width(raw_width);
+                if (next - self.config.grid_card_width).abs() < 0.5 {
+                    return Task::none();
+                }
+                self.config.grid_card_width = next;
+                self.grid_zoom_dirty = true;
+                self.zoom_save_seq = self.zoom_save_seq.wrapping_add(1);
+                let seq = self.zoom_save_seq;
+                let thumbs = self.queue_visible_thumbnails();
+                let save_debounce = Task::perform(
+                    async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                        seq
+                    },
+                    Message::FlushZoomConfig,
+                );
+                Task::batch([thumbs, save_debounce])
+            }
+            Message::ToggleShowFileExtensions => {
+                self.config.show_file_extensions = !self.config.show_file_extensions;
+                self.persist_config_task()
             }
             Message::SystemThemeDetected(mode) => {
                 if !self.config.theme_customized {

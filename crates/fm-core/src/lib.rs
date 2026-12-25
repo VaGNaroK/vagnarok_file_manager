@@ -66,7 +66,8 @@ pub use notes::{
 pub use state::{
     AppConfig, DIR_FILTER_SENTINEL, IconThemeMode, Language, MAX_RECENT_FILES, SelectionModifiers,
     SelectionState, StartupLocation, TabId, TabState, ThemePreset, WindowDecorationsMode,
-    format_extension_filter_badge, matches_extension_filter, normalize_extension_filter_input,
+    display_entry_name, format_extension_filter_badge, matches_extension_filter,
+    normalize_extension_filter_input,
 };
 pub use vault::{
     VAULT_BLOBS_DIRNAME, VAULT_CHUNK_SIZE, VAULT_DEFAULT_SUFFIX, VAULT_INDEX_FILENAME,

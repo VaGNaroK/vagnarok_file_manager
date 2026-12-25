@@ -724,7 +724,9 @@ pub fn quicklook_modal<'a>(
     } else if snippet.is_some() {
         let hl_theme = match app.config.theme {
             ThemePreset::ObsidianFlow => iced::highlighter::Theme::Base16Ocean,
-            ThemePreset::AetherLight => iced::highlighter::Theme::InspiredGitHub,
+            ThemePreset::AetherLight | ThemePreset::SilverMist => {
+                iced::highlighter::Theme::InspiredGitHub
+            }
         };
         let syntax_token = if app.quicklook_extension.is_empty() {
             "txt"

@@ -771,3 +771,18 @@ vault-recover-key-hint = Carregue um arquivo .vgnkey ou cole o código de recupe
 vault-recover-key-file-label = Caminho do arquivo .vgnkey (opcional)
 vault-recover-key-load-btn = Carregar .vgnkey
 vault-recover-key-submit-btn = Restaurar acesso e desbloquear
+
+
+# Popover de visualização e tema Cinza Claro
+view-popover-layout = Layout
+view-popover-grid = Grade
+view-popover-details = Detalhes
+view-popover-item-size = Tamanho dos ícones
+view-popover-show-hidden = Mostrar itens ocultos
+view-popover-system-icons = Usar ícones do sistema
+view-popover-group-grid = Agrupar pastas e arquivos
+view-popover-center-grid = Centralizar itens na grade
+view-popover-show-extensions = Mostrar extensões de arquivos
+tip-view-options = Opções de visualização
+tip-refresh = Atualizar pasta (F5)
+theme-silver-mist = Silver Mist (Cinza Claro)

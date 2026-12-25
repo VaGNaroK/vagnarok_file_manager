@@ -110,6 +110,7 @@ mod tests {
             grid_center_items: true,
             grid_card_width: 172.0,
             dirs_first: false,
+            show_file_extensions: false,
             icon_theme_mode: fm_core::IconThemeMode::HostSystem,
             favorites: vec![PathBuf::from("/tmp/work")],
             open_with_defaults,

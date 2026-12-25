@@ -716,6 +716,18 @@ pub struct Strings {
     pub vault_recover_key_file_label: &'static str,
     pub vault_recover_key_load_btn: &'static str,
     pub vault_recover_key_submit_btn: &'static str,
+    pub view_popover_layout: &'static str,
+    pub view_popover_grid: &'static str,
+    pub view_popover_details: &'static str,
+    pub view_popover_item_size: &'static str,
+    pub view_popover_show_hidden: &'static str,
+    pub view_popover_system_icons: &'static str,
+    pub view_popover_group_grid: &'static str,
+    pub view_popover_center_grid: &'static str,
+    pub view_popover_show_extensions: &'static str,
+    pub tip_view_options: &'static str,
+    pub tip_refresh: &'static str,
+    pub theme_silver_mist: &'static str,
 }
 
 impl std::fmt::Debug for Strings {
@@ -1632,6 +1644,18 @@ impl Strings {
         let vault_recover_key_file_label = resolve("vault-recover-key-file-label");
         let vault_recover_key_load_btn = resolve("vault-recover-key-load-btn");
         let vault_recover_key_submit_btn = resolve("vault-recover-key-submit-btn");
+        let view_popover_layout = resolve("view-popover-layout");
+        let view_popover_grid = resolve("view-popover-grid");
+        let view_popover_details = resolve("view-popover-details");
+        let view_popover_item_size = resolve("view-popover-item-size");
+        let view_popover_show_hidden = resolve("view-popover-show-hidden");
+        let view_popover_system_icons = resolve("view-popover-system-icons");
+        let view_popover_group_grid = resolve("view-popover-group-grid");
+        let view_popover_center_grid = resolve("view-popover-center-grid");
+        let view_popover_show_extensions = resolve("view-popover-show-extensions");
+        let tip_view_options = resolve("tip-view-options");
+        let tip_refresh = resolve("tip-refresh");
+        let theme_silver_mist = resolve("theme-silver-mist");
 
         let inner = Box::leak(Box::new(StringsInner {
             language: lang,
@@ -2317,6 +2341,18 @@ impl Strings {
             vault_recover_key_file_label,
             vault_recover_key_load_btn,
             vault_recover_key_submit_btn,
+            view_popover_layout,
+            view_popover_grid,
+            view_popover_details,
+            view_popover_item_size,
+            view_popover_show_hidden,
+            view_popover_system_icons,
+            view_popover_group_grid,
+            view_popover_center_grid,
+            view_popover_show_extensions,
+            tip_view_options,
+            tip_refresh,
+            theme_silver_mist,
         }
     }
 }

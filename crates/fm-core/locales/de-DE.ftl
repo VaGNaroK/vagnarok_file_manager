@@ -771,3 +771,18 @@ vault-recover-key-hint = Laden Sie eine .vgnkey-Datei oder fügen Sie den Wieder
 vault-recover-key-file-label = Pfad zur .vgnkey-Datei (optional)
 vault-recover-key-load-btn = .vgnkey laden
 vault-recover-key-submit-btn = Zugriff wiederherstellen & entsperren
+
+
+# Ansichts-Popover und Hellgrau-Design
+view-popover-layout = Layout
+view-popover-grid = Raster
+view-popover-details = Details
+view-popover-item-size = Symbolgröße
+view-popover-show-hidden = Versteckte Elemente anzeigen
+view-popover-system-icons = Systemsymbole verwenden
+view-popover-group-grid = Ordner und Dateien gruppieren
+view-popover-center-grid = Rasterelemente zentrieren
+view-popover-show-extensions = Dateierweiterungen anzeigen
+tip-view-options = Ansichtsoptionen
+tip-refresh = Ordner aktualisieren (F5)
+theme-silver-mist = Silver Mist (Hellgrau)

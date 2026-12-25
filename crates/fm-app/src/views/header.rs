@@ -1,17 +1,17 @@
 use std::path::PathBuf;
 
 use fm_core::{Strings, TabState, ThemePreset, ViewMode, WindowDecorationsMode};
-use fm_theme::{FONT_MONO, FONT_UI, FONT_UI_SEMIBOLD, Spacing, ThemePalette, styles};
+use fm_theme::{FONT_MONO, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD, Spacing, ThemePalette, styles};
 use iced::Alignment::Center;
 use iced::widget::{Space, button, container, mouse_area, row, space, text, text_input, tooltip};
 use iced::{Element, Length, Padding};
 use lucide_icons::iced::{
-    icon_arrow_left, icon_arrow_right, icon_arrow_up, icon_chevron_right, icon_columns_2,
-    icon_home, icon_layout_grid, icon_list, icon_minus, icon_moon, icon_plus, icon_search,
-    icon_square, icon_sun, icon_x,
+    icon_arrow_left, icon_arrow_right, icon_arrow_up, icon_chevron_down, icon_chevron_right,
+    icon_columns_2, icon_contrast, icon_home, icon_info, icon_layout_grid, icon_list, icon_minus,
+    icon_moon, icon_pencil, icon_plus, icon_refresh_cw, icon_search, icon_square, icon_sun, icon_x,
 };
 
-use crate::app::{App, Message, TextInputTarget, path_input_id, search_input_id};
+use crate::app::{App, ContextMenuKind, Message, TextInputTarget, path_input_id, search_input_id};
 use crate::views::{sanitize_single_line, with_tooltip, wrap_text_input_context_menu};
 
 pub fn view<'a>(
@@ -85,8 +85,9 @@ fn tab_strip_row<'a>(
     tabs_row = tabs_row.push(add_tab_btn);
 
     let theme_icon = match app.config.theme {
-        ThemePreset::AetherLight => icon_moon().size(14),
-        ThemePreset::ObsidianFlow => icon_sun().size(14),
+        ThemePreset::AetherLight => icon_sun().size(14),
+        ThemePreset::SilverMist => icon_contrast().size(14),
+        ThemePreset::ObsidianFlow => icon_moon().size(14),
     };
     let theme_btn = with_tooltip(
         button(theme_icon)
@@ -213,6 +214,16 @@ fn navigation_row<'a>(
         up_btn = up_btn.on_press(Message::NavigateUp);
     }
 
+    let refresh_btn = with_tooltip(
+        button(icon_refresh_cw().size(15))
+            .padding([6, 8])
+            .style(styles::ghost_button(palette, 8.0))
+            .on_press(Message::RefreshActiveTab),
+        strings.tip_refresh,
+        tooltip::Position::Bottom,
+        palette,
+    );
+
     let nav_buttons = row![
         with_tooltip(
             back_btn,
@@ -226,9 +237,11 @@ fn navigation_row<'a>(
             tooltip::Position::Bottom,
             palette
         ),
+        refresh_btn,
+        container(Space::new().width(1).height(16)).style(styles::divider_line(palette)),
         with_tooltip(up_btn, strings.tip_up, tooltip::Position::Bottom, palette),
     ]
-    .spacing(2)
+    .spacing(3)
     .align_y(Center);
 
     let breadcrumb = unified_breadcrumb(app, tab, palette, strings);
@@ -288,6 +301,23 @@ fn navigation_row<'a>(
     .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 9999.0));
 
     let current_mode = tab.map(|t| t.view_mode).unwrap_or(ViewMode::Grid);
+    let view_popover_open = matches!(
+        app.context_menu.as_ref().map(|m| &m.kind),
+        Some(ContextMenuKind::ViewPopover)
+    );
+    let popover_btn = with_tooltip(
+        button(icon_chevron_down().size(14).color(if view_popover_open {
+            palette.accent_primary
+        } else {
+            palette.text_secondary
+        }))
+        .padding([4, 6])
+        .style(styles::tab_button(palette, view_popover_open))
+        .on_press(Message::ToggleViewPopover),
+        strings.tip_view_options,
+        tooltip::Position::Bottom,
+        palette,
+    );
     let split_active = app.split_view.is_some();
     let split_btn = with_tooltip(
         button(icon_columns_2().size(14).color(if split_active {
@@ -295,58 +325,70 @@ fn navigation_row<'a>(
         } else {
             palette.text_secondary
         }))
-        .padding([4, 8])
+        .padding([5, 8])
         .style(styles::tab_button(palette, split_active))
         .on_press(Message::ToggleSplitView),
         strings.tip_split_view,
         tooltip::Position::Bottom,
         palette,
     );
-    let view_switcher = container(
-        row![
-            with_tooltip(
-                view_mode_btn(
-                    icon_layout_grid().size(14),
-                    ViewMode::Grid,
-                    current_mode,
-                    palette
+    let inspector_btn = with_tooltip(
+        button(icon_info().size(14).color(if app.config.show_inspector {
+            palette.accent_primary
+        } else {
+            palette.text_secondary
+        }))
+        .padding([5, 8])
+        .style(styles::tab_button(palette, app.config.show_inspector))
+        .on_press(Message::ToggleInspector),
+        strings.tip_inspector,
+        tooltip::Position::Bottom,
+        palette,
+    );
+    let view_switcher = row![
+        container(
+            row![
+                with_tooltip(
+                    view_mode_btn(
+                        icon_layout_grid().size(14),
+                        ViewMode::Grid,
+                        current_mode,
+                        palette
+                    ),
+                    strings.tip_view_grid,
+                    tooltip::Position::Bottom,
+                    palette,
                 ),
-                strings.tip_view_grid,
-                tooltip::Position::Bottom,
-                palette,
-            ),
-            with_tooltip(
-                view_mode_btn(
-                    icon_list().size(14),
-                    ViewMode::DetailTable,
-                    current_mode,
-                    palette
+                with_tooltip(
+                    view_mode_btn(
+                        icon_list().size(14),
+                        ViewMode::DetailTable,
+                        current_mode,
+                        palette
+                    ),
+                    strings.tip_view_list,
+                    tooltip::Position::Bottom,
+                    palette,
                 ),
-                strings.tip_view_list,
-                tooltip::Position::Bottom,
-                palette,
-            ),
-            container(Space::new().width(1).height(16)).style(styles::divider_line(palette)),
-            split_btn,
-        ]
-        .spacing(2)
-        .align_y(Center),
-    )
-    .padding(2)
-    .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 8.0));
-
-    row![
-        nav_buttons,
-        breadcrumb,
-        space::horizontal(),
-        search_box,
-        Space::new().width(8),
-        view_switcher,
+                popover_btn,
+            ]
+            .spacing(2)
+            .align_y(Center),
+        )
+        .padding(2)
+        .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0)),
+        container(row![split_btn, inspector_btn].spacing(2).align_y(Center),)
+            .padding(2)
+            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0)),
     ]
-    .spacing(8)
-    .height(Spacing::NAVBAR_HEIGHT - 4.0)
-    .align_y(Center)
-    .into()
+    .spacing(6)
+    .align_y(Center);
+
+    row![nav_buttons, breadcrumb, search_box, view_switcher,]
+        .spacing(8)
+        .height(Spacing::NAVBAR_HEIGHT - 4.0)
+        .align_y(Center)
+        .into()
 }
 
 fn unified_breadcrumb<'a>(
@@ -371,7 +413,7 @@ fn unified_breadcrumb<'a>(
             TextInputTarget::PathDraft,
             app.path_draft.clone(),
         ))
-        .width(Length::Fixed(400.0))
+        .width(Length::Fill)
         .into();
     }
 
@@ -447,7 +489,7 @@ fn unified_breadcrumb<'a>(
                 let horiz_pad = if label == "/" { 10 } else { 9 };
                 let txt = text(label)
                     .size(13)
-                    .font(if is_last { FONT_UI_SEMIBOLD } else { FONT_UI })
+                    .font(if is_last { FONT_UI_BOLD } else { FONT_UI })
                     .color(if is_last {
                         palette.text_primary
                     } else {
@@ -479,24 +521,28 @@ fn unified_breadcrumb<'a>(
     }
 
     let edit_hint_btn = with_tooltip(
-        button(
-            text("Ctrl+L")
-                .size(11)
-                .font(FONT_MONO)
-                .color(palette.text_muted),
-        )
-        .padding([4, 8])
-        .style(styles::ghost_button(palette, 6.0))
-        .on_press(Message::TogglePathEdit),
+        button(icon_pencil().size(13).color(palette.text_muted))
+            .padding([5, 7])
+            .style(styles::ghost_button(palette, 6.0))
+            .on_press(Message::TogglePathEdit),
         strings.tip_edit_path,
         tooltip::Position::Bottom,
         palette,
     );
 
-    container(row![crumbs, edit_hint_btn].spacing(6).align_y(Center))
-        .padding([3, 10])
-        .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
-        .into()
+    let click_to_edit_spacer =
+        mouse_area(Space::new().width(Length::Fill).height(Length::Fixed(24.0)))
+            .on_press(Message::TogglePathEdit);
+
+    container(
+        row![crumbs, click_to_edit_spacer, edit_hint_btn]
+            .spacing(4)
+            .align_y(Center),
+    )
+    .width(Length::Fill)
+    .padding([3, 8])
+    .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
+    .into()
 }
 
 fn view_mode_btn<'a>(
