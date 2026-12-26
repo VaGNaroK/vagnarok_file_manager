@@ -61,6 +61,10 @@ pub fn action_toolbar_scroll_id() -> Id {
     Id::new("fm_action_toolbar_scroll")
 }
 
+pub fn breadcrumb_scroll_id() -> Id {
+    Id::new("fm_breadcrumb_scroll")
+}
+
 pub fn quicklook_pdf_scroll_id() -> Id {
     Id::new("fm_quicklook_pdf_scroll")
 }
@@ -541,6 +545,7 @@ pub enum Message {
     TabStripScrolled(mouse::ScrollDelta),
     TabStripScrollReset,
     ActionToolbarScrolled(mouse::ScrollDelta),
+    BreadcrumbScrolled(mouse::ScrollDelta),
     TabClose(TabId),
     OpenInNewTab(PathBuf),
     OpenManyInNewTabs(Vec<PathBuf>),
@@ -646,7 +651,6 @@ pub enum Message {
     },
     SetSortField(SortField),
     SetSortDirection(SortDirection),
-    SetDirsFirst(bool),
     ToggleSortPopover,
     ToggleHidden,
     FilterChanged(String),
@@ -2007,6 +2011,16 @@ impl App {
                 }
                 operation::scroll_by(action_toolbar_scroll_id(), AbsoluteOffset { x: dx, y: 0.0 })
             }
+            Message::BreadcrumbScrolled(delta) => {
+                if self.active_dialog.is_some() || self.prefs_open {
+                    return Task::none();
+                }
+                let dx = resolve_horizontal_scroll_delta(delta);
+                if dx.abs() < f32::EPSILON {
+                    return Task::none();
+                }
+                operation::scroll_by(breadcrumb_scroll_id(), AbsoluteOffset { x: dx, y: 0.0 })
+            }
             Message::TabSelect(id) => {
                 self.context_menu = None;
                 if let Some(tg_path) = self
@@ -2773,21 +2787,6 @@ impl App {
                     apply_tab_filter(tab);
                 }
                 self.queue_visible_thumbnails()
-            }
-            Message::SetDirsFirst(enabled) => {
-                if self.config.dirs_first == enabled {
-                    return Task::none();
-                }
-                self.config.dirs_first = enabled;
-                for tab in &mut self.tabs {
-                    tab.sort.dirs_first = enabled;
-                    apply_tab_filter(tab);
-                }
-                if let Some(split) = &mut self.split_view {
-                    split.right_tab.sort.dirs_first = enabled;
-                    apply_tab_filter(&mut split.right_tab);
-                }
-                Task::batch([self.persist_config_task(), self.queue_visible_thumbnails()])
             }
             Message::ToggleSortPopover => {
                 self.breadcrumb_menu = None;

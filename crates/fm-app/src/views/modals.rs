@@ -5363,37 +5363,6 @@ pub fn context_menu_overlay<'a>(
             .padding(4)
             .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0));
 
-            let folder_btn = |label: &'static str, dirs_first: bool| {
-                let active = app.config.dirs_first == dirs_first;
-                button(
-                    text(label)
-                        .size(12)
-                        .font(if active { FONT_UI_SEMIBOLD } else { FONT_UI })
-                        .color(if active {
-                            palette.text_primary
-                        } else {
-                            palette.text_secondary
-                        })
-                        .align_x(Center),
-                )
-                .width(Length::Fill)
-                .padding([6, 10])
-                .style(styles::tab_button(palette, active))
-                .on_press(Message::SetDirsFirst(dirs_first))
-            };
-
-            let folders_track = container(
-                row![
-                    folder_btn(strings.sort_folders_first, true),
-                    folder_btn(strings.sort_folders_mixed, false),
-                ]
-                .spacing(4)
-                .align_y(Center),
-            )
-            .width(Length::Fill)
-            .padding(3)
-            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0));
-
             let popover_body = column![
                 row![
                     text(strings.sort_popover_title)
@@ -5405,13 +5374,6 @@ pub fn context_menu_overlay<'a>(
                 ]
                 .align_y(Center),
                 fields_grid,
-                container(Space::new().width(Length::Fill).height(1))
-                    .style(styles::divider_line(palette)),
-                text(strings.folders)
-                    .size(12)
-                    .font(FONT_UI_SEMIBOLD)
-                    .color(palette.text_secondary),
-                folders_track,
             ]
             .spacing(8)
             .padding([6, 8])
@@ -5957,7 +5919,7 @@ pub fn context_menu_overlay<'a>(
         ContextMenuKind::LanguageMenu => 246.0,
         ContextMenuKind::PreferencesMenu => 84.0,
         ContextMenuKind::ViewPopover => 360.0,
-        ContextMenuKind::SortPopover => 260.0,
+        ContextMenuKind::SortPopover => 180.0,
     };
 
     let menu_width = if matches!(

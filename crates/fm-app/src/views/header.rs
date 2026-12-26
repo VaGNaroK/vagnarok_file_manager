@@ -14,7 +14,10 @@ use lucide_icons::iced::{
     icon_sun, icon_x,
 };
 
-use crate::app::{App, ContextMenuKind, Message, TextInputTarget, path_input_id, search_input_id};
+use crate::app::{
+    App, ContextMenuKind, Message, TextInputTarget, breadcrumb_scroll_id, path_input_id,
+    search_input_id,
+};
 use crate::views::{sanitize_single_line, with_tooltip, wrap_text_input_context_menu};
 
 pub fn view<'a>(
@@ -548,19 +551,23 @@ pub(crate) fn unified_breadcrumb<'a>(
         mouse_area(Space::new().width(Length::Fill).height(Length::Fixed(24.0)))
             .on_press(Message::TogglePathEdit);
 
-    let crumbs_scroll = scrollable(
-        row![crumbs, click_to_edit_spacer]
-            .spacing(4)
-            .align_y(Center),
+    let crumbs_scroll = mouse_area(
+        scrollable(
+            row![crumbs, click_to_edit_spacer]
+                .spacing(4)
+                .align_y(Center),
+        )
+        .id(breadcrumb_scroll_id())
+        .direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::new()
+                .width(3)
+                .scroller_width(3)
+                .margin(0)
+                .spacing(1),
+        ))
+        .width(Length::Fill),
     )
-    .direction(scrollable::Direction::Horizontal(
-        scrollable::Scrollbar::new()
-            .width(3)
-            .scroller_width(3)
-            .margin(0)
-            .spacing(1),
-    ))
-    .width(Length::Fill);
+    .on_scroll(Message::BreadcrumbScrolled);
 
     container(
         row![crumbs_scroll, edit_hint_btn]
