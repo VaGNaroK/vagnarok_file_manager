@@ -46,6 +46,12 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 
 ## [Não lançado]
 
+### Corrigido
+- **Falha de I/O ao copiar pastas aninhadas com links simbólicos e para unidades NTFS/FUSE/exFAT (`fm-fs::copy_engine` + `fm-fs::linux`)**:
+  - Adicionado suporte completo a **symlinks** em `copy_tree` (preservando links para pastas, links para arquivos e links quebrados sem cair em `copy_single_file`, eliminando erros `EISDIR` e `ENOENT` em árvores de projetos/builds como Flutter e C++/thirdparty), com fallback seguro caso o sistema de arquivos de destino não permita criar symlinks e tratamento de symlinks ao importar para cofres `.vault`.
+  - Corrigida detecção de conflitos em `resolve_target_path` usando `symlink_metadata` (sem seguir links quebrados), ignorados arquivos especiais (`FIFO`/sockets) para evitar travamentos, e habilitada sobrescrita segura de arquivos somente leitura (ex.: `.git/objects/*`).
+  - Tornados `try_ficlone` e `try_copy_file_range_chunk` (`fm-fs::linux`) resilientes a errnos específicos de drivers NTFS (`ntfs3`/`ntfs-3g`), FUSE, exFAT e CIFS, caindo automaticamente para leitura/escrita em streaming em vez de abortar a cópia.
+
 ---
 
 ## [0.2.0-beta.3] — 2026-12-25

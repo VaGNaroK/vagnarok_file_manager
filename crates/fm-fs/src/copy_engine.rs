@@ -265,6 +265,26 @@ fn import_host_tree_into_vault(
         return Err(FsError::Cancelled);
     }
     let meta = std::fs::symlink_metadata(host_path).map_err(|e| map_io_err(host_path, e))?;
+    if meta.file_type().is_symlink() {
+        // Dentro de cofres `.vault`, importa o arquivo alvo se for regular e ignora links quebrados/de pasta.
+        if let Ok(target_meta) = std::fs::metadata(host_path)
+            && target_meta.is_file()
+        {
+            vaults.import_host_file_with_progress(
+                vault_root,
+                rel_target,
+                host_path,
+                cancel,
+                &mut |chunk| {
+                    ctx.bytes_done = ctx.bytes_done.saturating_add(chunk);
+                    ctx.emit(host_path, JobState::Running);
+                },
+            )?;
+        }
+        ctx.items_done += 1;
+        ctx.emit(host_path, JobState::Running);
+        return Ok(());
+    }
     if meta.is_dir() {
         vaults.create_rel_dir(vault_root, rel_target)?;
         ctx.items_done += 1;
@@ -581,6 +601,9 @@ fn copy_tree(
     }
 
     let meta = std::fs::symlink_metadata(src).map_err(|e| map_io_err(src, e))?;
+    if meta.file_type().is_symlink() {
+        return copy_symlink(src, dst, policy, ctx);
+    }
     if meta.is_dir() {
         std::fs::create_dir_all(dst).map_err(|e| map_io_err(dst, e))?;
         ctx.items_done += 1;
@@ -601,14 +624,150 @@ fn copy_tree(
         return Ok(());
     }
 
-    copy_single_file(src, dst, ctx)?;
+    if !meta.is_file() {
+        // Ignora arquivos especiais (FIFOs/sockets/dispositivos) para não travar nem abortar a cópia.
+        ctx.items_done += 1;
+        ctx.emit(dst, JobState::Running);
+        return Ok(());
+    }
+
+    copy_single_file(src, dst, policy, ctx)?;
     ctx.record_written_file(dst);
     ctx.items_done += 1;
     ctx.emit(dst, JobState::Running);
     Ok(())
 }
 
-fn copy_single_file(src: &Path, dst: &Path, ctx: &mut TransferContext<'_>) -> Result<(), FsError> {
+fn copy_symlink(
+    src: &Path,
+    dst: &Path,
+    policy: ConflictPolicy,
+    ctx: &mut TransferContext<'_>,
+) -> Result<(), FsError> {
+    let link_target = std::fs::read_link(src).map_err(|e| map_io_err(src, e))?;
+
+    if path_exists_no_follow(dst) {
+        match policy {
+            ConflictPolicy::Skip => {
+                ctx.items_done += 1;
+                ctx.emit(dst, JobState::Running);
+                return Ok(());
+            }
+            ConflictPolicy::Overwrite => {
+                remove_existing_target(dst)?;
+            }
+            ConflictPolicy::RenameAuto => {}
+        }
+    }
+
+    match create_symlink_native(&link_target, src, dst) {
+        Ok(()) => {
+            ctx.items_done += 1;
+            ctx.emit(dst, JobState::Running);
+            Ok(())
+        }
+        Err(err) if is_symlink_unsupported_err(&err) => {
+            // Destino sem suporte a symlinks (ex.: FAT32/exFAT/NTFS restrito ou Windows sem privilégio):
+            // se o alvo existir e for arquivo regular, copia o arquivo; links quebrados/de pasta não abortam a cópia.
+            if let Ok(target_meta) = std::fs::metadata(src)
+                && target_meta.is_file()
+            {
+                copy_single_file(src, dst, policy, ctx)?;
+                ctx.record_written_file(dst);
+            }
+            ctx.items_done += 1;
+            ctx.emit(dst, JobState::Running);
+            Ok(())
+        }
+        Err(err) => Err(map_io_err(dst, err)),
+    }
+}
+
+fn create_symlink_native(link_target: &Path, src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let _ = src;
+        std::os::unix::fs::symlink(link_target, dst)
+    }
+    #[cfg(windows)]
+    {
+        let target_is_dir = std::fs::metadata(src).map(|m| m.is_dir()).unwrap_or(false);
+        if target_is_dir {
+            std::os::windows::fs::symlink_dir(link_target, dst)
+        } else {
+            std::os::windows::fs::symlink_file(link_target, dst)
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (link_target, src, dst);
+        Err(std::io::Error::new(
+            ErrorKind::Unsupported,
+            "symlinks não suportados nesta plataforma",
+        ))
+    }
+}
+
+fn is_symlink_unsupported_err(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        ErrorKind::PermissionDenied | ErrorKind::Unsupported
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        matches!(
+            err.raw_os_error(),
+            Some(1 | 22 | 38 | 95) // EPERM, EINVAL, ENOSYS, EOPNOTSUPP
+        )
+    }
+    #[cfg(windows)]
+    {
+        matches!(
+            err.raw_os_error(),
+            Some(5 | 50 | 1314) // ACCESS_DENIED, NOT_SUPPORTED, PRIVILEGE_NOT_HELD
+        )
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+fn remove_existing_target(path: &Path) -> Result<(), FsError> {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return Ok(());
+    };
+    if meta.is_dir() && !meta.file_type().is_symlink() {
+        std::fs::remove_dir_all(path).map_err(|e| map_io_err(path, e))
+    } else {
+        if meta.permissions().readonly() {
+            let mut perms = meta.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+        std::fs::remove_file(path).map_err(|e| map_io_err(path, e))
+    }
+}
+
+fn path_exists_no_follow(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+fn copy_single_file(
+    src: &Path,
+    dst: &Path,
+    policy: ConflictPolicy,
+    ctx: &mut TransferContext<'_>,
+) -> Result<(), FsError> {
+    if policy == ConflictPolicy::Overwrite
+        && let Ok(meta) = std::fs::symlink_metadata(dst)
+        && (meta.file_type().is_symlink() || meta.permissions().readonly())
+    {
+        remove_existing_target(dst)?;
+    }
     #[cfg(target_os = "windows")]
     {
         let base_done = ctx.bytes_done;
@@ -792,7 +951,7 @@ fn resolve_target_path(
     policy: ConflictPolicy,
 ) -> Result<Option<PathBuf>, FsError> {
     let candidate = dest_dir.join(file_name);
-    if !candidate.exists() {
+    if !path_exists_no_follow(&candidate) {
         return Ok(Some(candidate));
     }
 
@@ -814,7 +973,7 @@ fn resolve_target_path(
                 let mut os = OsString::new();
                 os.push(format!("{stem} ({idx}){ext}"));
                 let alt = dest_dir.join(os);
-                if !alt.exists() {
+                if !path_exists_no_follow(&alt) {
                     return Ok(Some(alt));
                 }
             }
@@ -1095,6 +1254,92 @@ mod tests {
             assert_eq!(names_after.len(), 2);
             assert!(names_after.contains(&"contrato.txt"));
             assert!(names_after.contains(&"grande.bin"));
+
+            let _ = std::fs::remove_dir_all(&root);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copies_tree_with_dir_symlinks_broken_symlinks_and_readonly_files() {
+        use std::os::unix::fs::symlink;
+
+        block_on(async {
+            let root = temp_root("symlinks");
+            let src_dir = root.join("flutter_project");
+            let dst_dir = root.join("backup_dst");
+            std::fs::create_dir_all(src_dir.join("build/linux/ephemeral")).expect("mkdir src");
+            std::fs::create_dir_all(src_dir.join("real_plugin")).expect("mkdir plugin");
+            std::fs::write(src_dir.join("real_plugin/code.dart"), b"void main() {}")
+                .expect("write dart");
+            std::fs::write(src_dir.join("readonly.txt"), b"locked").expect("write ro");
+            let mut perms = std::fs::metadata(src_dir.join("readonly.txt"))
+                .expect("meta ro")
+                .permissions();
+            perms.set_readonly(true);
+            std::fs::set_permissions(src_dir.join("readonly.txt"), perms).expect("set ro");
+
+            // Symlink para pasta (caso clássico de build Flutter / CMake / thirdparty)
+            symlink(
+                "../../../real_plugin",
+                src_dir.join("build/linux/ephemeral/plugin_link"),
+            )
+            .expect("dir symlink");
+            // Symlink para arquivo
+            symlink("real_plugin/code.dart", src_dir.join("entry_link.dart"))
+                .expect("file symlink");
+            // Symlink quebrado (dangling)
+            symlink(
+                "/nonexistent/target/rexglue",
+                src_dir.join("build/linux/ephemeral/broken_link"),
+            )
+            .expect("broken symlink");
+
+            std::fs::create_dir_all(&dst_dir).expect("mkdir dst");
+
+            // 1) Primeira cópia deve preservar todos os symlinks sem erro de EISDIR/ENOENT.
+            let (tx1, _rx1) = tokio::sync::mpsc::unbounded_channel();
+            run_transfer_job(
+                20,
+                CopyMode::Copy,
+                vec![src_dir.clone()],
+                dst_dir.clone(),
+                ConflictPolicy::Overwrite,
+                CancellationToken::new(),
+                tx1,
+            )
+            .await
+            .expect("copy with symlinks succeeds");
+
+            let copied = dst_dir.join("flutter_project");
+            assert_eq!(
+                std::fs::read_link(copied.join("build/linux/ephemeral/plugin_link"))
+                    .expect("read dir link"),
+                PathBuf::from("../../../real_plugin")
+            );
+            assert_eq!(
+                std::fs::read_link(copied.join("entry_link.dart")).expect("read file link"),
+                PathBuf::from("real_plugin/code.dart")
+            );
+            assert_eq!(
+                std::fs::read_link(copied.join("build/linux/ephemeral/broken_link"))
+                    .expect("read broken link"),
+                PathBuf::from("/nonexistent/target/rexglue")
+            );
+
+            // 2) Sobrescrever novamente (incluindo symlink quebrado e arquivo somente leitura) também deve funcionar.
+            let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
+            run_transfer_job(
+                21,
+                CopyMode::Copy,
+                vec![src_dir.clone()],
+                dst_dir.clone(),
+                ConflictPolicy::Overwrite,
+                CancellationToken::new(),
+                tx2,
+            )
+            .await
+            .expect("overwrite with symlinks and readonly files succeeds");
 
             let _ = std::fs::remove_dir_all(&root);
         });

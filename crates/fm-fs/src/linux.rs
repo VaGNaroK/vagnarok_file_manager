@@ -25,16 +25,15 @@ pub fn try_ficlone(in_file: &File, out_file: &File) -> Option<std::io::Result<()
     match rustix::fs::ioctl_ficlone(out_file, in_file) {
         Ok(()) => Some(Ok(())),
         Err(errno)
-            if errno == rustix::io::Errno::XDEV
-                || errno == rustix::io::Errno::OPNOTSUPP
-                || errno == rustix::io::Errno::INVAL
-                || errno == rustix::io::Errno::NOSYS
-                || errno == rustix::io::Errno::NOTTY
-                || errno == rustix::io::Errno::ISDIR =>
+            if errno == rustix::io::Errno::NOSPC
+                || errno == rustix::io::Errno::DQUOT
+                || errno == rustix::io::Errno::ROFS =>
         {
-            None
+            Some(Err(std::io::Error::from_raw_os_error(errno.raw_os_error())))
         }
-        Err(errno) => Some(Err(std::io::Error::from_raw_os_error(errno.raw_os_error()))),
+        // `ioctl_ficlone` é apenas otimização oportunista (Btrfs/XFS): em NTFS/FUSE/exFAT/CIFS
+        // pode retornar EPERM/EACCES/EBADF/ENOTTY/EOPNOTSUPP/EXDEV e deve cair para streaming.
+        Err(_) => None,
     }
 }
 
@@ -542,14 +541,15 @@ pub fn try_copy_file_range_chunk(
     match rustix::fs::copy_file_range(in_file, None, out_file, None, len) {
         Ok(bytes) => Some(Ok(bytes)),
         Err(errno)
-            if errno == rustix::io::Errno::XDEV
-                || errno == rustix::io::Errno::NOSYS
-                || errno == rustix::io::Errno::INVAL
-                || errno == rustix::io::Errno::OPNOTSUPP =>
+            if errno == rustix::io::Errno::NOSPC
+                || errno == rustix::io::Errno::DQUOT
+                || errno == rustix::io::Errno::ROFS =>
         {
-            None
+            Some(Err(std::io::Error::from_raw_os_error(errno.raw_os_error())))
         }
-        Err(errno) => Some(Err(std::io::Error::from_raw_os_error(errno.raw_os_error()))),
+        // Drivers NTFS3/FUSE/exFAT/CIFS podem rejeitar `copy_file_range` com errnos variados;
+        // retorna `None` para cair no loop padrão `read`/`write_all` (que reportará qualquer erro real de I/O).
+        Err(_) => None,
     }
 }
 
