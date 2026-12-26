@@ -9,7 +9,7 @@
   </p>
 
   <p>
-    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/versão-v0.2.0--beta.2-blue?style=flat-square" alt="Versão v0.2.0-beta.2" /></a>
+    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/versão-v0.2.0--beta.3-blue?style=flat-square" alt="Versão v0.2.0-beta.3" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/licença-GPL--3.0--or--later-green?style=flat-square" alt="Licença GPL-3.0-or-later" /></a>
     <img src="https://img.shields.io/badge/rust-1.92%2B%20(edition%202024)-orange?style=flat-square" alt="Rust 1.92+" />
     <img src="https://img.shields.io/badge/plataformas-Linux%20%7C%20Windows-lightgrey?style=flat-square" alt="Linux e Windows" />
@@ -26,9 +26,9 @@
 
 O **Vagnarok File Manager** (`dev.vagnarok.FileManager`) combina interface reativa acelerada por GPU (`wgpu` via Vulkan/DirectX 12) e drivers nativos de sistema de arquivos para manter a thread de UI sempre livre, mesmo em diretórios com dezenas de milhares de itens.
 
-* **Estágio atual**: `v0.2.0-beta.2` (**Beta** — feature-complete com suporte nativo a Linux Wayland/X11 e Windows, QuickLook nativo de PDF 100% Rust e sessão persistente no Telegram Drive).
+* **Estágio atual**: `v0.2.0-beta.3` (**Beta** — feature-complete com suporte nativo a Linux Wayland/X11 e Windows, nova aba **Aparência** com personalização completa, barra de navegação remodelada com popovers de Visualização/Ordenação, detecção nativa de arquivos em uso, backup/recuperação de chave `.vgnkey` para cofres `.vault`, QuickLook nativo de PDF 100% Rust e sessão persistente no Telegram Drive).
 * **Requisitos de GPU**: exige placa gráfica com suporte a **Vulkan** (Linux/Windows) ou **DirectX 12** (Windows). **Hardware legado sem suporte a Vulkan/DX12** (ex.: Intel HD Graphics 2000/3000 e GPUs equivalentes da geração D3D10/OpenGL 3.x) **não é suportado no momento**, pois drivers legados e o modo de software (`tiny-skia`) apresentam artefatos visuais em sombras, transparências e overlays.
-* **Temas oficiais**: **Obsidian Flow** (Dark) e **Aether Light** (Light), selecionáveis em runtime ou sincronizados automaticamente com o tema do sistema operacional.
+* **Temas e Personalização**: **Aether Light** (Claro), **Silver Mist** (Cinza Claro) e **Obsidian Flow** (Escuro — com estilos *Obsidian*, *Meia-Noite* e *OLED*), **10 cores de destaque** WCAG AA, matiz de fundo, imagem de plano de fundo no canvas, fonte, escala vetorial (`90%`–`130%`) e densidade da lista, além de sincronização automática com o tema do sistema operacional.
 * **Arquitetura estrita**: toda leitura de disco, geração de miniaturas, cálculo de hash, busca profunda e telemetria Git roda em workers assíncronos canceláveis (`tokio` + `rayon`).
 
 ---
