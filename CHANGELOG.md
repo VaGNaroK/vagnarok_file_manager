@@ -65,8 +65,9 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - Bloqueio preventivo estrito ao **Apagar (Lixeira e Exclusão Permanente)**, **Renomear (`F2`)** e **Mover (`Ctrl+X`/`Ctrl+V` ou arraste)** (com fallback automático em erros `ERROR_SHARING_VIOLATION` / `EBUSY`), exibindo o modal **`Arquivo ou pasta em uso`** com os itens bloqueados, os programas/serviços responsáveis (nome amigável, processo, PID e badge de tipo), botão **Tentar novamente** e **Ignorar bloqueados e continuar** em seleções múltiplas (traduzido nos 6 idiomas `.ftl`).
 
 ### Corrigido
-- **Largura dinâmica do menu de contexto em cofres `.vault`**:
-  - Incluídos os rótulos `vault_backup_key_action`, `vault_recover_key_action` e `vault_encrypt_folder_action` no cálculo `max_label_chars` do menu de contexto (`views/modals.rs`), evitando o corte do texto *"Recuperar acesso com chave de backup..."*.
+- **Menu de contexto redimensionável com persistência e reticências (`…`) em linha única**:
+  - Adicionada alça lateral arrastável (`6px`) no card do menu de contexto (`views/modals.rs` + `app.rs`, com cursor horizontal, destaque no hover e clique direito na borda para restaurar o padrão), persistindo a largura escolhida em `config.context_menu_width` (`185px`–`380px`, adaptado automaticamente à largura da janela).
+  - Rótulos de itens agora se adaptam dinamicamente à largura do menu em linha única com reticências (`…`), evitando cortes secos ou menus excessivamente largos em ações longas de cofres `.vault` e extração.
 - **Recorte/rolagem do breadcrumb e rolagem horizontal da barra de ações em janelas menores**:
   - Aplicado `.clip(true)` e rolagem horizontal na pílula de caminho (`unified_breadcrumb` em `views/header.rs`), impedindo que caminhos longos vazem por cima do botão **+ Novo** e mantendo o botão de edição (lápis) sempre visível à direita.
   - Calculado `max_width` responsivo para `toolbar_scroll` em `views/canvas.rs` com base na largura real da janela, barra lateral e Inspetor, restaurando o deslizamento horizontal dos botões de ação com a roda do mouse (`ActionToolbarScrolled`) quando a tela fica menor.

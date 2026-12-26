@@ -1097,6 +1097,12 @@ pub enum Message {
     ResetSidebarWidth,
     InspectorDividerHovered(bool),
     ResetInspectorWidth,
+    StartContextMenuResize {
+        initial_width: f32,
+        from_left_edge: bool,
+    },
+    ContextMenuDividerHovered(bool),
+    ResetContextMenuWidth,
     EndColumnResize(window::Id),
     StepGridCardWidth(f32),
     ResetGridCardWidth,
@@ -1204,6 +1210,8 @@ pub struct App {
     pub sidebar_divider_hovered: bool,
     pub resizing_inspector: Option<(f32, f32)>,
     pub inspector_divider_hovered: bool,
+    pub resizing_context_menu: Option<(f32, f32, bool)>,
+    pub context_menu_divider_hovered: bool,
     pub properties_z_order: Vec<window::Id>,
     pub resizing_properties_modal: Option<(window::Id, Point, f32, f32, f32, f32)>,
     pub dragging_properties_modal: Option<(window::Id, Point, f32, f32)>,
@@ -1444,6 +1452,8 @@ impl App {
             sidebar_divider_hovered: false,
             resizing_inspector: None,
             inspector_divider_hovered: false,
+            resizing_context_menu: None,
+            context_menu_divider_hovered: false,
             properties_z_order: Vec::new(),
             resizing_properties_modal: None,
             dragging_properties_modal: None,
@@ -6376,6 +6386,23 @@ impl App {
                 }
                 self.persist_config_task()
             }
+            Message::StartContextMenuResize {
+                initial_width,
+                from_left_edge,
+            } => {
+                self.resizing_context_menu =
+                    Some((self.cursor_position.x, initial_width, from_left_edge));
+                Task::none()
+            }
+            Message::ContextMenuDividerHovered(hovered) => {
+                self.context_menu_divider_hovered = hovered;
+                Task::none()
+            }
+            Message::ResetContextMenuWidth => {
+                self.resizing_context_menu = None;
+                self.config.context_menu_width = None;
+                self.persist_config_task()
+            }
             Message::EndColumnResize(window_id) => {
                 if window_id != self.main_window_id {
                     return Task::none();
@@ -6404,6 +6431,7 @@ impl App {
                 let mut tasks = Vec::new();
                 if self.resizing_sidebar.take().is_some()
                     || self.resizing_inspector.take().is_some()
+                    || self.resizing_context_menu.take().is_some()
                 {
                     tasks.push(self.persist_config_task());
                 }
@@ -6499,6 +6527,17 @@ impl App {
                     if let Some(split) = &mut self.split_view {
                         split.right_viewport_width = None;
                     }
+                }
+                if let Some((start_x, initial_w, from_left_edge)) = self.resizing_context_menu {
+                    let delta = if from_left_edge {
+                        start_x - pos.x
+                    } else {
+                        pos.x - start_x
+                    };
+                    self.config.context_menu_width = Some(views::modals::clamp_context_menu_width(
+                        initial_w + delta,
+                        self.window_size.width,
+                    ));
                 }
                 if let Some(split) = &mut self.split_view
                     && let Some((start_x, initial_ratio)) = split.resizing

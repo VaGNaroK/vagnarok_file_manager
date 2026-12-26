@@ -105,6 +105,7 @@ mod tests {
             sidebar_collapsed: true,
             sidebar_width: Some(312.0),
             inspector_width: Some(340.0),
+            context_menu_width: Some(264.0),
             window_decorations: WindowDecorationsMode::IntegratedCsd,
             default_view_mode: ViewMode::DetailTable,
             grid_group_folders: false,
@@ -143,6 +144,7 @@ mod tests {
         assert!(loaded.sidebar_collapsed);
         assert_eq!(loaded.sidebar_width, Some(312.0));
         assert_eq!(loaded.inspector_width, Some(340.0));
+        assert_eq!(loaded.context_menu_width, Some(264.0));
         assert_eq!(
             loaded.window_decorations,
             WindowDecorationsMode::IntegratedCsd
@@ -179,6 +181,7 @@ favorites = []
         assert!(!parsed.theme_customized);
         assert_eq!(parsed.sidebar_width, None);
         assert_eq!(parsed.inspector_width, None);
+        assert_eq!(parsed.context_menu_width, None);
         assert!(parsed.grid_group_folders);
         assert!(!parsed.grid_center_items);
         assert!(parsed.dirs_first);

@@ -4244,6 +4244,79 @@ pub fn context_menu_overlay<'a>(
         | ContextMenuKind::TelegramBackground => 256.0_f32,
         _ => 236.0_f32,
     };
+    let is_resizable = !matches!(
+        menu.kind,
+        ContextMenuKind::ViewPopover | ContextMenuKind::SortPopover
+    );
+    let custom_menu_width = if is_resizable {
+        app.config
+            .context_menu_width
+            .map(|w| clamp_context_menu_width(w, app.window_size.width))
+    } else {
+        None
+    };
+    let effective_label_width = custom_menu_width.unwrap_or(base_menu_width);
+    let label_max_chars = context_menu_max_label_chars(effective_label_width);
+    let ctx_item = |icon: Element<'a, Message>,
+                    label: &'a str,
+                    label_color: iced::Color,
+                    msg: Message,
+                    palette: ThemePalette|
+     -> Element<'a, Message> {
+        ctx_item_owned(
+            icon,
+            ellipsize_menu_label(label, label_max_chars),
+            label_color,
+            msg,
+            palette,
+        )
+    };
+    let ctx_item_owned = |icon: Element<'a, Message>,
+                          label: String,
+                          label_color: iced::Color,
+                          msg: Message,
+                          palette: ThemePalette|
+     -> Element<'a, Message> {
+        ctx_item_owned(
+            icon,
+            ellipsize_menu_label(&label, label_max_chars),
+            label_color,
+            msg,
+            palette,
+        )
+    };
+    let ctx_entry_item = |icon: Element<'a, Message>,
+                          label: &'a str,
+                          label_color: iced::Color,
+                          msg: Message,
+                          palette: ThemePalette,
+                          close_sub_on_hover: bool|
+     -> Element<'a, Message> {
+        ctx_entry_item_owned(
+            icon,
+            ellipsize_menu_label(label, label_max_chars),
+            label_color,
+            msg,
+            palette,
+            close_sub_on_hover,
+        )
+    };
+    let ctx_entry_item_owned = |icon: Element<'a, Message>,
+                                label: String,
+                                label_color: iced::Color,
+                                msg: Message,
+                                palette: ThemePalette,
+                                close_sub_on_hover: bool|
+     -> Element<'a, Message> {
+        ctx_entry_item_owned(
+            icon,
+            ellipsize_menu_label(&label, label_max_chars),
+            label_color,
+            msg,
+            palette,
+            close_sub_on_hover,
+        )
+    };
     let mut max_label_chars: usize = 0;
     let has_clipboard = app.clipboard.is_some();
     let show_open_as_root = fm_fs::supports_open_as_root();
@@ -5929,13 +6002,13 @@ pub fn context_menu_overlay<'a>(
         ContextMenuKind::SortPopover => 180.0,
     };
 
-    let menu_width = if matches!(
-        menu.kind,
-        ContextMenuKind::ViewPopover | ContextMenuKind::SortPopover
-    ) {
+    let menu_width = if !is_resizable {
         312.0
+    } else if let Some(custom) = custom_menu_width {
+        custom
     } else {
-        estimate_context_menu_width(base_menu_width, max_label_chars)
+        let _ = max_label_chars;
+        base_menu_width
     };
     let main_card_w = menu_width + 16.0;
     let viewport_max_h = (app.window_size.height - 16.0).max(160.0);
@@ -5959,8 +6032,50 @@ pub fn context_menu_overlay<'a>(
         .height(Length::Shrink)
         .into();
 
+    let flipped_left = x < menu.position.x - 8.0;
+    let card_content: Element<'a, Message> = if is_resizable {
+        let active = app.resizing_context_menu.is_some();
+        let highlighted = active || app.context_menu_divider_hovered;
+        let line_color = if highlighted {
+            palette.accent_primary
+        } else {
+            Color::TRANSPARENT
+        };
+        let line_w = if highlighted { 2.5 } else { 0.0 };
+        let grip = container(
+            container(Space::new().width(line_w).height(Length::Fill))
+                .style(move |_| styles::panel_surface(line_color, Color::TRANSPARENT, 9999.0)),
+        )
+        .width(Length::Fixed(6.0))
+        .height(Length::Fill)
+        .align_x(Center);
+
+        let resize_handle = mouse_area(grip)
+            .interaction(mouse::Interaction::ResizingHorizontally)
+            .on_enter(Message::ContextMenuDividerHovered(true))
+            .on_exit(Message::ContextMenuDividerHovered(false))
+            .on_press(Message::StartContextMenuResize {
+                initial_width: menu_width,
+                from_left_edge: flipped_left,
+            })
+            .on_right_press(Message::ResetContextMenuWidth);
+
+        let aligned_handle = container(resize_handle)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(if flipped_left {
+                iced::Alignment::Start
+            } else {
+                iced::Alignment::End
+            });
+
+        stack![card_body, aligned_handle].into()
+    } else {
+        card_body
+    };
+
     let card = opaque(
-        container(card_body)
+        container(card_content)
             .max_height(max_card_h)
             .padding(8)
             .clip(true)
@@ -6250,24 +6365,6 @@ fn compute_context_menu_origin(
     (x, y)
 }
 
-fn ctx_entry_item<'a>(
-    icon: Element<'a, Message>,
-    label: &'a str,
-    label_color: iced::Color,
-    msg: Message,
-    palette: ThemePalette,
-    close_sub_on_hover: bool,
-) -> Element<'a, Message> {
-    let item = ctx_item(icon, label, label_color, msg, palette);
-    if close_sub_on_hover {
-        mouse_area(item)
-            .on_enter(Message::ContextMenuSetSendToOpen(false))
-            .into()
-    } else {
-        item
-    }
-}
-
 fn ctx_entry_item_owned<'a>(
     icon: Element<'a, Message>,
     label: String,
@@ -6391,7 +6488,32 @@ fn ctx_item_owned<'a>(
 }
 
 const MAX_EXTRACT_SUBDIR_HINT_CHARS: usize = 22;
-const CONTEXT_MENU_MAX_WIDTH: f32 = 340.0;
+pub const CONTEXT_MENU_WIDTH_MIN: f32 = 185.0;
+pub const CONTEXT_MENU_WIDTH_MAX: f32 = 380.0;
+
+pub fn clamp_context_menu_width(width: f32, window_width: f32) -> f32 {
+    let max_w = if window_width.is_finite() && window_width > 0.0 {
+        (window_width - 48.0).clamp(CONTEXT_MENU_WIDTH_MIN, CONTEXT_MENU_WIDTH_MAX)
+    } else {
+        CONTEXT_MENU_WIDTH_MAX
+    };
+    let base = if width.is_finite() { width } else { 248.0 };
+    base.clamp(CONTEXT_MENU_WIDTH_MIN, max_w)
+}
+
+fn context_menu_max_label_chars(menu_width: f32) -> usize {
+    ((menu_width - 48.0).max(48.0) / 6.4).floor() as usize
+}
+
+fn ellipsize_menu_label(label: &str, max_chars: usize) -> String {
+    let clean = sanitize_single_line(label);
+    let chars: Vec<char> = clean.chars().collect();
+    if chars.len() <= max_chars || max_chars < 4 {
+        return clean;
+    }
+    let truncated: String = chars[..max_chars - 1].iter().collect();
+    format!("{}…", truncated.trim_end())
+}
 
 fn truncate_middle_hint(input: &str, max_chars: usize) -> String {
     let clean = sanitize_single_line(input);
@@ -6414,14 +6536,6 @@ fn format_extract_subdir_label(base_label: &str, folder_hint: &str) -> String {
     } else {
         format!("{base_label} ({clean_hint}/)")
     }
-}
-
-fn estimate_context_menu_width(base_width: f32, max_label_chars: usize) -> f32 {
-    if max_label_chars == 0 {
-        return base_width;
-    }
-    let estimated = (max_label_chars as f32 * 6.9 + 46.0).round();
-    estimated.clamp(base_width, CONTEXT_MENU_MAX_WIDTH)
 }
 
 fn perm_checkbox_box<'a>(active: bool, palette: ThemePalette) -> Element<'a, Message> {
@@ -6465,9 +6579,9 @@ fn ctx_divider<'a>(palette: ThemePalette) -> Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CONTEXT_MENU_MAX_WIDTH, RenameMenuAction, compute_context_menu_origin,
-        compute_submenu_origin, estimate_context_menu_width, format_extract_subdir_label,
-        rename_menu_action, truncate_middle_hint,
+        CONTEXT_MENU_WIDTH_MAX, CONTEXT_MENU_WIDTH_MIN, RenameMenuAction, clamp_context_menu_width,
+        compute_context_menu_origin, compute_submenu_origin, ellipsize_menu_label,
+        format_extract_subdir_label, rename_menu_action, truncate_middle_hint,
     };
     use iced::{Point, Size};
 
@@ -6535,7 +6649,19 @@ mod tests {
         let label = format_extract_subdir_label("Extrair em subpasta", long_name);
         assert_eq!(label, "Extrair em subpasta (vagnarok-fi…nux-x86_64/)");
 
-        let w = estimate_context_menu_width(288.0, label.chars().count());
-        assert!((288.0..=CONTEXT_MENU_MAX_WIDTH).contains(&w));
+        assert_eq!(
+            clamp_context_menu_width(120.0, 1280.0),
+            CONTEXT_MENU_WIDTH_MIN
+        );
+        assert_eq!(
+            clamp_context_menu_width(500.0, 1280.0),
+            CONTEXT_MENU_WIDTH_MAX
+        );
+        assert_eq!(clamp_context_menu_width(340.0, 320.0), 272.0);
+        assert_eq!(
+            ellipsize_menu_label("Recuperar acesso com chave de backup...", 20),
+            "Recuperar acesso co…"
+        );
+        assert_eq!(ellipsize_menu_label("Propriedades", 20), "Propriedades");
     }
 }
