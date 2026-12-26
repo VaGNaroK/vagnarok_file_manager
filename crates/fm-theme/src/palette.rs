@@ -1,4 +1,4 @@
-use fm_core::ThemePreset;
+use fm_core::{AccentColorPreset, DarkStylePreset, SurfaceTintPreset, ThemePreset};
 use iced::Color;
 
 /// Constantes de espaçamento e dimensões estruturais (base 4px/8px da Spec 02).
@@ -53,6 +53,112 @@ impl ThemePalette {
             ThemePreset::SilverMist => Self::silver_mist(),
             ThemePreset::ObsidianFlow => Self::obsidian_flow(),
         }
+    }
+
+    /// Resolve a paleta completa combinando tema, estilo escuro, cor de destaque e matiz de superfície.
+    pub fn resolve(
+        preset: ThemePreset,
+        dark_style: DarkStylePreset,
+        accent: AccentColorPreset,
+        tint: SurfaceTintPreset,
+    ) -> Self {
+        let mut palette = Self::from_preset(preset);
+        let is_dark = preset == ThemePreset::ObsidianFlow;
+
+        if is_dark {
+            match dark_style {
+                DarkStylePreset::Obsidian => {}
+                DarkStylePreset::Midnight => {
+                    palette.canvas = hex(0x0B1120);
+                    palette.header_bg = rgba(0x13, 0x1B, 0x2E, 0.94);
+                    palette.sidebar_bg = rgba(0x0D, 0x14, 0x24, 0.96);
+                    palette.surface_lowest = hex(0x131B2E);
+                    palette.surface_low = hex(0x182238);
+                    palette.surface_high = hex(0x22304C);
+                    palette.border = hex(0x253552);
+                    palette.border_strong = hex(0x3B4F73);
+                }
+                DarkStylePreset::Oled => {
+                    palette.canvas = hex(0x050608);
+                    palette.header_bg = rgba(0x0C, 0x0D, 0x10, 0.96);
+                    palette.sidebar_bg = rgba(0x08, 0x09, 0x0C, 0.98);
+                    palette.surface_lowest = hex(0x0E1014);
+                    palette.surface_low = hex(0x14171D);
+                    palette.surface_high = hex(0x1E222B);
+                    palette.border = hex(0x232732);
+                    palette.border_strong = hex(0x383E4E);
+                }
+            }
+        }
+
+        let (primary, hover, border_light) = match (accent, is_dark) {
+            (AccentColorPreset::Cobalt, false) => (hex(0x2563EB), hex(0x1D4ED8), hex(0x93C5FD)),
+            (AccentColorPreset::Cobalt, true) => (hex(0x3B82F6), hex(0x60A5FA), hex(0x60A5FA)),
+            (AccentColorPreset::Orange, false) => (hex(0xC2410C), hex(0x9A3412), hex(0xFDBA74)),
+            (AccentColorPreset::Orange, true) => (hex(0xEA580C), hex(0xF97316), hex(0xFB923C)),
+            (AccentColorPreset::Indigo, false) => (hex(0x4F46E5), hex(0x4338CA), hex(0xA5B4FC)),
+            (AccentColorPreset::Indigo, true) => (hex(0x6366F1), hex(0x818CF8), hex(0x818CF8)),
+            (AccentColorPreset::Purple, false) => (hex(0x7C3AED), hex(0x6D28D9), hex(0xC4B5FD)),
+            (AccentColorPreset::Purple, true) => (hex(0x8B5CF6), hex(0xA78BFA), hex(0xA78BFA)),
+            (AccentColorPreset::Magenta, false) => (hex(0xBE185D), hex(0x9D174D), hex(0xF9A8D4)),
+            (AccentColorPreset::Magenta, true) => (hex(0xDB2777), hex(0xEC4899), hex(0xF472B6)),
+            (AccentColorPreset::Crimson, false) => (hex(0xDC2626), hex(0xB91C1C), hex(0xFCA5A5)),
+            (AccentColorPreset::Crimson, true) => (hex(0xEF4444), hex(0xF87171), hex(0xF87171)),
+            (AccentColorPreset::Amber, false) => (hex(0xB45309), hex(0x92400E), hex(0xFCD34D)),
+            (AccentColorPreset::Amber, true) => (hex(0xD97706), hex(0xF59E0B), hex(0xFBBF24)),
+            (AccentColorPreset::Emerald, false) => (hex(0x047857), hex(0x065F46), hex(0x6EE7B7)),
+            (AccentColorPreset::Emerald, true) => (hex(0x059669), hex(0x10B981), hex(0x34D399)),
+            (AccentColorPreset::Teal, false) => (hex(0x0F766E), hex(0x115E59), hex(0x5EEAD4)),
+            (AccentColorPreset::Teal, true) => (hex(0x0D9488), hex(0x14B8A6), hex(0x2DD4BF)),
+            (AccentColorPreset::Slate, false) => (hex(0x475569), hex(0x334155), hex(0xCBD5E1)),
+            (AccentColorPreset::Slate, true) => (hex(0x64748B), hex(0x94A3B8), hex(0x94A3B8)),
+        };
+
+        palette.accent_primary = primary;
+        palette.accent_primary_hover = hover;
+        palette.accent_surface = Color {
+            a: if is_dark { 0.17 } else { 0.11 },
+            ..primary
+        };
+        palette.accent_border = if is_dark {
+            Color {
+                a: 0.45,
+                ..border_light
+            }
+        } else {
+            border_light
+        };
+
+        match tint {
+            SurfaceTintPreset::Default => {}
+            SurfaceTintPreset::Neutral => {
+                if is_dark {
+                    palette.header_bg = blend(palette.header_bg, hex(0x18181B), 0.55);
+                    palette.sidebar_bg = blend(palette.sidebar_bg, hex(0x121215), 0.55);
+                } else {
+                    palette.header_bg = blend(palette.header_bg, hex(0xF5F5F5), 0.45);
+                    palette.sidebar_bg = blend(palette.sidebar_bg, hex(0xECECEC), 0.45);
+                }
+            }
+            SurfaceTintPreset::AccentTint => {
+                let factor = if is_dark { 0.11 } else { 0.08 };
+                palette.header_bg = blend(palette.header_bg, primary, factor * 0.75);
+                palette.sidebar_bg = blend(palette.sidebar_bg, primary, factor);
+            }
+            SurfaceTintPreset::HighContrast => {
+                if is_dark {
+                    palette.border = blend(palette.border, hex(0xFFFFFF), 0.16);
+                    palette.border_strong = blend(palette.border_strong, hex(0xFFFFFF), 0.22);
+                    palette.sidebar_bg = blend(palette.sidebar_bg, hex(0x000000), 0.25);
+                } else {
+                    palette.border = blend(palette.border, hex(0x0F172A), 0.16);
+                    palette.border_strong = blend(palette.border_strong, hex(0x0F172A), 0.24);
+                    palette.sidebar_bg = blend(palette.sidebar_bg, hex(0xCBD5E1), 0.22);
+                }
+            }
+        }
+
+        palette
     }
 
     /// Preset claro fiel ao `code.html` e `screen.png`.
@@ -160,6 +266,32 @@ impl ThemePalette {
     }
 }
 
+/// Cor representativa da bolinha de seleção de destaque na aba Aparência.
+pub const fn accent_swatch_color(accent: AccentColorPreset) -> Color {
+    match accent {
+        AccentColorPreset::Cobalt => hex(0x2563EB),
+        AccentColorPreset::Orange => hex(0xC2410C),
+        AccentColorPreset::Indigo => hex(0x4F46E5),
+        AccentColorPreset::Purple => hex(0x7C3AED),
+        AccentColorPreset::Magenta => hex(0xBE185D),
+        AccentColorPreset::Crimson => hex(0xDC2626),
+        AccentColorPreset::Amber => hex(0xB45309),
+        AccentColorPreset::Emerald => hex(0x047857),
+        AccentColorPreset::Teal => hex(0x0F766E),
+        AccentColorPreset::Slate => hex(0x475569),
+    }
+}
+
+fn blend(base: Color, tint: Color, factor: f32) -> Color {
+    let f = factor.clamp(0.0, 1.0);
+    Color {
+        r: base.r + (tint.r - base.r) * f,
+        g: base.g + (tint.g - base.g) * f,
+        b: base.b + (tint.b - base.b) * f,
+        a: base.a,
+    }
+}
+
 const fn hex(rgb: u32) -> Color {
     let r = ((rgb >> 16) & 0xFF) as f32 / 255.0;
     let g = ((rgb >> 8) & 0xFF) as f32 / 255.0;
@@ -227,6 +359,31 @@ mod tests {
             assert!(contrast_ratio(dark.text_primary, surface) >= 10.0);
             assert!(contrast_ratio(dark.text_secondary, surface) >= 7.0);
             assert!(contrast_ratio(dark.text_muted, surface) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn resolved_palettes_preserve_wcag_aa_across_all_accents_and_dark_styles() {
+        for preset in [
+            ThemePreset::AetherLight,
+            ThemePreset::SilverMist,
+            ThemePreset::ObsidianFlow,
+        ] {
+            for dark_style in DarkStylePreset::ALL {
+                for accent in AccentColorPreset::ALL {
+                    for tint in SurfaceTintPreset::ALL {
+                        let p = ThemePalette::resolve(preset, dark_style, accent, tint);
+                        assert!(
+                            contrast_ratio(p.text_primary, p.canvas) >= 10.0,
+                            "text_primary contrast failed for {preset:?}/{dark_style:?}/{accent:?}/{tint:?}"
+                        );
+                        assert!(
+                            contrast_ratio(p.on_accent, p.accent_primary) >= 3.0,
+                            "on_accent contrast failed for {preset:?}/{dark_style:?}/{accent:?}/{tint:?}"
+                        );
+                    }
+                }
+            }
         }
     }
 }

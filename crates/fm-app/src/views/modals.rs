@@ -1,12 +1,14 @@
 use std::path::Path;
 
 use fm_core::{
-    ConflictPolicy, DIR_FILTER_SENTINEL, FileEntry, IconThemeMode, Language, OpenWithApp,
-    PermissionsMeta, SortDirection, SortField, Strings, ThemePreset, ViewMode,
-    WindowDecorationsMode, format_bytes, is_posix_executable, toggle_posix_executable_mode,
+    AccentColorPreset, ConflictPolicy, DIR_FILTER_SENTINEL, DarkStylePreset, FileEntry,
+    IconThemeMode, Language, ListDensity, OpenWithApp, PermissionsMeta, SortDirection, SortField,
+    Strings, SurfaceTintPreset, ThemePreset, UiFontPreset, ViewMode, WindowDecorationsMode,
+    format_bytes, is_posix_executable, toggle_posix_executable_mode,
 };
 use fm_theme::{
-    FONT_MONO, FONT_MONO_BOLD, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD, ThemePalette, styles,
+    FONT_MONO, FONT_MONO_BOLD, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD, ThemePalette,
+    accent_swatch_color, font_for_ui_preset, styles,
 };
 use iced::Alignment::Center;
 use iced::widget::{
@@ -3630,6 +3632,12 @@ pub fn preferences_modal<'a>(
                 Message::SelectPreferencesTab(PreferencesTab::General),
             ),
             modal_tab_button(
+                strings.prefs_tab_appearance,
+                app.prefs_tab == PreferencesTab::Appearance,
+                palette,
+                Message::SelectPreferencesTab(PreferencesTab::Appearance),
+            ),
+            modal_tab_button(
                 strings.about_tab,
                 app.prefs_tab == PreferencesTab::About,
                 palette,
@@ -3799,6 +3807,7 @@ pub fn preferences_modal<'a>(
         ]
         .spacing(10)
         .into(),
+        PreferencesTab::Appearance => appearance_tab_view(app, palette, strings),
         PreferencesTab::About => about_tab_view(app, palette, strings),
     };
 
@@ -3810,7 +3819,12 @@ pub fn preferences_modal<'a>(
     }))
     .height(Length::Shrink);
 
-    let max_prefs_h = (app.window_size.height - 64.0).clamp(320.0, 560.0);
+    let max_prefs_h = (app.window_size.height - 64.0).clamp(360.0, 660.0);
+    let prefs_w = if app.prefs_tab == PreferencesTab::Appearance {
+        600.0
+    } else {
+        540.0
+    };
     let card = container(
         column![
             row![
@@ -3833,7 +3847,7 @@ pub fn preferences_modal<'a>(
             scrollable_body,
         ]
         .spacing(12)
-        .width(Length::Fixed(520.0)),
+        .width(Length::Fixed(prefs_w)),
     )
     .max_height(max_prefs_h)
     .padding(20)
@@ -3897,6 +3911,701 @@ fn modal_tab_button<'a>(
         }
     })
     .on_press(msg)
+    .into()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NamedOption<T: Clone + PartialEq> {
+    value: T,
+    label: String,
+}
+
+impl<T: Clone + PartialEq> std::fmt::Display for NamedOption<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.label)
+    }
+}
+
+fn accent_display_name(accent: AccentColorPreset) -> &'static str {
+    match accent {
+        AccentColorPreset::Cobalt => "Azul Cobalto",
+        AccentColorPreset::Orange => "Laranja",
+        AccentColorPreset::Indigo => "Índigo",
+        AccentColorPreset::Purple => "Roxo",
+        AccentColorPreset::Magenta => "Magenta",
+        AccentColorPreset::Crimson => "Vermelho",
+        AccentColorPreset::Amber => "Âmbar",
+        AccentColorPreset::Emerald => "Esmeralda",
+        AccentColorPreset::Teal => "Petróleo",
+        AccentColorPreset::Slate => "Grafite",
+    }
+}
+
+fn dark_style_label(style: DarkStylePreset) -> &'static str {
+    match style {
+        DarkStylePreset::Obsidian => "Obsidian (Padrão)",
+        DarkStylePreset::Midnight => "Meia-Noite",
+        DarkStylePreset::Oled => "OLED (Preto puro)",
+    }
+}
+
+fn surface_tint_label(tint: SurfaceTintPreset) -> &'static str {
+    match tint {
+        SurfaceTintPreset::Default => "Padrão",
+        SurfaceTintPreset::Neutral => "Neutro",
+        SurfaceTintPreset::AccentTint => "Tinta do destaque",
+        SurfaceTintPreset::HighContrast => "Contraste reforçado",
+    }
+}
+
+fn ui_font_label(font: UiFontPreset) -> &'static str {
+    match font {
+        UiFontPreset::Inter => "Padrão (Inter)",
+        UiFontPreset::SystemSans => "Sistema",
+        UiFontPreset::JetBrainsMono => "JetBrains Mono",
+    }
+}
+
+fn list_density_label(density: ListDensity) -> &'static str {
+    match density {
+        ListDensity::Compact => "Compacta",
+        ListDensity::Standard => "Padrão",
+        ListDensity::Comfortable => "Confortável",
+    }
+}
+
+fn theme_preview_card<'a>(
+    label: &'a str,
+    active: bool,
+    bg_left: Color,
+    bg_right: Color,
+    accent: Color,
+    palette: ThemePalette,
+    msg: Message,
+) -> Element<'a, Message> {
+    let preview_box = container(
+        row![
+            container(
+                column![
+                    container(Space::new().width(16).height(3)).style(move |_| {
+                        styles::panel_surface(
+                            Color { a: 0.45, ..accent },
+                            Color::TRANSPARENT,
+                            9999.0,
+                        )
+                    }),
+                    container(Space::new().width(12).height(3)).style(move |_| {
+                        styles::panel_surface(
+                            Color::from_rgba(0.5, 0.5, 0.5, 0.35),
+                            Color::TRANSPARENT,
+                            9999.0,
+                        )
+                    }),
+                ]
+                .spacing(4),
+            )
+            .width(Length::Fixed(28.0))
+            .height(Length::Fill)
+            .padding(6)
+            .style(move |_| styles::panel_surface(bg_left, Color::TRANSPARENT, 0.0)),
+            container(
+                column![
+                    container(Space::new().width(36).height(4)).style(move |_| {
+                        styles::panel_surface(
+                            Color::from_rgba(0.5, 0.5, 0.5, 0.4),
+                            Color::TRANSPARENT,
+                            9999.0,
+                        )
+                    }),
+                    container(Space::new().width(24).height(3)).style(move |_| {
+                        styles::panel_surface(
+                            Color::from_rgba(0.5, 0.5, 0.5, 0.25),
+                            Color::TRANSPARENT,
+                            9999.0,
+                        )
+                    }),
+                    space::vertical(),
+                    row![
+                        space::horizontal(),
+                        container(Space::new().width(14).height(6)).style(move |_| {
+                            styles::panel_surface(accent, Color::TRANSPARENT, 9999.0)
+                        }),
+                    ],
+                ]
+                .spacing(4),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(6)
+            .style(move |_| styles::panel_surface(bg_right, Color::TRANSPARENT, 0.0)),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fixed(52.0)),
+    )
+    .width(Length::Fill)
+    .clip(true)
+    .style(move |_| styles::panel_surface(bg_right, palette.border, 6.0));
+
+    button(
+        column![
+            preview_box,
+            text(label)
+                .size(11.5)
+                .font(if active { FONT_UI_SEMIBOLD } else { FONT_UI })
+                .color(if active {
+                    palette.text_primary
+                } else {
+                    palette.text_secondary
+                })
+                .align_x(Center),
+        ]
+        .spacing(6)
+        .width(Length::Fill)
+        .align_x(Center),
+    )
+    .width(Length::Fill)
+    .padding(6)
+    .style(move |_, status| {
+        let border_color = if active {
+            palette.accent_primary
+        } else if matches!(status, button::Status::Hovered) {
+            palette.border_strong
+        } else {
+            palette.border
+        };
+        button::Style {
+            background: Some(Background::Color(palette.surface_lowest)),
+            text_color: palette.text_primary,
+            border: Border {
+                color: border_color,
+                width: if active { 2.0 } else { 1.0 },
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .on_press(msg)
+    .into()
+}
+
+/// Renderiza a aba Aparência em Preferências com temas, cores de destaque, fonte, escala, densidade e imagem de fundo.
+fn appearance_tab_view<'a>(
+    app: &'a App,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    let overrides = app.config.appearance_overrides_count();
+    let reset_label = if overrides > 0 {
+        format!("{} ({overrides})", strings.appearance_reset_page)
+    } else {
+        strings.appearance_reset_page.to_owned()
+    };
+    let mut reset_page_btn = button(
+        row![
+            icon_rotate_ccw().size(12).color(if overrides > 0 {
+                palette.accent_primary
+            } else {
+                palette.text_muted
+            }),
+            text(reset_label).size(11.5).color(if overrides > 0 {
+                palette.text_primary
+            } else {
+                palette.text_muted
+            }),
+        ]
+        .spacing(5)
+        .align_y(Center),
+    )
+    .padding([4, 10])
+    .style(styles::ghost_button(palette, 8.0));
+    if overrides > 0 {
+        reset_page_btn = reset_page_btn.on_press(Message::ResetAppearance);
+    }
+
+    let theme_cards = row![
+        theme_preview_card(
+            "Claro",
+            app.config.theme_customized && app.config.theme == ThemePreset::AetherLight,
+            Color::from_rgb8(244, 246, 251),
+            Color::from_rgb8(255, 255, 255),
+            palette.accent_primary,
+            palette,
+            Message::SetTheme(ThemePreset::AetherLight),
+        ),
+        theme_preview_card(
+            "Cinza Claro",
+            app.config.theme_customized && app.config.theme == ThemePreset::SilverMist,
+            Color::from_rgb8(220, 224, 230),
+            Color::from_rgb8(243, 244, 246),
+            palette.accent_primary,
+            palette,
+            Message::SetTheme(ThemePreset::SilverMist),
+        ),
+        theme_preview_card(
+            "Escuro",
+            app.config.theme_customized && app.config.theme == ThemePreset::ObsidianFlow,
+            Color::from_rgb8(17, 19, 25),
+            Color::from_rgb8(28, 31, 38),
+            palette.accent_primary,
+            palette,
+            Message::SetTheme(ThemePreset::ObsidianFlow),
+        ),
+        theme_preview_card(
+            strings.follow_system,
+            !app.config.theme_customized,
+            Color::from_rgb8(244, 246, 251),
+            Color::from_rgb8(20, 22, 29),
+            palette.accent_primary,
+            palette,
+            Message::UseSystemTheme,
+        ),
+    ]
+    .spacing(8)
+    .width(Length::Fill);
+
+    let dark_style_opts: Vec<NamedOption<DarkStylePreset>> = DarkStylePreset::ALL
+        .into_iter()
+        .map(|v| NamedOption {
+            value: v,
+            label: dark_style_label(v).to_owned(),
+        })
+        .collect();
+    let dark_style_selected = NamedOption {
+        value: app.config.dark_style,
+        label: dark_style_label(app.config.dark_style).to_owned(),
+    };
+    let dark_style_picker = pick_list(dark_style_opts, Some(dark_style_selected), |opt| {
+        Message::SetDarkStyle(opt.value)
+    })
+    .text_size(12)
+    .padding([5, 10])
+    .width(Length::Fixed(180.0))
+    .style(styles::pick_list_style(palette))
+    .menu_style(styles::dropdown_menu_style(palette));
+
+    let mut swatch_row = row![].spacing(8).align_y(Center);
+    for accent in AccentColorPreset::ALL {
+        let swatch = accent_swatch_color(accent);
+        let active = app.config.accent_color == accent;
+        let dot = button(Space::new().width(18).height(18))
+            .padding(2)
+            .style(move |_, status| {
+                let border_color = if active {
+                    palette.text_primary
+                } else if matches!(status, button::Status::Hovered) {
+                    palette.border_strong
+                } else {
+                    Color::TRANSPARENT
+                };
+                button::Style {
+                    background: Some(Background::Color(swatch)),
+                    border: Border {
+                        color: border_color,
+                        width: if active { 2.0 } else { 1.0 },
+                        radius: 9999.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(Message::SetAccentColor(accent));
+        swatch_row = swatch_row.push(with_tooltip(
+            dot,
+            accent_display_name(accent),
+            tooltip::Position::Bottom,
+            palette,
+        ));
+    }
+
+    let tint_opts: Vec<NamedOption<SurfaceTintPreset>> = SurfaceTintPreset::ALL
+        .into_iter()
+        .map(|v| NamedOption {
+            value: v,
+            label: surface_tint_label(v).to_owned(),
+        })
+        .collect();
+    let tint_selected = NamedOption {
+        value: app.config.surface_tint,
+        label: surface_tint_label(app.config.surface_tint).to_owned(),
+    };
+    let tint_picker = pick_list(tint_opts, Some(tint_selected), |opt| {
+        Message::SetSurfaceTint(opt.value)
+    })
+    .text_size(12)
+    .padding([5, 10])
+    .width(Length::Fixed(180.0))
+    .style(styles::pick_list_style(palette))
+    .menu_style(styles::dropdown_menu_style(palette));
+
+    let selected_img_ready = app
+        .current_tab()
+        .and_then(|t| t.selection.single_selected(&t.visible_entries))
+        .is_some_and(|e| {
+            !e.kind.is_dir_like() && fm_preview::is_image_extension(e.extension.as_deref())
+        });
+    let wallpaper_label = app
+        .config
+        .canvas_wallpaper_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| strings.appearance_none.to_owned());
+
+    let mut wallpaper_actions = row![
+        text_input("/caminho/para/imagem.png", &app.canvas_wallpaper_draft)
+            .on_input(Message::CanvasWallpaperDraftChanged)
+            .on_submit(Message::ApplyCanvasWallpaper(None))
+            .size(11.5)
+            .padding([5, 8])
+            .width(Length::Fill)
+            .style(styles::search_input_style(palette)),
+        button(text(strings.confirm).size(11.5).font(FONT_UI_SEMIBOLD))
+            .padding([5, 10])
+            .style(styles::pill_secondary_button(palette))
+            .on_press(Message::ApplyCanvasWallpaper(None)),
+    ]
+    .spacing(6)
+    .align_y(Center);
+
+    if selected_img_ready {
+        wallpaper_actions = wallpaper_actions.push(
+            button(text(strings.appearance_bg_use_selected).size(11.5))
+                .padding([5, 10])
+                .style(styles::pill_secondary_button(palette))
+                .on_press(Message::UseSelectedImageAsWallpaper),
+        );
+    }
+    if app.config.canvas_wallpaper_path.is_some() {
+        wallpaper_actions = wallpaper_actions.push(
+            button(
+                text(strings.appearance_bg_remove)
+                    .size(11.5)
+                    .color(palette.status_error),
+            )
+            .padding([5, 10])
+            .style(styles::pill_secondary_button(palette))
+            .on_press(Message::ClearCanvasWallpaper),
+        );
+    }
+
+    let mut wallpaper_block = column![
+        row![
+            column![
+                text(strings.appearance_bg_image)
+                    .size(12.5)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_primary),
+                text(strings.appearance_bg_image_desc)
+                    .size(11)
+                    .color(palette.text_muted),
+            ]
+            .spacing(2),
+            space::horizontal(),
+            text(wallpaper_label)
+                .size(11.5)
+                .font(FONT_MONO)
+                .color(palette.text_secondary),
+        ]
+        .align_y(Center),
+        wallpaper_actions,
+    ]
+    .spacing(8);
+
+    if app.config.canvas_wallpaper_path.is_some() {
+        let scrim_pct = (app.config.canvas_wallpaper_scrim * 100.0).round() as u32;
+        wallpaper_block = wallpaper_block.push(
+            row![
+                text(strings.appearance_bg_opacity)
+                    .size(11.5)
+                    .color(palette.text_secondary),
+                slider(
+                    0.55_f32..=0.96_f32,
+                    app.config.canvas_wallpaper_scrim,
+                    Message::SetCanvasWallpaperScrim,
+                )
+                .step(0.02_f32)
+                .width(Length::Fill)
+                .style(styles::themed_slider_style(palette)),
+                text(format!("{scrim_pct}%"))
+                    .size(11)
+                    .font(FONT_MONO)
+                    .color(palette.text_muted),
+            ]
+            .spacing(10)
+            .align_y(Center),
+        );
+    }
+
+    let icon_opts = vec![
+        NamedOption {
+            value: IconThemeMode::Bundled,
+            label: "Vagnarok (Padrão)".to_owned(),
+        },
+        NamedOption {
+            value: IconThemeMode::HostSystem,
+            label: strings.follow_system.to_owned(),
+        },
+    ];
+    let icon_selected = NamedOption {
+        value: app.config.icon_theme_mode,
+        label: match app.config.icon_theme_mode {
+            IconThemeMode::Bundled => "Vagnarok (Padrão)".to_owned(),
+            IconThemeMode::HostSystem => strings.follow_system.to_owned(),
+        },
+    };
+    let icon_picker = pick_list(icon_opts, Some(icon_selected), |opt| {
+        Message::SetIconThemeMode(opt.value)
+    })
+    .text_size(12)
+    .padding([5, 10])
+    .width(Length::Fixed(180.0))
+    .style(styles::pick_list_style(palette))
+    .menu_style(styles::dropdown_menu_style(palette));
+
+    let font_opts: Vec<NamedOption<UiFontPreset>> = UiFontPreset::ALL
+        .into_iter()
+        .map(|v| NamedOption {
+            value: v,
+            label: ui_font_label(v).to_owned(),
+        })
+        .collect();
+    let font_selected = NamedOption {
+        value: app.config.ui_font,
+        label: ui_font_label(app.config.ui_font).to_owned(),
+    };
+    let font_picker = pick_list(font_opts, Some(font_selected), |opt| {
+        Message::SetUiFont(opt.value)
+    })
+    .text_size(12)
+    .padding([5, 10])
+    .width(Length::Fixed(180.0))
+    .style(styles::pick_list_style(palette))
+    .menu_style(styles::dropdown_menu_style(palette));
+
+    let scale_values: [u32; 5] = [90, 100, 110, 120, 130];
+    let scale_opts: Vec<NamedOption<u32>> = scale_values
+        .into_iter()
+        .map(|pct| NamedOption {
+            value: pct,
+            label: format!("{pct}%"),
+        })
+        .collect();
+    let cur_scale_pct = ((app.config.ui_scale * 100.0).round() as u32).clamp(90, 130);
+    let nearest_pct = scale_values
+        .into_iter()
+        .min_by_key(|&p| p.abs_diff(cur_scale_pct))
+        .unwrap_or(100);
+    let scale_selected = NamedOption {
+        value: nearest_pct,
+        label: format!("{nearest_pct}%"),
+    };
+    let scale_picker = pick_list(scale_opts, Some(scale_selected), |opt| {
+        Message::SetUiScale(opt.value as f32 / 100.0)
+    })
+    .text_size(12)
+    .padding([5, 10])
+    .width(Length::Fixed(180.0))
+    .style(styles::pick_list_style(palette))
+    .menu_style(styles::dropdown_menu_style(palette));
+
+    let density_opts: Vec<NamedOption<ListDensity>> = ListDensity::ALL
+        .into_iter()
+        .map(|v| NamedOption {
+            value: v,
+            label: list_density_label(v).to_owned(),
+        })
+        .collect();
+    let density_selected = NamedOption {
+        value: app.config.list_density,
+        label: list_density_label(app.config.list_density).to_owned(),
+    };
+    let density_picker = pick_list(density_opts, Some(density_selected), |opt| {
+        Message::SetListDensity(opt.value)
+    })
+    .text_size(12)
+    .padding([5, 10])
+    .width(Length::Fixed(180.0))
+    .style(styles::pick_list_style(palette))
+    .menu_style(styles::dropdown_menu_style(palette));
+
+    let has_custom_layout = app.config.has_custom_layout();
+    let mut reset_layout_btn = button(text(strings.appearance_reset_layout).size(12).color(
+        if has_custom_layout {
+            palette.text_primary
+        } else {
+            palette.text_muted
+        },
+    ))
+    .padding([5, 12])
+    .style(styles::pill_secondary_button(palette));
+    if has_custom_layout {
+        reset_layout_btn = reset_layout_btn.on_press(Message::ResetLayout);
+    }
+
+    let section_divider = || {
+        container(Space::new().width(Length::Fill).height(1)).style(styles::divider_line(palette))
+    };
+
+    let theme_card = container(
+        column![
+            text(strings.theme_label)
+                .size(12.5)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.text_primary),
+            theme_cards,
+            row![
+                column![
+                    text(strings.appearance_dark_style)
+                        .size(12.5)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_primary),
+                    text(strings.appearance_dark_style_desc)
+                        .size(11)
+                        .color(palette.text_muted),
+                ]
+                .spacing(2),
+                space::horizontal(),
+                dark_style_picker,
+            ]
+            .align_y(Center),
+            section_divider(),
+            row![
+                column![
+                    text(strings.appearance_accent_color)
+                        .size(12.5)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_primary),
+                    text(strings.appearance_accent_desc)
+                        .size(11)
+                        .color(palette.text_muted),
+                ]
+                .spacing(2),
+                space::horizontal(),
+                text(accent_display_name(app.config.accent_color))
+                    .size(11.5)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.accent_primary),
+            ]
+            .align_y(Center),
+            swatch_row,
+            section_divider(),
+            row![
+                column![
+                    text(strings.appearance_surface_tint)
+                        .size(12.5)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_primary),
+                    text(strings.appearance_surface_tint_desc)
+                        .size(11)
+                        .color(palette.text_muted),
+                ]
+                .spacing(2),
+                space::horizontal(),
+                tint_picker,
+            ]
+            .align_y(Center),
+            section_divider(),
+            wallpaper_block,
+            section_divider(),
+            row![
+                column![
+                    text(strings.appearance_icons_title)
+                        .size(12.5)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_primary),
+                    text(strings.appearance_icons_desc)
+                        .size(11)
+                        .color(palette.text_muted),
+                ]
+                .spacing(2),
+                space::horizontal(),
+                icon_picker,
+            ]
+            .align_y(Center),
+        ]
+        .spacing(10),
+    )
+    .width(Length::Fill)
+    .padding(14)
+    .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0));
+
+    let preview_font = font_for_ui_preset(app.config.ui_font);
+    let font_card = container(
+        column![
+            row![
+                column![
+                    text(strings.appearance_font_title)
+                        .size(12.5)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_primary),
+                    text("Vagnarok File Manager Aa 123")
+                        .size(11.5)
+                        .font(preview_font)
+                        .color(palette.text_secondary),
+                ]
+                .spacing(2),
+                space::horizontal(),
+                font_picker,
+            ]
+            .align_y(Center),
+            section_divider(),
+            row![
+                text(strings.appearance_ui_scale)
+                    .size(12.5)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_primary),
+                space::horizontal(),
+                scale_picker,
+            ]
+            .align_y(Center),
+            section_divider(),
+            row![
+                text(strings.appearance_list_density)
+                    .size(12.5)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_primary),
+                space::horizontal(),
+                density_picker,
+            ]
+            .align_y(Center),
+            section_divider(),
+            row![
+                text(strings.appearance_layout_title)
+                    .size(12.5)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.text_primary),
+                space::horizontal(),
+                reset_layout_btn,
+            ]
+            .align_y(Center),
+        ]
+        .spacing(10),
+    )
+    .width(Length::Fill)
+    .padding(14)
+    .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0));
+
+    column![
+        row![
+            text(strings.prefs_tab_appearance)
+                .size(14)
+                .font(FONT_UI_BOLD)
+                .color(palette.text_primary),
+            space::horizontal(),
+            reset_page_btn,
+        ]
+        .align_y(Center),
+        text(strings.appearance_section_theme)
+            .size(11.5)
+            .font(FONT_UI_SEMIBOLD)
+            .color(palette.text_muted),
+        theme_card,
+        text(strings.appearance_section_font)
+            .size(11.5)
+            .font(FONT_UI_SEMIBOLD)
+            .color(palette.text_muted),
+        font_card,
+    ]
+    .spacing(10)
     .into()
 }
 

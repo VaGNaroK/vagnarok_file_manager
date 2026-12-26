@@ -46,6 +46,10 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 ## [Não lançado]
 
 ### Adicionado
+- **Nova aba de personalização **Aparência** em Preferências (temas, cores de destaque, matiz, imagem de fundo, fonte, escala e densidade)**:
+  - Nova aba dedicada **Aparência** em **Preferências** com contador e botão **`Redefinir esta página (N)`**, cartões mini-preview de **Tema** (*Claro*, *Cinza Claro*, *Escuro* e *Sistema*), seletor de **Estilo escuro** (*Obsidian*, *Meia-Noite* e *OLED*), **10 Cores de destaque** clicáveis com validação WCAG AA em `fm-theme::ThemePalette::resolve`, **Matiz do plano de fundo** (*Padrão*, *Neutro*, *Tinta do destaque*, *Contraste reforçado*) e seletor de **Ícones de arquivos**.
+  - **Imagem de plano de fundo no canvas** carregada de forma 100% assíncrona via `fm-preview::generate_thumbnail` (sem bloquear a thread de UI, com compartilhamento permissivo no Windows) + slider de **Opacidade do véu** (`55%`–`96%`) e botão **Usar imagem selecionada**.
+  - **Fonte** (*Inter*, *Sistema*, *JetBrains Mono* com prévia ao vivo), **Escala da interface** vetorial (`90%`–`130%` via `scale_factor` nativo do Iced 0.14), **Densidade da lista** (*Compacta*, *Padrão*, *Confortável* integrada à virtualização) e botão **Redefinir layout**, tudo persistido retrocompatível em `config.toml` e traduzido nos 6 idiomas `.ftl`.
 - **Mini janela (popover) de Ordenação e restauração do botão de ícones do sistema na barra de ações**:
   - Substituídos os dois botões separados (`Ordenar: ...` e `↑/↓`) por um botão compacto (`↑↓ ↑/↓`) que abre o popover **Ordenar por** com alternador segmentado de direção (`↑` / `↓`) e grade em 2 colunas de critérios (**Nome**, **Modificado**, **Tipo**, **Tamanho**, **Criado em** e **Permissões** — novos `SortField::Created` e `SortField::Permissions` em `fm-core`), traduzido nos 6 idiomas `.ftl`.
   - Adicionada rolagem horizontal com a roda do mouse (`BreadcrumbScrolled`) na barra de caminho das pastas (`unified_breadcrumb`) para navegar caminhos longos em janelas menores.

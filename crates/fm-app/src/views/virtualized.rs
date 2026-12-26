@@ -2,8 +2,11 @@ use std::ops::Range;
 
 use fm_core::{FileEntry, Strings};
 
+#[cfg(test)]
 pub const DETAIL_ROW_HEIGHT: f32 = 34.0;
+#[cfg(test)]
 pub const DETAIL_ROW_SPACING: f32 = 4.0;
+#[cfg(test)]
 pub const DETAIL_ROW_STEP: f32 = DETAIL_ROW_HEIGHT + DETAIL_ROW_SPACING;
 pub const DETAIL_LIST_SIDE_PADDING: f32 = 8.0;
 
@@ -395,13 +398,33 @@ pub fn grid_marquee_hits(
 }
 
 /// Retorna os índices das entradas em modo Lista/Colunas que intersectam `rect` em coordenadas do conteúdo.
+#[cfg(test)]
 pub fn list_marquee_hits(
     total_entries: usize,
     viewport_width: f32,
     side_padding: f32,
     rect: ContentRect,
 ) -> Vec<usize> {
-    if total_entries == 0 || viewport_width <= 0.0 {
+    list_marquee_hits_with_row(
+        total_entries,
+        viewport_width,
+        side_padding,
+        rect,
+        DETAIL_ROW_HEIGHT,
+        DETAIL_ROW_STEP,
+    )
+}
+
+/// Variante parametrizada de `list_marquee_hits` para respeitar a densidade de linhas configurada.
+pub fn list_marquee_hits_with_row(
+    total_entries: usize,
+    viewport_width: f32,
+    side_padding: f32,
+    rect: ContentRect,
+    row_height: f32,
+    row_step: f32,
+) -> Vec<usize> {
+    if total_entries == 0 || viewport_width <= 0.0 || row_step <= 0.0 {
         return Vec::new();
     }
     let x0 = side_padding;
@@ -409,12 +432,12 @@ pub fn list_marquee_hits(
     if rect.max_x < x0 || rect.min_x > x1 || rect.max_y < 0.0 {
         return Vec::new();
     }
-    let start = ((rect.min_y - DETAIL_ROW_HEIGHT).max(0.0) / DETAIL_ROW_STEP).floor() as usize;
-    let end = ((rect.max_y.max(0.0)) / DETAIL_ROW_STEP).floor() as usize;
+    let start = ((rect.min_y - row_height).max(0.0) / row_step).floor() as usize;
+    let end = ((rect.max_y.max(0.0)) / row_step).floor() as usize;
     let mut hits = Vec::new();
     for idx in start..=end.min(total_entries - 1) {
-        let y0 = idx as f32 * DETAIL_ROW_STEP;
-        let y1 = y0 + DETAIL_ROW_HEIGHT;
+        let y0 = idx as f32 * row_step;
+        let y1 = y0 + row_height;
         if rect.intersects(x0, y0, x1, y1) {
             hits.push(idx);
         }

@@ -106,6 +106,14 @@ mod tests {
             sidebar_width: Some(312.0),
             inspector_width: Some(340.0),
             context_menu_width: Some(264.0),
+            dark_style: fm_core::DarkStylePreset::Oled,
+            accent_color: fm_core::AccentColorPreset::Orange,
+            surface_tint: fm_core::SurfaceTintPreset::AccentTint,
+            ui_font: fm_core::UiFontPreset::JetBrainsMono,
+            ui_scale: 1.1,
+            list_density: fm_core::ListDensity::Compact,
+            canvas_wallpaper_path: Some(PathBuf::from("/tmp/bg.png")),
+            canvas_wallpaper_scrim: 0.78,
             window_decorations: WindowDecorationsMode::IntegratedCsd,
             default_view_mode: ViewMode::DetailTable,
             grid_group_folders: false,
@@ -145,6 +153,17 @@ mod tests {
         assert_eq!(loaded.sidebar_width, Some(312.0));
         assert_eq!(loaded.inspector_width, Some(340.0));
         assert_eq!(loaded.context_menu_width, Some(264.0));
+        assert_eq!(loaded.dark_style, fm_core::DarkStylePreset::Oled);
+        assert_eq!(loaded.accent_color, fm_core::AccentColorPreset::Orange);
+        assert_eq!(loaded.surface_tint, fm_core::SurfaceTintPreset::AccentTint);
+        assert_eq!(loaded.ui_font, fm_core::UiFontPreset::JetBrainsMono);
+        assert!((loaded.ui_scale - 1.1).abs() < 0.001);
+        assert_eq!(loaded.list_density, fm_core::ListDensity::Compact);
+        assert_eq!(
+            loaded.canvas_wallpaper_path,
+            Some(PathBuf::from("/tmp/bg.png"))
+        );
+        assert!((loaded.canvas_wallpaper_scrim - 0.78).abs() < 0.001);
         assert_eq!(
             loaded.window_decorations,
             WindowDecorationsMode::IntegratedCsd
@@ -182,6 +201,14 @@ favorites = []
         assert_eq!(parsed.sidebar_width, None);
         assert_eq!(parsed.inspector_width, None);
         assert_eq!(parsed.context_menu_width, None);
+        assert_eq!(parsed.dark_style, fm_core::DarkStylePreset::Obsidian);
+        assert_eq!(parsed.accent_color, fm_core::AccentColorPreset::Cobalt);
+        assert_eq!(parsed.surface_tint, fm_core::SurfaceTintPreset::Default);
+        assert_eq!(parsed.ui_font, fm_core::UiFontPreset::Inter);
+        assert!((parsed.ui_scale - 1.0).abs() < 0.001);
+        assert_eq!(parsed.list_density, fm_core::ListDensity::Standard);
+        assert_eq!(parsed.canvas_wallpaper_path, None);
+        assert!((parsed.canvas_wallpaper_scrim - 0.84).abs() < 0.001);
         assert!(parsed.grid_group_folders);
         assert!(!parsed.grid_center_items);
         assert!(parsed.dirs_first);

@@ -35,6 +35,7 @@ fn main() -> iced::Result {
     let mut app_builder = iced::daemon(app::App::boot, app::App::update, app::App::view)
         .title(app::App::title)
         .theme(app::App::iced_theme)
+        .scale_factor(app::App::scale_factor)
         .subscription(app::App::subscription)
         .default_font(fm_theme::FONT_UI)
         .font(lucide_icons::LUCIDE_FONT_BYTES);

@@ -728,6 +728,29 @@ pub struct Strings {
     pub sort_popover_title: &'static str,
     pub sort_folders_first: &'static str,
     pub sort_folders_mixed: &'static str,
+    pub prefs_tab_appearance: &'static str,
+    pub appearance_reset_page: &'static str,
+    pub appearance_section_theme: &'static str,
+    pub appearance_section_font: &'static str,
+    pub appearance_dark_style: &'static str,
+    pub appearance_dark_style_desc: &'static str,
+    pub appearance_accent_color: &'static str,
+    pub appearance_accent_desc: &'static str,
+    pub appearance_surface_tint: &'static str,
+    pub appearance_surface_tint_desc: &'static str,
+    pub appearance_bg_image: &'static str,
+    pub appearance_bg_image_desc: &'static str,
+    pub appearance_bg_opacity: &'static str,
+    pub appearance_bg_use_selected: &'static str,
+    pub appearance_bg_remove: &'static str,
+    pub appearance_icons_title: &'static str,
+    pub appearance_icons_desc: &'static str,
+    pub appearance_font_title: &'static str,
+    pub appearance_ui_scale: &'static str,
+    pub appearance_list_density: &'static str,
+    pub appearance_layout_title: &'static str,
+    pub appearance_reset_layout: &'static str,
+    pub appearance_none: &'static str,
     pub tip_view_options: &'static str,
     pub tip_refresh: &'static str,
     pub theme_silver_mist: &'static str,
@@ -1659,6 +1682,29 @@ impl Strings {
         let sort_popover_title = resolve("sort-popover-title");
         let sort_folders_first = resolve("sort-folders-first");
         let sort_folders_mixed = resolve("sort-folders-mixed");
+        let prefs_tab_appearance = resolve("prefs-tab-appearance");
+        let appearance_reset_page = resolve("appearance-reset-page");
+        let appearance_section_theme = resolve("appearance-section-theme");
+        let appearance_section_font = resolve("appearance-section-font");
+        let appearance_dark_style = resolve("appearance-dark-style");
+        let appearance_dark_style_desc = resolve("appearance-dark-style-desc");
+        let appearance_accent_color = resolve("appearance-accent-color");
+        let appearance_accent_desc = resolve("appearance-accent-desc");
+        let appearance_surface_tint = resolve("appearance-surface-tint");
+        let appearance_surface_tint_desc = resolve("appearance-surface-tint-desc");
+        let appearance_bg_image = resolve("appearance-bg-image");
+        let appearance_bg_image_desc = resolve("appearance-bg-image-desc");
+        let appearance_bg_opacity = resolve("appearance-bg-opacity");
+        let appearance_bg_use_selected = resolve("appearance-bg-use-selected");
+        let appearance_bg_remove = resolve("appearance-bg-remove");
+        let appearance_icons_title = resolve("appearance-icons-title");
+        let appearance_icons_desc = resolve("appearance-icons-desc");
+        let appearance_font_title = resolve("appearance-font-title");
+        let appearance_ui_scale = resolve("appearance-ui-scale");
+        let appearance_list_density = resolve("appearance-list-density");
+        let appearance_layout_title = resolve("appearance-layout-title");
+        let appearance_reset_layout = resolve("appearance-reset-layout");
+        let appearance_none = resolve("appearance-none");
         let tip_view_options = resolve("tip-view-options");
         let tip_refresh = resolve("tip-refresh");
         let theme_silver_mist = resolve("theme-silver-mist");
@@ -2359,6 +2405,29 @@ impl Strings {
             sort_popover_title,
             sort_folders_first,
             sort_folders_mixed,
+            prefs_tab_appearance,
+            appearance_reset_page,
+            appearance_section_theme,
+            appearance_section_font,
+            appearance_dark_style,
+            appearance_dark_style_desc,
+            appearance_accent_color,
+            appearance_accent_desc,
+            appearance_surface_tint,
+            appearance_surface_tint_desc,
+            appearance_bg_image,
+            appearance_bg_image_desc,
+            appearance_bg_opacity,
+            appearance_bg_use_selected,
+            appearance_bg_remove,
+            appearance_icons_title,
+            appearance_icons_desc,
+            appearance_font_title,
+            appearance_ui_scale,
+            appearance_list_density,
+            appearance_layout_title,
+            appearance_reset_layout,
+            appearance_none,
             tip_view_options,
             tip_refresh,
             theme_silver_mist,

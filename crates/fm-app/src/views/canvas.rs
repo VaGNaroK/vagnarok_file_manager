@@ -34,8 +34,8 @@ use crate::app::{
 use crate::disk_analyzer::DiskAnalyzerMsg;
 use crate::views::modals::format_transfer_summary;
 use crate::views::virtualized::{
-    ContentRect, DETAIL_LIST_SIDE_PADDING, DETAIL_ROW_HEIGHT, DETAIL_ROW_STEP, GRID_BAND_SPACING,
-    GRID_GAP, GridBand, build_tab_grid_bands, clamp_grid_card_width, clamp_scroll_y,
+    ContentRect, DETAIL_LIST_SIDE_PADDING, GRID_BAND_SPACING, GRID_GAP, GridBand,
+    build_tab_grid_bands, clamp_grid_card_width, clamp_scroll_y,
     compute_band_window_with_row_height, compute_fixed_window, compute_grid_layout_metrics,
     grid_bands_total_height, grid_card_height, grid_columns_for_width, grid_preview_box_size,
 };
@@ -116,17 +116,46 @@ pub fn view<'a>(
     } else {
         Padding::from([14, 20])
     };
-    let panel: Element<'a, Message> = container(
-        column![header_stack, workspace]
-            .spacing(if is_split { 10 } else { 16 })
+    let panel: Element<'a, Message> = if let Some(wallpaper) = &app.canvas_wallpaper_handle {
+        let scrim_alpha = app.config.canvas_wallpaper_scrim.clamp(0.55, 0.96);
+        let scrim_color = Color {
+            a: scrim_alpha,
+            ..palette.canvas
+        };
+        let bg_img = image(wallpaper.clone())
             .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .padding(outer_padding)
-    .style(styles::canvas_container(palette))
-    .into();
+            .height(Length::Fill)
+            .content_fit(ContentFit::Cover);
+        let scrim = container(Space::new().width(Length::Fill).height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| styles::panel_surface(scrim_color, Color::TRANSPARENT, 0.0));
+        let fg = container(
+            column![header_stack, workspace]
+                .spacing(if is_split { 10 } else { 16 })
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(outer_padding);
+        stack![bg_img, scrim, fg]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        container(
+            column![header_stack, workspace]
+                .spacing(if is_split { 10 } else { 16 })
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(outer_padding)
+        .style(styles::canvas_container(palette))
+        .into()
+    };
 
     let can_zoom = tab.view_mode == ViewMode::Grid
         && app.active_dialog.is_none()
@@ -1870,17 +1899,19 @@ fn detail_table_view<'a>(
     .width(Length::Fill)
     .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 8.0));
 
-    let total_content_h = tab.visible_entries.len() as f32 * DETAIL_ROW_STEP + 48.0;
+    let row_height = app.config.list_density.detail_row_height();
+    let row_step = app.config.list_density.detail_row_step();
+    let total_content_h = tab.visible_entries.len() as f32 * row_step + 48.0;
     let effective_scroll_y = clamp_scroll_y(scroll_y, total_content_h, viewport_h);
     let win = compute_fixed_window(
         tab.visible_entries.len(),
-        DETAIL_ROW_STEP,
+        row_step,
         effective_scroll_y,
         viewport_h,
         6,
     );
 
-    let mut rows = column![].spacing(4).width(Length::Fill);
+    let mut rows = column![].spacing(2).width(Length::Fill);
     if win.top_spacer > 0.0 {
         rows = rows.push(Space::new().height(win.top_spacer));
     }
@@ -1986,8 +2017,8 @@ fn detail_table_view<'a>(
 
         let row_btn = button(row_content)
             .width(Length::Fill)
-            .height(DETAIL_ROW_HEIGHT)
-            .padding([6, 12])
+            .height(row_height)
+            .padding([if row_height <= 28.0 { 3 } else { 6 }, 12])
             .style(styles::entry_card_button(
                 palette,
                 selected || is_drop_target,

@@ -64,8 +64,9 @@ pub use notes::{
     sidecar_dir_for_parent, sidecar_path_for_entry,
 };
 pub use state::{
-    AppConfig, DIR_FILTER_SENTINEL, IconThemeMode, Language, MAX_RECENT_FILES, SelectionModifiers,
-    SelectionState, StartupLocation, TabId, TabState, ThemePreset, WindowDecorationsMode,
+    AccentColorPreset, AppConfig, DIR_FILTER_SENTINEL, DarkStylePreset, IconThemeMode, Language,
+    ListDensity, MAX_RECENT_FILES, SelectionModifiers, SelectionState, StartupLocation,
+    SurfaceTintPreset, TabId, TabState, ThemePreset, UiFontPreset, WindowDecorationsMode,
     display_entry_name, format_extension_filter_badge, matches_extension_filter,
     normalize_extension_filter_input,
 };

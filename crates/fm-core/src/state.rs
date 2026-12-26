@@ -528,6 +528,123 @@ fn default_grid_card_width() -> f32 {
     140.0
 }
 
+fn default_ui_scale() -> f32 {
+    1.0
+}
+
+fn default_wallpaper_scrim() -> f32 {
+    0.84
+}
+
+/// Estilo de profundidade usado no modo escuro (e quando o sistema está em modo escuro).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DarkStylePreset {
+    #[default]
+    Obsidian,
+    Midnight,
+    Oled,
+}
+
+impl DarkStylePreset {
+    pub const ALL: [Self; 3] = [Self::Obsidian, Self::Midnight, Self::Oled];
+}
+
+/// Paleta curada de cores de destaque (seleção, foco, botões primários e controles ativos).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AccentColorPreset {
+    #[default]
+    Cobalt,
+    Orange,
+    Indigo,
+    Purple,
+    Magenta,
+    Crimson,
+    Amber,
+    Emerald,
+    Teal,
+    Slate,
+}
+
+impl AccentColorPreset {
+    pub const ALL: [Self; 10] = [
+        Self::Cobalt,
+        Self::Orange,
+        Self::Indigo,
+        Self::Purple,
+        Self::Magenta,
+        Self::Crimson,
+        Self::Amber,
+        Self::Emerald,
+        Self::Teal,
+        Self::Slate,
+    ];
+}
+
+/// Matiz aplicada à barra lateral e à barra superior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SurfaceTintPreset {
+    #[default]
+    Default,
+    Neutral,
+    AccentTint,
+    HighContrast,
+}
+
+impl SurfaceTintPreset {
+    pub const ALL: [Self; 4] = [
+        Self::Default,
+        Self::Neutral,
+        Self::AccentTint,
+        Self::HighContrast,
+    ];
+}
+
+/// Família tipográfica principal da interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UiFontPreset {
+    #[default]
+    Inter,
+    SystemSans,
+    JetBrainsMono,
+}
+
+impl UiFontPreset {
+    pub const ALL: [Self; 3] = [Self::Inter, Self::SystemSans, Self::JetBrainsMono];
+}
+
+/// Densidade de linhas/espaçamento na visualização de arquivos.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ListDensity {
+    Compact,
+    #[default]
+    Standard,
+    Comfortable,
+}
+
+impl ListDensity {
+    pub const ALL: [Self; 3] = [Self::Compact, Self::Standard, Self::Comfortable];
+
+    /// Altura da linha na Tabela de Detalhes em pixels lógicos.
+    #[must_use]
+    pub const fn detail_row_height(self) -> f32 {
+        match self {
+            Self::Compact => 26.0,
+            Self::Standard => 32.0,
+            Self::Comfortable => 40.0,
+        }
+    }
+
+    /// Passo vertical (altura + espaçamento) na Tabela de Detalhes.
+    #[must_use]
+    pub const fn detail_row_step(self) -> f32 {
+        match self {
+            Self::Compact => 28.0,
+            Self::Standard => 34.0,
+            Self::Comfortable => 42.0,
+        }
+    }
+}
+
 /// Pasta aberta por padrão ao iniciar o aplicativo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum StartupLocation {
@@ -577,6 +694,22 @@ pub struct AppConfig {
     pub inspector_width: Option<f32>,
     #[serde(default)]
     pub context_menu_width: Option<f32>,
+    #[serde(default)]
+    pub dark_style: DarkStylePreset,
+    #[serde(default)]
+    pub accent_color: AccentColorPreset,
+    #[serde(default)]
+    pub surface_tint: SurfaceTintPreset,
+    #[serde(default)]
+    pub ui_font: UiFontPreset,
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
+    #[serde(default)]
+    pub list_density: ListDensity,
+    #[serde(default)]
+    pub canvas_wallpaper_path: Option<PathBuf>,
+    #[serde(default = "default_wallpaper_scrim")]
+    pub canvas_wallpaper_scrim: f32,
     pub window_decorations: WindowDecorationsMode,
     #[serde(default)]
     pub default_view_mode: ViewMode,
@@ -635,6 +768,14 @@ impl Default for AppConfig {
             sidebar_width: None,
             inspector_width: None,
             context_menu_width: None,
+            dark_style: DarkStylePreset::Obsidian,
+            accent_color: AccentColorPreset::Cobalt,
+            surface_tint: SurfaceTintPreset::Default,
+            ui_font: UiFontPreset::Inter,
+            ui_scale: default_ui_scale(),
+            list_density: ListDensity::Standard,
+            canvas_wallpaper_path: None,
+            canvas_wallpaper_scrim: default_wallpaper_scrim(),
             window_decorations: WindowDecorationsMode::NativeWm,
             default_view_mode: ViewMode::Grid,
             grid_group_folders: true,
@@ -662,6 +803,80 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    /// Conta quantas opções da aba Aparência estão diferentes do padrão de fábrica.
+    #[must_use]
+    pub fn appearance_overrides_count(&self) -> usize {
+        let mut count = 0;
+        if self.theme_customized {
+            count += 1;
+        }
+        if self.dark_style != DarkStylePreset::default() {
+            count += 1;
+        }
+        if self.accent_color != AccentColorPreset::default() {
+            count += 1;
+        }
+        if self.surface_tint != SurfaceTintPreset::default() {
+            count += 1;
+        }
+        if self.canvas_wallpaper_path.is_some() {
+            count += 1;
+        }
+        if self.icon_theme_mode != IconThemeMode::default() {
+            count += 1;
+        }
+        if self.ui_font != UiFontPreset::default() {
+            count += 1;
+        }
+        if (self.ui_scale - default_ui_scale()).abs() > 0.01 {
+            count += 1;
+        }
+        if self.list_density != ListDensity::default() {
+            count += 1;
+        }
+        if self.has_custom_layout() {
+            count += 1;
+        }
+        count
+    }
+
+    /// Indica se algum tamanho/painel de layout foi personalizado pelo usuário.
+    #[must_use]
+    pub fn has_custom_layout(&self) -> bool {
+        self.sidebar_width.is_some()
+            || self.inspector_width.is_some()
+            || self.context_menu_width.is_some()
+            || self.sidebar_collapsed
+            || !self.show_hero_card
+            || (self.grid_card_width - default_grid_card_width()).abs() > 0.5
+    }
+
+    /// Restaura as dimensões e painéis de layout para os padrões de fábrica.
+    pub fn reset_layout(&mut self) {
+        self.sidebar_width = None;
+        self.inspector_width = None;
+        self.context_menu_width = None;
+        self.sidebar_collapsed = false;
+        self.show_hero_card = true;
+        self.grid_card_width = default_grid_card_width();
+    }
+
+    /// Restaura todas as preferências visuais da aba Aparência para o padrão.
+    pub fn reset_appearance(&mut self) {
+        self.theme = ThemePreset::AetherLight;
+        self.theme_customized = false;
+        self.dark_style = DarkStylePreset::default();
+        self.accent_color = AccentColorPreset::default();
+        self.surface_tint = SurfaceTintPreset::default();
+        self.canvas_wallpaper_path = None;
+        self.canvas_wallpaper_scrim = default_wallpaper_scrim();
+        self.icon_theme_mode = IconThemeMode::default();
+        self.ui_font = UiFontPreset::default();
+        self.ui_scale = default_ui_scale();
+        self.list_density = ListDensity::default();
+        self.reset_layout();
+    }
+
     /// Registra um arquivo aberto no topo da lista MRU quando `show_recent_files` está ativo.
     pub fn record_recent_file(&mut self, path: PathBuf) -> bool {
         if !self.show_recent_files

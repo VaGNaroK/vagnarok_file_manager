@@ -5,12 +5,13 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use compact_str::CompactString;
 use fm_core::{
-    AnnotationTag, AppConfig, ClipboardTransfer, ConflictPolicy, CopyMode, DirectorySnapshot,
-    DriveInfo, EntryExtraInfo, EntryId, FileAnnotation, FileEntry, FileLockReport, FolderSummary,
-    FsError, IconThemeMode, JobProgress, JobState, Language, LockBlockedOperation,
-    NotesStorageMode, OpenWithAssociation, OpenWithCatalog, PermissionsMeta, RecursiveSize,
-    SelectedFileTelemetry, SelectionModifiers, SortDirection, SortField, Strings, SystemIconBucket,
-    SystemIconKey, SystemPlaceKind, TabId, TabState, TagColor, ThemePreset, UpdateInfo, UserPlaces,
+    AccentColorPreset, AnnotationTag, AppConfig, ClipboardTransfer, ConflictPolicy, CopyMode,
+    DarkStylePreset, DirectorySnapshot, DriveInfo, EntryExtraInfo, EntryId, FileAnnotation,
+    FileEntry, FileLockReport, FolderSummary, FsError, IconThemeMode, JobProgress, JobState,
+    Language, ListDensity, LockBlockedOperation, NotesStorageMode, OpenWithAssociation,
+    OpenWithCatalog, PermissionsMeta, RecursiveSize, SelectedFileTelemetry, SelectionModifiers,
+    SortDirection, SortField, Strings, SurfaceTintPreset, SystemIconBucket, SystemIconKey,
+    SystemPlaceKind, TabId, TabState, TagColor, ThemePreset, UiFontPreset, UpdateInfo, UserPlaces,
     VaultAutoLock, VfsProvider, ViewMode, VolumeSpace, WindowDecorationsMode,
     should_auto_check_updates,
 };
@@ -178,6 +179,7 @@ pub enum ContextMenuKind {
 pub enum PreferencesTab {
     #[default]
     General,
+    Appearance,
     About,
 }
 
@@ -666,6 +668,22 @@ pub enum Message {
     CommitPathDraft,
     ToggleTheme,
     SetTheme(ThemePreset),
+    UseSystemTheme,
+    SetDarkStyle(DarkStylePreset),
+    SetAccentColor(AccentColorPreset),
+    SetSurfaceTint(SurfaceTintPreset),
+    SetUiFont(UiFontPreset),
+    SetUiScale(f32),
+    SetListDensity(ListDensity),
+    SetIconThemeMode(IconThemeMode),
+    CanvasWallpaperDraftChanged(String),
+    ApplyCanvasWallpaper(Option<PathBuf>),
+    ClearCanvasWallpaper,
+    UseSelectedImageAsWallpaper,
+    CanvasWallpaperLoaded(Option<PathBuf>, Option<image::Handle>),
+    SetCanvasWallpaperScrim(f32),
+    ResetLayout,
+    ResetAppearance,
     ToggleViewPopover,
     SetGridCardWidthSlider(f32),
     ToggleShowFileExtensions,
@@ -1329,6 +1347,8 @@ pub struct App {
     pub update_banner_dismissed_session: bool,
     pub update_check_cancel: Option<CancellationToken>,
     pub lock_check_cancel: Option<CancellationToken>,
+    pub canvas_wallpaper_handle: Option<image::Handle>,
+    pub canvas_wallpaper_draft: String,
 }
 
 impl App {
@@ -1425,6 +1445,11 @@ impl App {
             ..window::Settings::default()
         });
 
+        let initial_wallpaper_draft = config
+            .canvas_wallpaper_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
         let mut app = Self {
             vfs: Arc::clone(&vfs),
             places,
@@ -1571,7 +1596,16 @@ impl App {
             update_banner_dismissed_session: false,
             update_check_cancel: None,
             lock_check_cancel: None,
+            canvas_wallpaper_handle: None,
+            canvas_wallpaper_draft: initial_wallpaper_draft,
         };
+
+        let wallpaper_task = app
+            .config
+            .canvas_wallpaper_path
+            .clone()
+            .map(load_canvas_wallpaper_task)
+            .unwrap_or_else(Task::none);
 
         let auto_theme_task = if !app.config.theme_customized {
             system::theme().map(Message::SystemThemeDetected)
@@ -1646,6 +1680,7 @@ impl App {
                 load1,
                 sys_icons_task,
                 auto_update_task,
+                wallpaper_task,
             ]),
         )
     }
@@ -1676,8 +1711,17 @@ impl App {
         self.palette().to_iced_theme()
     }
 
+    pub fn scale_factor(&self, _window_id: window::Id) -> f32 {
+        self.config.ui_scale.clamp(0.85, 1.35)
+    }
+
     pub fn palette(&self) -> ThemePalette {
-        ThemePalette::from_preset(self.config.theme)
+        ThemePalette::resolve(
+            self.config.theme,
+            self.config.dark_style,
+            self.config.accent_color,
+            self.config.surface_tint,
+        )
     }
 
     pub fn strings(&self) -> Strings {
@@ -2948,6 +2992,126 @@ impl App {
             Message::ToggleShowFileExtensions => {
                 self.config.show_file_extensions = !self.config.show_file_extensions;
                 self.persist_config_task()
+            }
+            Message::UseSystemTheme => {
+                self.config.theme_customized = false;
+                let detect = system::theme().map(Message::SystemThemeDetected);
+                let persist = self.persist_config_task();
+                Task::batch([detect, persist])
+            }
+            Message::SetDarkStyle(style) => {
+                self.config.dark_style = style;
+                self.persist_config_task()
+            }
+            Message::SetAccentColor(accent) => {
+                self.config.accent_color = accent;
+                self.persist_config_task()
+            }
+            Message::SetSurfaceTint(tint) => {
+                self.config.surface_tint = tint;
+                self.persist_config_task()
+            }
+            Message::SetUiFont(font) => {
+                self.config.ui_font = font;
+                self.persist_config_task()
+            }
+            Message::SetUiScale(scale) => {
+                self.config.ui_scale = scale.clamp(0.85, 1.35);
+                self.canvas_viewport_width = None;
+                if let Some(split) = &mut self.split_view {
+                    split.right_viewport_width = None;
+                }
+                self.persist_config_task()
+            }
+            Message::SetListDensity(density) => {
+                self.config.list_density = density;
+                self.persist_config_task()
+            }
+            Message::SetIconThemeMode(mode) => {
+                if self.config.icon_theme_mode == mode {
+                    return Task::none();
+                }
+                self.update(Message::ToggleSystemIcons)
+            }
+            Message::CanvasWallpaperDraftChanged(draft) => {
+                self.canvas_wallpaper_draft = draft;
+                Task::none()
+            }
+            Message::ApplyCanvasWallpaper(target) => {
+                let path = target.or_else(|| {
+                    let trimmed = self.canvas_wallpaper_draft.trim();
+                    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+                });
+                match path {
+                    Some(p) => {
+                        self.canvas_wallpaper_draft = p.to_string_lossy().into_owned();
+                        self.config.canvas_wallpaper_path = Some(p.clone());
+                        Task::batch([self.persist_config_task(), load_canvas_wallpaper_task(p)])
+                    }
+                    None => {
+                        self.canvas_wallpaper_draft.clear();
+                        self.config.canvas_wallpaper_path = None;
+                        self.canvas_wallpaper_handle = None;
+                        self.persist_config_task()
+                    }
+                }
+            }
+            Message::ClearCanvasWallpaper => {
+                self.canvas_wallpaper_draft.clear();
+                self.config.canvas_wallpaper_path = None;
+                self.canvas_wallpaper_handle = None;
+                self.persist_config_task()
+            }
+            Message::UseSelectedImageAsWallpaper => {
+                let selected_img = self
+                    .current_tab()
+                    .and_then(|t| t.selection.single_selected(&t.visible_entries))
+                    .filter(|e| {
+                        !e.kind.is_dir_like()
+                            && fm_preview::is_image_extension(e.extension.as_deref())
+                    })
+                    .map(|e| e.path.clone());
+                if let Some(path) = selected_img {
+                    self.canvas_wallpaper_draft = path.to_string_lossy().into_owned();
+                    self.config.canvas_wallpaper_path = Some(path.clone());
+                    return Task::batch([
+                        self.persist_config_task(),
+                        load_canvas_wallpaper_task(path),
+                    ]);
+                }
+                Task::none()
+            }
+            Message::CanvasWallpaperLoaded(path, handle) => {
+                if self.config.canvas_wallpaper_path == path {
+                    self.canvas_wallpaper_handle = handle;
+                }
+                Task::none()
+            }
+            Message::SetCanvasWallpaperScrim(alpha) => {
+                self.config.canvas_wallpaper_scrim = alpha.clamp(0.55, 0.96);
+                self.persist_config_task()
+            }
+            Message::ResetLayout => {
+                self.config.reset_layout();
+                self.canvas_viewport_width = None;
+                if let Some(split) = &mut self.split_view {
+                    split.right_viewport_width = None;
+                }
+                Task::batch([self.persist_config_task(), self.queue_visible_thumbnails()])
+            }
+            Message::ResetAppearance => {
+                self.config.reset_appearance();
+                self.canvas_wallpaper_handle = None;
+                self.canvas_wallpaper_draft.clear();
+                self.canvas_viewport_width = None;
+                if let Some(split) = &mut self.split_view {
+                    split.right_viewport_width = None;
+                }
+                let detect = system::theme().map(Message::SystemThemeDetected);
+                let persist = self.persist_config_task();
+                let vibrancy = apply_window_vibrancy(self.main_window_id, self.config.theme);
+                let thumbs = self.queue_visible_thumbnails();
+                Task::batch([detect, persist, vibrancy, thumbs])
             }
             Message::SystemThemeDetected(mode) => {
                 if !self.config.theme_customized {
@@ -9745,6 +9909,8 @@ impl App {
         let card_width = self.config.grid_card_width;
         let group_folders = self.config.grid_group_folders;
         let center_items = self.config.grid_center_items;
+        let detail_row_h = self.config.list_density.detail_row_height();
+        let detail_row_step = self.config.list_density.detail_row_step();
         let base_selection = self.marquee_base_selection.clone();
         if let Some(tab) = self.current_tab_mut() {
             let hits = match tab.view_mode {
@@ -9757,11 +9923,13 @@ impl App {
                     strings,
                     rect,
                 ),
-                ViewMode::DetailTable => views::virtualized::list_marquee_hits(
+                ViewMode::DetailTable => views::virtualized::list_marquee_hits_with_row(
                     tab.visible_entries.len(),
                     viewport_width,
                     views::virtualized::DETAIL_LIST_SIDE_PADDING,
                     rect,
+                    detail_row_h,
+                    detail_row_step,
                 ),
             };
 
@@ -10086,7 +10254,7 @@ impl App {
                 ViewMode::DetailTable => {
                     let win = views::virtualized::compute_fixed_window(
                         tab.visible_entries.len(),
-                        views::virtualized::DETAIL_ROW_STEP,
+                        self.config.list_density.detail_row_step(),
                         scroll_y,
                         viewport_h,
                         6,
@@ -10971,8 +11139,10 @@ impl App {
                 span
             }
             ViewMode::DetailTable => {
-                let top = idx as f32 * views::virtualized::DETAIL_ROW_STEP;
-                (top, top + views::virtualized::DETAIL_ROW_HEIGHT)
+                let row_step = self.config.list_density.detail_row_step();
+                let row_height = self.config.list_density.detail_row_height();
+                let top = idx as f32 * row_step;
+                (top, top + row_height)
             }
         };
 
@@ -11837,6 +12007,20 @@ fn compute_dragged_inspector_width(
     window_width: f32,
 ) -> f32 {
     views::inspector::clamp_inspector_width(initial_w + (start_x - pos_x), window_width)
+}
+
+fn load_canvas_wallpaper_task(path: PathBuf) -> Task<Message> {
+    let target = path.clone();
+    Task::perform(
+        async move {
+            let rgba =
+                fm_preview::generate_thumbnail(&target, 1920, CancellationToken::new()).await;
+            let handle =
+                rgba.map(|r| image::Handle::from_rgba(r.width, r.height, r.pixels.clone()));
+            (Some(target), handle)
+        },
+        |(p, h)| Message::CanvasWallpaperLoaded(p, h),
+    )
 }
 
 pub(crate) fn resolve_open_in_new_tab_targets(
