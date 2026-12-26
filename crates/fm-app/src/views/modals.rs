@@ -4705,6 +4705,9 @@ pub fn context_menu_overlay<'a>(
                                 close_sub_on_hover,
                             ));
                         }
+                        max_label_chars = max_label_chars
+                            .max(strings.vault_backup_key_action.chars().count())
+                            .max(strings.vault_recover_key_action.chars().count());
                         items = items
                             .push(ctx_entry_item(
                                 icon_shield_check().size(14).color(ctx_icon_color).into(),
@@ -4731,6 +4734,8 @@ pub fn context_menu_overlay<'a>(
                                 close_sub_on_hover,
                             ));
                     } else if fm_core::is_recoverable_vault_dir(path) {
+                        max_label_chars =
+                            max_label_chars.max(strings.vault_recover_key_action.chars().count());
                         items = items.push(ctx_entry_item(
                             icon_rotate_ccw().size(14).color(ctx_icon_color).into(),
                             strings.vault_recover_key_action,
@@ -4740,6 +4745,8 @@ pub fn context_menu_overlay<'a>(
                             close_sub_on_hover,
                         ));
                     } else if app.active_vault_root_for_path(path).is_none() {
+                        max_label_chars = max_label_chars
+                            .max(strings.vault_encrypt_folder_action.chars().count());
                         items = items.push(ctx_entry_item(
                             icon_lock().size(14).color(ctx_icon_color).into(),
                             strings.vault_encrypt_folder_action,
