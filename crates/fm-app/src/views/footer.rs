@@ -1,10 +1,11 @@
-use fm_core::{ArchiveJobKind, CopyMode, JobState, Strings, TabState, format_bytes};
+use fm_core::{ArchiveJobKind, CopyMode, DeletePhase, JobState, Strings, TabState, format_bytes};
 use fm_theme::{FONT_MONO, FONT_UI, Spacing, ThemePalette, styles};
 use iced::Alignment::Center;
 use iced::widget::{Space, button, container, row, space, text};
 use iced::{Color, Element, Length, Padding};
 use lucide_icons::iced::{
-    icon_file_archive, icon_hard_drive, icon_maximize_2, icon_search, icon_shield_check, icon_x,
+    icon_file_archive, icon_hard_drive, icon_maximize_2, icon_search, icon_shield_check,
+    icon_trash_2, icon_x,
 };
 
 use crate::app::{App, Message};
@@ -266,6 +267,68 @@ pub fn view<'a>(
             }
         });
         right = right.push(dup_pill);
+    }
+    if let Some(del) = app.active_delete.as_ref().filter(|d| d.should_display()) {
+        let accent = match del.progress.phase {
+            DeletePhase::DeletingPermanent | DeletePhase::EmptyingTrash => palette.status_error,
+            DeletePhase::MovingToTrash | DeletePhase::CheckingLocks => palette.status_warning,
+        };
+        let elapsed = del.elapsed_label();
+        let pill_text = if del.cancelling {
+            strings.delete_cancelling.to_owned()
+        } else {
+            match del.progress.phase {
+                DeletePhase::CheckingLocks => {
+                    format!("{}… {elapsed}", strings.delete_checking_locks)
+                }
+                DeletePhase::DeletingPermanent if del.progress.items_done > 0 => {
+                    format!(
+                        "{}… {} ({elapsed})",
+                        strings.delete_permanent_in_progress, del.progress.items_done
+                    )
+                }
+                DeletePhase::DeletingPermanent => {
+                    format!("{}… {elapsed}", strings.delete_permanent_in_progress)
+                }
+                DeletePhase::MovingToTrash => {
+                    if let Some(total) = del.progress.items_total
+                        && total > 1
+                    {
+                        format!(
+                            "{}… {}/{} ({elapsed})",
+                            strings.delete_trash_in_progress, del.progress.items_done, total
+                        )
+                    } else {
+                        format!("{}… {elapsed}", strings.delete_trash_in_progress)
+                    }
+                }
+                DeletePhase::EmptyingTrash => {
+                    format!("{}… {elapsed}", strings.delete_emptying_trash)
+                }
+            }
+        };
+        let mut pill_row = row![
+            icon_trash_2().size(12).color(accent),
+            text(pill_text).size(11).font(FONT_MONO).color(accent),
+        ]
+        .spacing(6)
+        .align_y(Center);
+        if del.progress.cancellable && !del.cancelling {
+            pill_row = pill_row.push(
+                button(icon_x().size(11).color(accent))
+                    .padding([1, 4])
+                    .style(styles::ghost_button(palette, 4.0))
+                    .on_press(Message::CancelActiveDelete),
+            );
+        }
+        let del_pill = container(pill_row).padding([2, 8]).style(move |_| {
+            styles::panel_surface(
+                Color { a: 0.12, ..accent },
+                Color { a: 0.35, ..accent },
+                6.0,
+            )
+        });
+        right = right.push(del_pill);
     }
     if let Some(job) = &app.active_transfer {
         if job.state == JobState::Syncing {

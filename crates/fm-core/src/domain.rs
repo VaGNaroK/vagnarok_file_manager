@@ -618,6 +618,29 @@ pub struct JobProgress {
     pub state: JobState,
 }
 
+/// Fase atual de uma operação de exclusão em andamento.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeletePhase {
+    CheckingLocks,
+    DeletingPermanent,
+    MovingToTrash,
+    EmptyingTrash,
+}
+
+/// Progresso emitido em streaming para exclusão permanente (`Shift+Delete`), Lixeira e Esvaziar Lixeira.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteProgress {
+    pub job_id: u64,
+    pub phase: DeletePhase,
+    pub target_label: CompactString,
+    pub target_count: usize,
+    pub items_done: u64,
+    pub items_total: Option<u64>,
+    pub current_item: CompactString,
+    pub cancellable: bool,
+    pub state: JobState,
+}
+
 /// Itens armazenados para Colar (`Ctrl+C` / `Ctrl+X`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipboardTransfer {

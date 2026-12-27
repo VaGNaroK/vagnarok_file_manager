@@ -1,7 +1,7 @@
 use fm_core::{
-    ActionBarPosition, CopyMode, FileEntry, JobProgress, LayoutPanelId, SelectionModifiers,
-    SortDirection, SortField, Strings, TabState, ToolbarItemId, ToolbarZone, ViewMode,
-    display_entry_name, format_bytes,
+    ActionBarPosition, CopyMode, DeletePhase, FileEntry, JobProgress, LayoutPanelId,
+    SelectionModifiers, SortDirection, SortField, Strings, TabState, ToolbarItemId, ToolbarZone,
+    ViewMode, display_entry_name, format_bytes,
 };
 use fm_theme::{
     FONT_MONO, FONT_MONO_BOLD, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD, ThemePalette, styles,
@@ -23,11 +23,11 @@ use iced::{
 };
 use lucide_icons::iced::{
     icon_arrow_left, icon_arrow_right, icon_arrow_up, icon_copy, icon_file_archive, icon_terminal,
-    icon_x,
+    icon_trash_2, icon_x,
 };
 
 use crate::app::{
-    App, InternalEntryDrag, Message, SplitPane, SplitViewState, pane_scroll_id,
+    ActiveDeleteState, App, InternalEntryDrag, Message, SplitPane, SplitViewState, pane_scroll_id,
     selected_id_set_contains, thumbnail_key_for_entry,
 };
 use crate::views::layout_editor;
@@ -76,6 +76,9 @@ pub fn view<'a>(
     }
     if let Some(job) = &app.active_transfer {
         header_stack = header_stack.push(transfer_banner(job, palette, strings));
+    }
+    if let Some(del) = app.active_delete.as_ref().filter(|d| d.should_display()) {
+        header_stack = header_stack.push(delete_banner(del, palette, strings));
     }
 
     let workspace: Element<'a, Message> = if let Some(split) = &app.split_view {
@@ -896,6 +899,152 @@ fn transfer_banner<'a>(
     .width(Length::Fill)
     .padding([10, 14])
     .style(move |_| styles::panel_surface(palette.surface_low, palette.accent_border, 10.0))
+    .into()
+}
+
+fn delete_banner<'a>(
+    active: &'a ActiveDeleteState,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    let prog = &active.progress;
+    let accent = match prog.phase {
+        DeletePhase::DeletingPermanent | DeletePhase::EmptyingTrash => palette.status_error,
+        DeletePhase::MovingToTrash | DeletePhase::CheckingLocks => palette.status_warning,
+    };
+    let border_col = Color { a: 0.45, ..accent };
+
+    let phase_title = match prog.phase {
+        DeletePhase::CheckingLocks => strings.delete_checking_locks,
+        DeletePhase::DeletingPermanent => strings.delete_permanent_in_progress,
+        DeletePhase::MovingToTrash => strings.delete_trash_in_progress,
+        DeletePhase::EmptyingTrash => strings.delete_emptying_trash,
+    };
+    let target_clean = sanitize_single_line(prog.target_label.as_str());
+    let headline = if target_clean.is_empty() {
+        format!("{phase_title}…")
+    } else {
+        format!("{phase_title}: \"{target_clean}\"…")
+    };
+
+    let elapsed = active.elapsed_label();
+    let counter_text = match prog.phase {
+        DeletePhase::DeletingPermanent if prog.items_done > 0 => {
+            format!(
+                "{} {} · {elapsed}",
+                prog.items_done, strings.delete_items_removed
+            )
+        }
+        DeletePhase::MovingToTrash => {
+            if let Some(total) = prog.items_total
+                && total > 1
+            {
+                format!("{} / {} · {elapsed}", prog.items_done, total)
+            } else {
+                elapsed
+            }
+        }
+        _ => elapsed,
+    };
+
+    let current_clean = sanitize_single_line(prog.current_item.as_str());
+    let subtitle = if active.cancelling {
+        strings.delete_cancelling.to_owned()
+    } else if !current_clean.is_empty() && current_clean != target_clean {
+        format!("{current_clean} — {}", strings.delete_working_hint)
+    } else {
+        strings.delete_working_hint.to_owned()
+    };
+
+    let is_determinate = matches!(
+        (prog.phase, prog.items_total),
+        (DeletePhase::MovingToTrash, Some(total)) if total > 1 && prog.items_done > 0
+    );
+
+    let bar = if is_determinate {
+        let total = prog.items_total.unwrap_or(1).max(1);
+        let ratio = (prog.items_done as f32 / total as f32).clamp(0.0, 1.0);
+        let filled = (ratio * 1000.0).round() as u16;
+        let remaining = 1000u16.saturating_sub(filled);
+        container(
+            row![
+                container(Space::new().width(Length::Fill).height(4))
+                    .width(Length::FillPortion(filled.max(1)))
+                    .style(move |_| styles::panel_surface(accent, Color::TRANSPARENT, 9999.0)),
+                Space::new()
+                    .width(Length::FillPortion(remaining.max(1)))
+                    .height(4),
+            ]
+            .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding(1)
+        .style(move |_| styles::panel_surface(palette.surface_high, palette.border, 9999.0))
+    } else {
+        // Barra indeterminada com movimento suave contínuo (vai-e-vem) para sinalizar atividade viva.
+        let p = active.anim_phase.clamp(0.0, 1.0);
+        let tri = if p < 0.5 { p * 2.0 } else { (1.0 - p) * 2.0 };
+        let thumb_w: u16 = 260;
+        let max_lead = 1000u16 - thumb_w;
+        let lead = (tri * f32::from(max_lead)).round() as u16;
+        let trail = max_lead.saturating_sub(lead);
+        let mut track = row![].width(Length::Fill);
+        if lead > 0 {
+            track = track.push(Space::new().width(Length::FillPortion(lead)).height(4));
+        }
+        track = track.push(
+            container(Space::new().width(Length::Fill).height(4))
+                .width(Length::FillPortion(thumb_w))
+                .style(move |_| styles::panel_surface(accent, Color::TRANSPARENT, 9999.0)),
+        );
+        if trail > 0 {
+            track = track.push(Space::new().width(Length::FillPortion(trail)).height(4));
+        }
+        container(track)
+            .width(Length::Fill)
+            .padding(1)
+            .style(move |_| styles::panel_surface(palette.surface_high, palette.border, 9999.0))
+    };
+
+    let mut top_row = row![
+        icon_trash_2().size(14).color(accent),
+        text(headline)
+            .size(12)
+            .font(FONT_UI_SEMIBOLD)
+            .color(palette.text_primary),
+        space::horizontal(),
+        text(counter_text).size(11).font(FONT_MONO).color(accent),
+    ]
+    .spacing(8)
+    .align_y(Center);
+
+    if prog.cancellable && !active.cancelling {
+        top_row = top_row.push(
+            button(
+                row![
+                    icon_x().size(12).color(palette.text_secondary),
+                    text(strings.cancel).size(11).color(palette.text_primary),
+                ]
+                .spacing(4)
+                .align_y(Center),
+            )
+            .padding([3, 8])
+            .style(styles::pill_secondary_button(palette))
+            .on_press(Message::CancelActiveDelete),
+        );
+    }
+
+    container(
+        column![
+            top_row,
+            text(subtitle).size(11).color(palette.text_secondary),
+            bar,
+        ]
+        .spacing(5),
+    )
+    .width(Length::Fill)
+    .padding([10, 14])
+    .style(move |_| styles::panel_surface(palette.surface_low, border_col, 10.0))
     .into()
 }
 

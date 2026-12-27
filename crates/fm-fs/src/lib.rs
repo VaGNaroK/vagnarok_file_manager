@@ -7,6 +7,7 @@ pub mod archive_ops;
 pub mod bulk_rename;
 pub mod config;
 pub mod copy_engine;
+pub mod delete_engine;
 pub mod file_locks;
 pub mod icons;
 pub mod open_with;
@@ -20,6 +21,9 @@ pub use archive_ops::{run_compress_job, run_extract_entries_job, run_extract_job
 pub use bulk_rename::{BulkRenameBatchOutcome, execute_bulk_rename_plan, undo_bulk_rename_pairs};
 pub use config::{config_file_path, load_config, save_config, save_config_blocking};
 pub use copy_engine::{run_transfer_job, run_transfer_job_with_vaults};
+pub use delete_engine::{
+    format_delete_target_label, run_empty_trash_job, run_permanent_delete_job, run_trash_delete_job,
+};
 pub use file_locks::inspect_file_locks;
 pub use icons::{resolve_app_icon, resolve_system_icon};
 pub use open_with::{
@@ -1015,7 +1019,7 @@ pub(crate) fn default_permissions_meta() -> PermissionsMeta {
     }
 }
 
-fn partition_vault_deletions(
+pub(crate) fn partition_vault_deletions(
     targets: Vec<PathBuf>,
     vaults: &VaultSessionManager,
 ) -> Result<Vec<PathBuf>, FsError> {
@@ -1069,7 +1073,7 @@ fn ensure_no_protected_vaults(
     Ok(())
 }
 
-fn map_io_err(path: &Path, err: std::io::Error) -> FsError {
+pub(crate) fn map_io_err(path: &Path, err: std::io::Error) -> FsError {
     match err.kind() {
         ErrorKind::NotFound => FsError::NotFound(path.to_path_buf()),
         ErrorKind::PermissionDenied => FsError::PermissionDenied(path.to_path_buf()),

@@ -790,6 +790,16 @@ pub struct Strings {
     pub quicklook_readonly_file: &'static str,
     pub quicklook_loading: &'static str,
     pub quicklook_image_error: &'static str,
+    pub delete_checking_locks: &'static str,
+    pub delete_permanent_in_progress: &'static str,
+    pub delete_trash_in_progress: &'static str,
+    pub delete_emptying_trash: &'static str,
+    pub delete_items_removed: &'static str,
+    pub delete_working_hint: &'static str,
+    pub delete_already_running: &'static str,
+    pub delete_completed_notice: &'static str,
+    pub delete_cancelled_notice: &'static str,
+    pub delete_cancelling: &'static str,
     pub tip_view_options: &'static str,
     pub tip_refresh: &'static str,
     pub theme_silver_mist: &'static str,
@@ -1783,6 +1793,16 @@ impl Strings {
         let quicklook_readonly_file = resolve("quicklook-readonly-file");
         let quicklook_loading = resolve("quicklook-loading");
         let quicklook_image_error = resolve("quicklook-image-error");
+        let delete_checking_locks = resolve("delete-checking-locks");
+        let delete_permanent_in_progress = resolve("delete-permanent-in-progress");
+        let delete_trash_in_progress = resolve("delete-trash-in-progress");
+        let delete_emptying_trash = resolve("delete-emptying-trash");
+        let delete_items_removed = resolve("delete-items-removed");
+        let delete_working_hint = resolve("delete-working-hint");
+        let delete_already_running = resolve("delete-already-running");
+        let delete_completed_notice = resolve("delete-completed-notice");
+        let delete_cancelled_notice = resolve("delete-cancelled-notice");
+        let delete_cancelling = resolve("delete-cancelling");
         let tip_view_options = resolve("tip-view-options");
         let tip_refresh = resolve("tip-refresh");
         let theme_silver_mist = resolve("theme-silver-mist");
@@ -2545,6 +2565,16 @@ impl Strings {
             quicklook_readonly_file,
             quicklook_loading,
             quicklook_image_error,
+            delete_checking_locks,
+            delete_permanent_in_progress,
+            delete_trash_in_progress,
+            delete_emptying_trash,
+            delete_items_removed,
+            delete_working_hint,
+            delete_already_running,
+            delete_completed_notice,
+            delete_cancelled_notice,
+            delete_cancelling,
             tip_view_options,
             tip_refresh,
             theme_silver_mist,

@@ -47,6 +47,11 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 
 ## [Não lançado]
 
+### Adicionado
+- **Indicador visual de progresso para exclusões em andamento (`Delete`, `Shift+Delete` e `Esvaziar Lixeira`)**:
+  - Novo motor iterativo pós-ordem em streaming (`fm-fs::delete_engine`) para exclusão permanente (`Shift+Delete`), movimentação para a Lixeira (`Delete`) e esvaziamento da Lixeira, emitindo contagem de itens removidos e item atual em tempo real (~30 Hz), sem seguir symlinks e com botão **Cancelar** seguro entre arquivos.
+  - **Banner não-bloqueante no topo do canvas + pill compacta no rodapé** exibindo as fases *Verificando arquivos em uso*, *Excluindo permanentemente*, *Movendo para a Lixeira* e *Esvaziando Lixeira* com barra animada fluida, contador de itens e tempo decorrido (com debounce anti-flicker de `150 ms` para arquivos únicos instantâneos), pausa automática do watcher `notify` durante a remoção e bloqueio contra exclusões duplicadas concorrentes; traduzido nos 6 idiomas `.ftl`.
+
 ---
 
 ## [0.2.0-beta.4] — 2026-12-27

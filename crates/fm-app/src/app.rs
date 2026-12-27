@@ -6,14 +6,14 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use compact_str::CompactString;
 use fm_core::{
     AccentColorPreset, AnnotationTag, AppConfig, ClipboardTransfer, ConflictPolicy, CopyMode,
-    DarkStylePreset, DirectorySnapshot, DriveInfo, EntryExtraInfo, EntryId, FileAnnotation,
-    FileEntry, FileLockReport, FolderSummary, FsError, IconThemeMode, JobProgress, JobState,
-    Language, LayoutPanelId, ListDensity, LockBlockedOperation, NotesStorageMode,
-    OpenWithAssociation, OpenWithCatalog, PermissionsMeta, RecursiveSize, SelectedFileTelemetry,
-    SelectionModifiers, SidePosition, SortDirection, SortField, Strings, SurfaceTintPreset,
-    SystemIconBucket, SystemIconKey, SystemPlaceKind, TabId, TabState, TagColor, ThemePreset,
-    UiFontPreset, UiLayoutConfig, UpdateInfo, UserPlaces, VaultAutoLock, VfsProvider, ViewMode,
-    VolumeSpace, WindowDecorationsMode, should_auto_check_updates,
+    DarkStylePreset, DeletePhase, DeleteProgress, DirectorySnapshot, DriveInfo, EntryExtraInfo,
+    EntryId, FileAnnotation, FileEntry, FileLockReport, FolderSummary, FsError, IconThemeMode,
+    JobProgress, JobState, Language, LayoutPanelId, ListDensity, LockBlockedOperation,
+    NotesStorageMode, OpenWithAssociation, OpenWithCatalog, PermissionsMeta, RecursiveSize,
+    SelectedFileTelemetry, SelectionModifiers, SidePosition, SortDirection, SortField, Strings,
+    SurfaceTintPreset, SystemIconBucket, SystemIconKey, SystemPlaceKind, TabId, TabState, TagColor,
+    ThemePreset, UiFontPreset, UiLayoutConfig, UpdateInfo, UserPlaces, VaultAutoLock, VfsProvider,
+    ViewMode, VolumeSpace, WindowDecorationsMode, should_auto_check_updates,
 };
 use fm_fs::{LocalFs, UnlockedVaultSummary};
 use fm_index::{
@@ -935,15 +935,14 @@ pub enum Message {
     },
     CancelTransfer,
     TransferProgress(JobProgress),
+    DeleteJobProgress(DeleteProgress),
+    DeleteAnimTick,
+    CancelActiveDelete,
     DismissDeviceSyncNotice(u64),
     DismissStatusNotice,
     FileOpFinished {
         result: Result<(), FsError>,
         select_after: Option<PathBuf>,
-    },
-    MoveToTrashFinished {
-        paths: Vec<PathBuf>,
-        result: Result<(), FsError>,
     },
     RenameOpFinished {
         from: PathBuf,
@@ -1287,6 +1286,38 @@ pub struct QuickLookImageState {
     pub current_index: usize,
 }
 
+/// Estado ativo de uma operação de exclusão (`Shift+Delete`, Lixeira ou Esvaziar Lixeira)
+/// exibido no banner do canvas e na pill do rodapé enquanto o worker trabalha em background.
+#[derive(Debug, Clone)]
+pub struct ActiveDeleteState {
+    pub progress: DeleteProgress,
+    pub targets: Vec<PathBuf>,
+    pub permanent: bool,
+    pub in_vault: bool,
+    pub started_at: Instant,
+    pub anim_phase: f32,
+    pub cancelling: bool,
+}
+
+impl ActiveDeleteState {
+    /// Evita piscar o banner em exclusões instantâneas (< 150 ms) de arquivos individuais.
+    #[must_use]
+    pub fn should_display(&self) -> bool {
+        self.started_at.elapsed() >= Duration::from_millis(150) || self.progress.items_done > 1
+    }
+
+    /// Tempo decorrido formatado de forma curta (`3s`, `1m 12s`).
+    #[must_use]
+    pub fn elapsed_label(&self) -> String {
+        let secs = self.started_at.elapsed().as_secs();
+        if secs < 60 {
+            format!("{secs}s")
+        } else {
+            format!("{}m {:02}s", secs / 60, secs % 60)
+        }
+    }
+}
+
 /// Estado transitório de visualização de documento PDF no QuickLook / Inspetor.
 #[derive(Debug, Clone)]
 pub struct QuickLookPdfState {
@@ -1404,6 +1435,8 @@ pub struct App {
     pub active_transfer: Option<JobProgress>,
     pub active_transfer_dest: Option<PathBuf>,
     pub transfer_cancel: Option<CancellationToken>,
+    pub active_delete: Option<ActiveDeleteState>,
+    pub delete_cancel: Option<CancellationToken>,
     pub device_sync_notice: Option<CompactString>,
     pub device_sync_seq: u64,
     pub pending_select_path: Option<PathBuf>,
@@ -1660,6 +1693,8 @@ impl App {
             active_transfer: None,
             active_transfer_dest: None,
             transfer_cancel: None,
+            active_delete: None,
+            delete_cancel: None,
             device_sync_notice: None,
             device_sync_seq: 0,
             pending_select_path: None,
@@ -4287,8 +4322,8 @@ impl App {
                 has_visible_change,
             } => {
                 // Evita tempestade de re-listagens, cálculo recursivo de tamanho e commits redb
-                // enquanto uma transferência de arquivos está escrevendo ativamente no disco.
-                if self.active_transfer.is_some() {
+                // enquanto uma transferência ou exclusão está modificando ativamente o disco.
+                if self.active_transfer.is_some() || self.active_delete.is_some() {
                     return Task::none();
                 }
                 let Some(tab) = self.current_tab() else {
@@ -5396,6 +5431,10 @@ impl App {
                 if paths.is_empty() {
                     return Task::none();
                 }
+                if self.active_delete.is_some() {
+                    self.status_notice = Some(self.strings().delete_already_running.to_owned());
+                    return Task::none();
+                }
                 let in_vault = self.is_current_tab_vault()
                     || paths.iter().any(|p| self.is_path_inside_unlocked_vault(p));
                 let permanent = permanent || self.is_current_tab_trash() || in_vault;
@@ -5545,6 +5584,158 @@ impl App {
                     }
                 }
             }
+            Message::DeleteAnimTick => {
+                if let Some(active) = &mut self.active_delete {
+                    active.anim_phase = (active.anim_phase + 0.035) % 1.0;
+                }
+                Task::none()
+            }
+            Message::CancelActiveDelete => {
+                if let Some(active) = &mut self.active_delete {
+                    if active.progress.phase == DeletePhase::CheckingLocks {
+                        if let Some(cancel) = self.lock_check_cancel.take() {
+                            cancel.cancel();
+                        }
+                        self.active_delete = None;
+                        self.status_notice =
+                            Some(self.strings().delete_cancelled_notice.to_owned());
+                        return Task::none();
+                    }
+                    if active.progress.cancellable && !active.cancelling {
+                        active.cancelling = true;
+                        if let Some(cancel) = self.delete_cancel.take() {
+                            cancel.cancel();
+                        }
+                    }
+                }
+                Task::none()
+            }
+            Message::DeleteJobProgress(progress) => {
+                let matches_job = self
+                    .active_delete
+                    .as_ref()
+                    .is_some_and(|d| d.progress.job_id == progress.job_id);
+                if !matches_job {
+                    return Task::none();
+                }
+                match &progress.state {
+                    JobState::Running | JobState::Syncing => {
+                        if let Some(active) = &mut self.active_delete {
+                            active.progress = progress;
+                        }
+                        Task::none()
+                    }
+                    JobState::Completed => {
+                        let Some(active) = self.active_delete.take() else {
+                            return Task::none();
+                        };
+                        self.delete_cancel = None;
+                        let strings = self.strings();
+                        match progress.phase {
+                            DeletePhase::DeletingPermanent => {
+                                if progress.items_done > 1 {
+                                    self.status_notice = Some(format!(
+                                        "{} ({} {})",
+                                        strings.delete_completed_notice,
+                                        progress.items_done,
+                                        strings.delete_items_removed
+                                    ));
+                                } else {
+                                    self.status_notice =
+                                        Some(strings.delete_completed_notice.to_owned());
+                                }
+                                let active_refresh = self.refresh_visible_panes();
+                                let trash_tab = self.reload_matching_dir_tabs(
+                                    std::path::Path::new(fm_core::VIRTUAL_TRASH_PATH),
+                                );
+                                Task::batch([active_refresh, trash_tab])
+                            }
+                            DeletePhase::MovingToTrash => {
+                                let restorable_paths: Vec<PathBuf> = active
+                                    .targets
+                                    .into_iter()
+                                    .filter(|p| !self.is_path_inside_unlocked_vault(p))
+                                    .collect();
+                                if !restorable_paths.is_empty() {
+                                    self.push_undo(UndoAction::Trash {
+                                        paths: restorable_paths,
+                                    });
+                                    self.status_notice =
+                                        Some(strings.moved_to_trash_undo_hint.to_owned());
+                                } else {
+                                    self.status_notice =
+                                        Some(strings.delete_completed_notice.to_owned());
+                                }
+                                let active_refresh = self.refresh_visible_panes();
+                                let trash_tab = self.reload_matching_dir_tabs(
+                                    std::path::Path::new(fm_core::VIRTUAL_TRASH_PATH),
+                                );
+                                Task::batch([active_refresh, trash_tab])
+                            }
+                            DeletePhase::EmptyingTrash => {
+                                self.undo_stack
+                                    .retain(|a| !matches!(a, UndoAction::Trash { .. }));
+                                self.status_notice = Some(strings.trash_emptied.to_owned());
+                                let active_refresh = self.refresh_visible_panes();
+                                let trash_tab = self.reload_matching_dir_tabs(
+                                    std::path::Path::new(fm_core::VIRTUAL_TRASH_PATH),
+                                );
+                                Task::batch([active_refresh, trash_tab])
+                            }
+                            DeletePhase::CheckingLocks => Task::none(),
+                        }
+                    }
+                    JobState::Cancelled => {
+                        let Some(active) = self.active_delete.take() else {
+                            return Task::none();
+                        };
+                        self.delete_cancel = None;
+                        if progress.phase == DeletePhase::MovingToTrash {
+                            let moved_count = active.progress.items_done as usize;
+                            let moved_prefix: Vec<PathBuf> = active
+                                .targets
+                                .into_iter()
+                                .take(moved_count)
+                                .filter(|p| !self.is_path_inside_unlocked_vault(p))
+                                .collect();
+                            if !moved_prefix.is_empty() {
+                                self.push_undo(UndoAction::Trash {
+                                    paths: moved_prefix,
+                                });
+                            }
+                        }
+                        self.status_notice =
+                            Some(self.strings().delete_cancelled_notice.to_owned());
+                        let active_refresh = self.refresh_visible_panes();
+                        let trash_tab = self.reload_matching_dir_tabs(std::path::Path::new(
+                            fm_core::VIRTUAL_TRASH_PATH,
+                        ));
+                        Task::batch([active_refresh, trash_tab])
+                    }
+                    JobState::Failed(err_msg) => {
+                        let Some(active) = self.active_delete.take() else {
+                            return Task::none();
+                        };
+                        self.delete_cancel = None;
+                        if fm_core::is_in_use_error_message(err_msg)
+                            && matches!(
+                                progress.phase,
+                                DeletePhase::DeletingPermanent | DeletePhase::MovingToTrash
+                            )
+                        {
+                            return self.inspect_locks_for_failed_op(
+                                PendingLockCheckedOp::Delete {
+                                    paths: active.targets,
+                                    permanent: active.permanent,
+                                    in_vault: active.in_vault,
+                                },
+                            );
+                        }
+                        self.status_notice = Some(err_msg.clone());
+                        self.refresh_visible_panes()
+                    }
+                }
+            }
             Message::DismissDeviceSyncNotice(seq) => {
                 if self.device_sync_seq == seq {
                     self.device_sync_notice = None;
@@ -5567,39 +5758,6 @@ impl App {
                     self.refresh_visible_panes()
                 }
                 Err(err) => {
-                    self.status_notice = Some(format_fs_error_for_ui(&err, self.strings()));
-                    Task::none()
-                }
-            },
-            Message::MoveToTrashFinished { paths, result } => match result {
-                Ok(()) => {
-                    let restorable_paths: Vec<PathBuf> = paths
-                        .into_iter()
-                        .filter(|p| !self.is_path_inside_unlocked_vault(p))
-                        .collect();
-                    if !restorable_paths.is_empty() {
-                        self.push_undo(UndoAction::Trash {
-                            paths: restorable_paths,
-                        });
-                        self.status_notice =
-                            Some(self.strings().moved_to_trash_undo_hint.to_owned());
-                    } else {
-                        self.status_notice = None;
-                    }
-                    let active = self.refresh_visible_panes();
-                    let trash_tab = self.reload_matching_dir_tabs(std::path::Path::new(
-                        fm_core::VIRTUAL_TRASH_PATH,
-                    ));
-                    Task::batch([active, trash_tab])
-                }
-                Err(err) => {
-                    if fm_core::is_in_use_error_message(&err.to_string()) {
-                        return self.inspect_locks_for_failed_op(PendingLockCheckedOp::Delete {
-                            paths,
-                            permanent: false,
-                            in_vault: false,
-                        });
-                    }
                     self.status_notice = Some(format_fs_error_for_ui(&err, self.strings()));
                     Task::none()
                 }
@@ -5647,11 +5805,24 @@ impl App {
                 force_modal_on_empty,
             } => {
                 self.lock_check_cancel = None;
+                let was_cancelled_delete = matches!(op, PendingLockCheckedOp::Delete { .. })
+                    && !force_modal_on_empty
+                    && self
+                        .active_delete
+                        .as_ref()
+                        .is_none_or(|d| d.progress.phase != DeletePhase::CheckingLocks)
+                    && !matches!(self.active_dialog, Some(ActiveDialog::FileInUse { .. }));
+                if was_cancelled_delete {
+                    return Task::none();
+                }
                 if force_modal_on_empty && !report.is_blocked() {
                     report.locked_roots = op.target_paths();
                     report.sandbox_limited = true;
                 }
                 if report.is_blocked() {
+                    if matches!(op, PendingLockCheckedOp::Delete { .. }) {
+                        self.active_delete = None;
+                    }
                     self.active_dialog = Some(ActiveDialog::FileInUse {
                         op,
                         report,
@@ -7906,6 +8077,11 @@ impl App {
                 iced::time::every(Duration::from_millis(200)).map(|_| Message::QuickLookAudioTick),
             );
         }
+        if self.active_delete.is_some() {
+            subs.push(
+                iced::time::every(Duration::from_millis(40)).map(|_| Message::DeleteAnimTick),
+            );
+        }
         Subscription::batch(subs)
     }
 
@@ -9895,14 +10071,11 @@ impl App {
                 in_vault,
             }),
             ActiveDialog::ConfirmEmptyTrash => {
-                let notice = self.strings().trash_emptied.to_owned();
-                Task::perform(async move { vfs.empty_trash().await }, move |result| {
-                    Message::TrashActionFinished {
-                        notice: notice.clone(),
-                        clear_trash_undo: true,
-                        result,
-                    }
-                })
+                if self.active_delete.is_some() {
+                    self.status_notice = Some(self.strings().delete_already_running.to_owned());
+                    return Task::none();
+                }
+                self.dispatch_empty_trash_job()
             }
             ActiveDialog::Conflict { .. } | ActiveDialog::FileInUse { .. } => Task::none(),
         }
@@ -9936,6 +10109,35 @@ impl App {
         let cancel = CancellationToken::new();
         self.lock_check_cancel = Some(cancel.clone());
         let paths = op.target_paths();
+
+        if let PendingLockCheckedOp::Delete {
+            paths: del_paths,
+            permanent,
+            in_vault,
+        } = &op
+        {
+            let job_id = self.next_job_id;
+            self.next_job_id += 1;
+            self.active_delete = Some(ActiveDeleteState {
+                progress: DeleteProgress {
+                    job_id,
+                    phase: DeletePhase::CheckingLocks,
+                    target_label: fm_fs::format_delete_target_label(del_paths),
+                    target_count: del_paths.len(),
+                    items_done: 0,
+                    items_total: None,
+                    current_item: CompactString::default(),
+                    cancellable: true,
+                    state: JobState::Running,
+                },
+                targets: del_paths.clone(),
+                permanent: *permanent,
+                in_vault: *in_vault,
+                started_at: Instant::now(),
+                anim_phase: 0.0,
+                cancelling: false,
+            });
+        }
 
         Task::perform(
             async move {
@@ -9980,22 +10182,9 @@ impl App {
                 in_vault,
             } => {
                 if permanent || in_vault {
-                    Task::perform(
-                        async move { vfs.delete_permanent(&paths).await },
-                        |result| Message::FileOpFinished {
-                            result,
-                            select_after: None,
-                        },
-                    )
+                    self.dispatch_permanent_delete_job(paths, in_vault)
                 } else {
-                    let trashed_paths = paths.clone();
-                    Task::perform(
-                        async move { vfs.move_to_trash(&paths).await },
-                        move |result| Message::MoveToTrashFinished {
-                            paths: trashed_paths,
-                            result,
-                        },
-                    )
+                    self.dispatch_trash_delete_job(paths)
                 }
             }
             PendingLockCheckedOp::Rename { src, dst } => {
@@ -10015,6 +10204,181 @@ impl App {
                 policy,
             } => self.dispatch_transfer_unchecked(CopyMode::Move, sources, dest_dir, policy),
         }
+    }
+
+    fn dispatch_permanent_delete_job(
+        &mut self,
+        paths: Vec<PathBuf>,
+        in_vault: bool,
+    ) -> Task<Message> {
+        if let Some(prev) = self.delete_cancel.take() {
+            prev.cancel();
+        }
+        let (started_at, anim_phase) = self
+            .active_delete
+            .as_ref()
+            .map(|d| (d.started_at, d.anim_phase))
+            .unwrap_or_else(|| (Instant::now(), 0.0));
+        let job_id = self.next_job_id;
+        self.next_job_id += 1;
+        let cancel = CancellationToken::new();
+        self.delete_cancel = Some(cancel.clone());
+
+        let target_label = fm_fs::format_delete_target_label(&paths);
+        self.active_delete = Some(ActiveDeleteState {
+            progress: DeleteProgress {
+                job_id,
+                phase: DeletePhase::DeletingPermanent,
+                target_label: target_label.clone(),
+                target_count: paths.len(),
+                items_done: 0,
+                items_total: None,
+                current_item: target_label,
+                cancellable: true,
+                state: JobState::Running,
+            },
+            targets: paths.clone(),
+            permanent: true,
+            in_vault,
+            started_at,
+            anim_phase,
+            cancelling: false,
+        });
+
+        let vaults = self.vfs.vaults();
+        let delete_stream = stream::channel(32, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let handle = tokio::spawn(async move {
+                let _ = fm_fs::run_permanent_delete_job(job_id, paths, vaults, cancel, tx).await;
+            });
+            while let Some(mut progress) = rx.recv().await {
+                while matches!(progress.state, JobState::Running) {
+                    match rx.try_recv() {
+                        Ok(newer) => progress = newer,
+                        Err(_) => break,
+                    }
+                }
+                if output
+                    .send(Message::DeleteJobProgress(progress))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            let _ = handle.await;
+        });
+
+        Task::stream(delete_stream)
+    }
+
+    fn dispatch_trash_delete_job(&mut self, paths: Vec<PathBuf>) -> Task<Message> {
+        if let Some(prev) = self.delete_cancel.take() {
+            prev.cancel();
+        }
+        let (started_at, anim_phase) = self
+            .active_delete
+            .as_ref()
+            .map(|d| (d.started_at, d.anim_phase))
+            .unwrap_or_else(|| (Instant::now(), 0.0));
+        let job_id = self.next_job_id;
+        self.next_job_id += 1;
+        let cancel = CancellationToken::new();
+        self.delete_cancel = Some(cancel.clone());
+
+        let target_label = fm_fs::format_delete_target_label(&paths);
+        self.active_delete = Some(ActiveDeleteState {
+            progress: DeleteProgress {
+                job_id,
+                phase: DeletePhase::MovingToTrash,
+                target_label: target_label.clone(),
+                target_count: paths.len(),
+                items_done: 0,
+                items_total: Some(paths.len() as u64),
+                current_item: target_label,
+                cancellable: true,
+                state: JobState::Running,
+            },
+            targets: paths.clone(),
+            permanent: false,
+            in_vault: false,
+            started_at,
+            anim_phase,
+            cancelling: false,
+        });
+
+        let vaults = self.vfs.vaults();
+        let delete_stream = stream::channel(32, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let handle = tokio::spawn(async move {
+                let _ = fm_fs::run_trash_delete_job(job_id, paths, vaults, cancel, tx).await;
+            });
+            while let Some(mut progress) = rx.recv().await {
+                while matches!(progress.state, JobState::Running) {
+                    match rx.try_recv() {
+                        Ok(newer) => progress = newer,
+                        Err(_) => break,
+                    }
+                }
+                if output
+                    .send(Message::DeleteJobProgress(progress))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            let _ = handle.await;
+        });
+
+        Task::stream(delete_stream)
+    }
+
+    fn dispatch_empty_trash_job(&mut self) -> Task<Message> {
+        if let Some(prev) = self.delete_cancel.take() {
+            prev.cancel();
+        }
+        let job_id = self.next_job_id;
+        self.next_job_id += 1;
+
+        self.active_delete = Some(ActiveDeleteState {
+            progress: DeleteProgress {
+                job_id,
+                phase: DeletePhase::EmptyingTrash,
+                target_label: CompactString::default(),
+                target_count: 0,
+                items_done: 0,
+                items_total: None,
+                current_item: CompactString::default(),
+                cancellable: false,
+                state: JobState::Running,
+            },
+            targets: Vec::new(),
+            permanent: true,
+            in_vault: false,
+            started_at: Instant::now(),
+            anim_phase: 0.0,
+            cancelling: false,
+        });
+
+        let delete_stream = stream::channel(16, async move |mut output| {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let handle = tokio::spawn(async move {
+                let _ = fm_fs::run_empty_trash_job(job_id, tx).await;
+            });
+            while let Some(progress) = rx.recv().await {
+                if output
+                    .send(Message::DeleteJobProgress(progress))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            let _ = handle.await;
+        });
+
+        Task::stream(delete_stream)
     }
 
     fn start_clipboard_paste(&mut self) -> Task<Message> {
@@ -14014,6 +14378,35 @@ mod tests {
             super::normalize_editor_text_for_save(&content_with_nl.text(), true, true),
             "linha1\r\nlinha2\r\n"
         );
+    }
+
+    #[test]
+    fn active_delete_state_respects_anti_flicker_and_elapsed_formatting() {
+        let fresh = super::ActiveDeleteState {
+            progress: fm_core::DeleteProgress {
+                job_id: 1,
+                phase: fm_core::DeletePhase::DeletingPermanent,
+                target_label: compact_str::CompactString::new("PastaGrande"),
+                target_count: 1,
+                items_done: 0,
+                items_total: None,
+                current_item: compact_str::CompactString::default(),
+                cancellable: true,
+                state: fm_core::JobState::Running,
+            },
+            targets: vec![std::path::PathBuf::from("/tmp/PastaGrande")],
+            permanent: true,
+            in_vault: false,
+            started_at: std::time::Instant::now(),
+            anim_phase: 0.0,
+            cancelling: false,
+        };
+        assert!(!fresh.should_display());
+        assert_eq!(fresh.elapsed_label(), "0s");
+
+        let mut progressed = fresh.clone();
+        progressed.progress.items_done = 25;
+        assert!(progressed.should_display());
     }
 
     #[test]
