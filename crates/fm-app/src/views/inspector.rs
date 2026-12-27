@@ -7,13 +7,14 @@ use fm_theme::{
 use iced::Alignment::Center;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, stroke};
 use iced::widget::{
-    Space, button, column, container, image, mouse_area, pick_list, row, scrollable, space, text,
-    text_editor, text_input,
+    Space, button, column, container, image, mouse_area, pick_list, row, scrollable, slider, space,
+    text, text_editor, text_input,
 };
 use iced::{ContentFit, Element, Length, Padding, Point, Radians, Rectangle, Renderer, Theme};
 use lucide_icons::iced::{
     icon_chevron_left, icon_chevron_right, icon_external_link, icon_file_text, icon_folder,
-    icon_minus, icon_plus, icon_search, icon_x,
+    icon_minus, icon_music, icon_pause, icon_play, icon_plus, icon_search, icon_skip_back,
+    icon_skip_forward, icon_x,
 };
 
 use crate::app::{
@@ -511,6 +512,11 @@ pub fn quicklook_modal<'a>(
             .map(|(_, h)| h)
     });
     let pdf_state = entry.and_then(|e| app.quicklook_pdf.as_ref().filter(|pdf| pdf.path == e.path));
+    let audio_state = app.quicklook_audio.as_ref();
+
+    if let Some(audio) = audio_state {
+        return audio_quicklook_card(audio, palette, strings);
+    }
 
     let modal_w = if pdf_state.is_some() {
         (app.window_size.width - 96.0).clamp(520.0, 820.0)
@@ -836,6 +842,221 @@ pub fn quicklook_modal<'a>(
     )
     .padding(20)
     .style(styles::modal_card(palette));
+
+    modal_overlay_backdrop(card)
+}
+
+/// Mini player compacto de áudio no QuickLook (`Space`), inspirado na pré-visualização limpa com disco e barra inferior.
+fn audio_quicklook_card<'a>(
+    audio: &'a crate::app::QuickLookAudioState,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    let title = sanitize_single_line(audio.title.as_str());
+    let track_badge = if audio.playlist.len() > 1 {
+        format!(
+            "{} {} / {}",
+            strings.audio_track_label,
+            audio.current_index + 1,
+            audio.playlist.len()
+        )
+    } else {
+        audio.format_label.to_owned()
+    };
+
+    let channels_label = match audio.channels {
+        1 => "Mono",
+        2 => "Estéreo",
+        n if n > 2 => "Multi",
+        _ => "",
+    };
+    let tech_subtitle = if audio.loading {
+        strings.audio_loading.to_owned()
+    } else if audio.sample_rate > 0 {
+        let khz = audio.sample_rate as f32 / 1000.0;
+        if channels_label.is_empty() {
+            format!("{} · {khz:.1} kHz", audio.format_label)
+        } else {
+            format!("{} · {khz:.1} kHz · {channels_label}", audio.format_label)
+        }
+    } else {
+        audio.format_label.to_owned()
+    };
+
+    let disc_outer = container(
+        container(
+            container(
+                container(icon_music().size(22).color(palette.on_accent))
+                    .width(Length::Fixed(46.0))
+                    .height(Length::Fixed(46.0))
+                    .align_x(Center)
+                    .align_y(Center)
+                    .style(move |_| {
+                        styles::panel_surface(
+                            palette.accent_primary,
+                            palette.surface_lowest,
+                            9999.0,
+                        )
+                    }),
+            )
+            .width(Length::Fixed(96.0))
+            .height(Length::Fixed(96.0))
+            .align_x(Center)
+            .align_y(Center)
+            .style(move |_| {
+                styles::panel_surface(palette.surface_high, palette.border_strong, 9999.0)
+            }),
+        )
+        .width(Length::Fixed(148.0))
+        .height(Length::Fixed(148.0))
+        .align_x(Center)
+        .align_y(Center)
+        .style(move |_| styles::panel_surface(palette.surface_low, palette.accent_border, 9999.0)),
+    )
+    .width(Length::Fill)
+    .align_x(Center)
+    .padding([6, 0]);
+
+    let can_prev = audio.current_index > 0 || audio.position_secs > 3.0;
+    let can_next = audio.current_index + 1 < audio.playlist.len();
+    let has_player = audio.player.is_some();
+
+    let mut prev_btn = button(icon_skip_back().size(15).color(if can_prev {
+        palette.text_primary
+    } else {
+        palette.text_muted
+    }))
+    .padding([6, 8])
+    .style(styles::ghost_button(palette, 8.0));
+    if can_prev {
+        prev_btn = prev_btn.on_press(Message::QuickLookAudioPrevTrack);
+    }
+
+    let play_icon = if audio.is_playing {
+        icon_pause().size(16).color(palette.on_accent)
+    } else {
+        icon_play().size(16).color(palette.on_accent)
+    };
+    let mut play_btn = button(play_icon)
+        .padding([7, 10])
+        .style(styles::pill_primary_button(palette));
+    if has_player {
+        play_btn = play_btn.on_press(Message::QuickLookAudioTogglePlayPause);
+    }
+
+    let mut next_btn = button(icon_skip_forward().size(15).color(if can_next {
+        palette.text_primary
+    } else {
+        palette.text_muted
+    }))
+    .padding([6, 8])
+    .style(styles::ghost_button(palette, 8.0));
+    if can_next {
+        next_btn = next_btn.on_press(Message::QuickLookAudioNextTrack);
+    }
+
+    let max_secs = audio.duration_secs.max(1.0);
+    let cur_secs = audio.position_secs.clamp(0.0, max_secs);
+    let elapsed_txt = fm_preview::format_audio_time(audio.position_secs);
+    let total_txt = if audio.duration_secs > 0.0 {
+        fm_preview::format_audio_time(audio.duration_secs)
+    } else {
+        "--:--".to_owned()
+    };
+
+    let controls_bar = container(
+        row![
+            prev_btn,
+            play_btn,
+            next_btn,
+            text(elapsed_txt)
+                .size(11.5)
+                .font(FONT_MONO)
+                .color(palette.text_primary),
+            slider(0.0..=max_secs, cur_secs, Message::QuickLookAudioSeek)
+                .step(0.5_f32)
+                .width(Length::Fill)
+                .style(styles::themed_slider_style(palette)),
+            text(total_txt)
+                .size(11.5)
+                .font(FONT_MONO)
+                .color(palette.text_secondary),
+        ]
+        .spacing(8)
+        .align_y(Center),
+    )
+    .width(Length::Fill)
+    .padding([8, 12])
+    .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 12.0));
+
+    let mut content = column![
+        row![
+            container(
+                text(track_badge)
+                    .size(10.5)
+                    .font(FONT_MONO)
+                    .color(palette.accent_primary),
+            )
+            .padding([3, 8])
+            .style(styles::badge_container(
+                palette.accent_surface,
+                palette.accent_primary,
+                palette.accent_border,
+                9999.0,
+            )),
+            space::horizontal(),
+            button(icon_x().size(14).color(palette.text_primary))
+                .padding([4, 6])
+                .style(styles::ghost_button(palette, 8.0))
+                .on_press(Message::CloseQuickLook),
+        ]
+        .align_y(Center),
+        text(title)
+            .size(14.5)
+            .font(FONT_UI_BOLD)
+            .color(palette.text_primary)
+            .width(Length::Fill)
+            .align_x(Center),
+        disc_outer,
+        text(tech_subtitle)
+            .size(11)
+            .font(FONT_MONO)
+            .color(palette.text_muted)
+            .width(Length::Fill)
+            .align_x(Center),
+    ]
+    .spacing(8)
+    .width(Length::Fill)
+    .align_x(Center);
+
+    if let Some(err) = &audio.error {
+        content = content.push(
+            container(text(err.as_str()).size(11.5).color(palette.status_error))
+                .width(Length::Fill)
+                .padding([8, 10])
+                .style(move |_| {
+                    styles::panel_surface(
+                        iced::Color {
+                            a: 0.12,
+                            ..palette.status_error
+                        },
+                        palette.status_error,
+                        8.0,
+                    )
+                }),
+        );
+    }
+
+    content = content.push(controls_bar).push(
+        text(strings.audio_exit_hint)
+            .size(10.5)
+            .font(FONT_MONO)
+            .color(palette.text_muted),
+    );
+
+    let card = container(content.width(Length::Fixed(440.0)))
+        .padding(18)
+        .style(styles::modal_card(palette));
 
     modal_overlay_backdrop(card)
 }

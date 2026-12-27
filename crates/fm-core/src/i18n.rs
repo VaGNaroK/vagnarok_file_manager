@@ -769,6 +769,13 @@ pub struct Strings {
     pub layout_dock_hide: &'static str,
     pub layout_toggle_footer: &'static str,
     pub layout_spacer: &'static str,
+    pub audio_prev_track: &'static str,
+    pub audio_next_track: &'static str,
+    pub audio_play: &'static str,
+    pub audio_pause: &'static str,
+    pub audio_loading: &'static str,
+    pub audio_track_label: &'static str,
+    pub audio_exit_hint: &'static str,
     pub tip_view_options: &'static str,
     pub tip_refresh: &'static str,
     pub theme_silver_mist: &'static str,
@@ -1741,6 +1748,13 @@ impl Strings {
         let layout_dock_hide = resolve("layout-dock-hide");
         let layout_toggle_footer = resolve("layout-toggle-footer");
         let layout_spacer = resolve("layout-spacer");
+        let audio_prev_track = resolve("audio-prev-track");
+        let audio_next_track = resolve("audio-next-track");
+        let audio_play = resolve("audio-play");
+        let audio_pause = resolve("audio-pause");
+        let audio_loading = resolve("audio-loading");
+        let audio_track_label = resolve("audio-track-label");
+        let audio_exit_hint = resolve("audio-exit-hint");
         let tip_view_options = resolve("tip-view-options");
         let tip_refresh = resolve("tip-refresh");
         let theme_silver_mist = resolve("theme-silver-mist");
@@ -2482,6 +2496,13 @@ impl Strings {
             layout_dock_hide,
             layout_toggle_footer,
             layout_spacer,
+            audio_prev_track,
+            audio_next_track,
+            audio_play,
+            audio_pause,
+            audio_loading,
+            audio_track_label,
+            audio_exit_hint,
             tip_view_options,
             tip_refresh,
             theme_silver_mist,

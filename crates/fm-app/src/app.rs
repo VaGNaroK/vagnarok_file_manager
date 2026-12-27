@@ -706,6 +706,16 @@ pub enum Message {
     ToggleHeroCard,
     ToggleQuickLook,
     CloseQuickLook,
+    QuickLookAudioLoaded {
+        request_id: u64,
+        path: PathBuf,
+        result: Result<Arc<fm_preview::AudioPreviewPlayer>, String>,
+    },
+    QuickLookAudioTogglePlayPause,
+    QuickLookAudioSeek(f32),
+    QuickLookAudioPrevTrack,
+    QuickLookAudioNextTrack,
+    QuickLookAudioTick,
     CanvasScrolled {
         pane: SplitPane,
         offset_y: f32,
@@ -1211,6 +1221,24 @@ pub struct QuickLookPdfState {
     pub error: Option<fm_preview::PdfPreviewError>,
 }
 
+/// Estado transitório do mini player de áudio no QuickLook (`Space`).
+#[derive(Debug)]
+pub struct QuickLookAudioState {
+    pub path: PathBuf,
+    pub title: String,
+    pub playlist: Vec<(PathBuf, String)>,
+    pub current_index: usize,
+    pub player: Option<Arc<fm_preview::AudioPreviewPlayer>>,
+    pub position_secs: f32,
+    pub duration_secs: f32,
+    pub is_playing: bool,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub format_label: &'static str,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
 pub struct App {
     pub vfs: Arc<LocalFs>,
     pub places: UserPlaces,
@@ -1319,6 +1347,7 @@ pub struct App {
     pub quicklook_extension: String,
     pub quicklook_image: Option<(PathBuf, image::Handle)>,
     pub quicklook_pdf: Option<QuickLookPdfState>,
+    pub quicklook_audio: Option<QuickLookAudioState>,
     pub drives: Vec<DriveInfo>,
     pub home_subdirs: Vec<PathBuf>,
     pub sidebar_home_expanded: bool,
@@ -1572,6 +1601,7 @@ impl App {
             quicklook_extension: String::new(),
             quicklook_image: None,
             quicklook_pdf: None,
+            quicklook_audio: None,
             drives: Vec::new(),
             home_subdirs: Vec::new(),
             sidebar_home_expanded: false,
@@ -3313,6 +3343,7 @@ impl App {
                     .and_then(|t| t.selection.single_selected(&t.visible_entries))
                     .cloned();
                 if self.quicklook_open {
+                    self.stop_quicklook_audio();
                     self.quicklook_open = false;
                     self.quicklook_image = None;
                     self.quicklook_pdf = None;
@@ -3328,11 +3359,123 @@ impl App {
                 Task::none()
             }
             Message::CloseQuickLook => {
+                self.stop_quicklook_audio();
                 self.quicklook_open = false;
                 self.quicklook_image = None;
                 self.quicklook_pdf = None;
                 if let Some(cancel) = self.preview_cancel.take() {
                     cancel.cancel();
+                }
+                Task::none()
+            }
+            Message::QuickLookAudioLoaded {
+                request_id,
+                path,
+                result,
+            } => {
+                if request_id != self.preview_request_id || !self.quicklook_open {
+                    if let Ok(player) = result {
+                        player.stop();
+                    }
+                    return Task::none();
+                }
+                let Some(audio) = &mut self.quicklook_audio else {
+                    if let Ok(player) = result {
+                        player.stop();
+                    }
+                    return Task::none();
+                };
+                if audio.path != path {
+                    if let Ok(player) = result {
+                        player.stop();
+                    }
+                    return Task::none();
+                }
+                audio.loading = false;
+                match result {
+                    Ok(player) => {
+                        let meta = player.meta();
+                        audio.duration_secs = meta.duration.map(|d| d.as_secs_f32()).unwrap_or(0.0);
+                        audio.sample_rate = meta.sample_rate;
+                        audio.channels = meta.channels;
+                        audio.format_label = meta.format_label;
+                        audio.is_playing = true;
+                        audio.position_secs = 0.0;
+                        audio.error = None;
+                        audio.player = Some(player);
+                    }
+                    Err(err) => {
+                        audio.is_playing = false;
+                        audio.error = Some(err);
+                    }
+                }
+                Task::none()
+            }
+            Message::QuickLookAudioTogglePlayPause => {
+                if let Some(audio) = &mut self.quicklook_audio
+                    && let Some(player) = &audio.player
+                {
+                    player.toggle_play_pause();
+                    audio.is_playing = !audio.is_playing;
+                }
+                Task::none()
+            }
+            Message::QuickLookAudioSeek(target_secs) => {
+                if let Some(audio) = &mut self.quicklook_audio
+                    && let Some(player) = &audio.player
+                {
+                    let clamped = target_secs.clamp(0.0, audio.duration_secs.max(0.0));
+                    audio.position_secs = clamped;
+                    player.seek(Duration::from_secs_f32(clamped));
+                }
+                Task::none()
+            }
+            Message::QuickLookAudioPrevTrack => {
+                let restart_only = self
+                    .quicklook_audio
+                    .as_ref()
+                    .is_some_and(|a| a.position_secs > 3.0 && a.player.is_some());
+                if restart_only {
+                    return self.update(Message::QuickLookAudioSeek(0.0));
+                }
+                let next_idx = self
+                    .quicklook_audio
+                    .as_ref()
+                    .filter(|a| a.current_index > 0)
+                    .map(|a| a.current_index - 1);
+                if let Some(idx) = next_idx {
+                    return self.switch_quicklook_audio_track(idx);
+                }
+                Task::none()
+            }
+            Message::QuickLookAudioNextTrack => {
+                let next_idx = self
+                    .quicklook_audio
+                    .as_ref()
+                    .filter(|a| a.current_index + 1 < a.playlist.len())
+                    .map(|a| a.current_index + 1);
+                if let Some(idx) = next_idx {
+                    return self.switch_quicklook_audio_track(idx);
+                }
+                Task::none()
+            }
+            Message::QuickLookAudioTick => {
+                let mut auto_advance = false;
+                if let Some(audio) = &mut self.quicklook_audio
+                    && let Some(player) = &audio.player
+                {
+                    let snap = player.snapshot();
+                    audio.position_secs = snap.position.as_secs_f32();
+                    if let Some(dur) = snap.duration {
+                        audio.duration_secs = dur.as_secs_f32();
+                    }
+                    audio.is_playing = snap.is_playing;
+                    if snap.finished && audio.current_index + 1 < audio.playlist.len() {
+                        auto_advance = true;
+                    }
+                }
+                if auto_advance {
+                    return self.update(Message::QuickLookAudioNextTrack);
                 }
                 Task::none()
             }
@@ -7400,6 +7543,11 @@ impl App {
                     .map(|_| Message::MarqueeAutoScrollTick),
             );
         }
+        if self.quicklook_open && self.quicklook_audio.is_some() {
+            subs.push(
+                iced::time::every(Duration::from_millis(200)).map(|_| Message::QuickLookAudioTick),
+            );
+        }
         Subscription::batch(subs)
     }
 
@@ -10068,7 +10216,104 @@ impl App {
         )
     }
 
+    fn stop_quicklook_audio(&mut self) {
+        if let Some(audio) = self.quicklook_audio.take()
+            && let Some(player) = audio.player
+        {
+            player.stop();
+        }
+    }
+
+    fn switch_quicklook_audio_track(&mut self, next_index: usize) -> Task<Message> {
+        let Some((path, title, playlist)) = self.quicklook_audio.as_ref().and_then(|a| {
+            a.playlist
+                .get(next_index)
+                .map(|(p, t)| (p.clone(), t.clone(), a.playlist.clone()))
+        }) else {
+            return Task::none();
+        };
+
+        // Sincroniza a seleção na aba atual com a faixa tocando no mini player.
+        if let Some(tab) = self.current_tab_mut()
+            && let Some(entry_idx) = tab.visible_entries.iter().position(|e| e.path == path)
+        {
+            tab.selection.select_single(entry_idx, &tab.visible_entries);
+        }
+
+        self.start_quicklook_audio_session(path, title, playlist, next_index)
+    }
+
+    fn start_quicklook_audio_session(
+        &mut self,
+        path: PathBuf,
+        title: String,
+        playlist: Vec<(PathBuf, String)>,
+        current_index: usize,
+    ) -> Task<Message> {
+        self.stop_quicklook_audio();
+        if let Some(prev) = self.preview_cancel.take() {
+            prev.cancel();
+        }
+        self.preview_request_id += 1;
+        let req_id = self.preview_request_id;
+        let cancel = CancellationToken::new();
+        self.preview_cancel = Some(cancel.clone());
+
+        let ext_owned = path.extension().and_then(|e| e.to_str()).map(str::to_owned);
+        let format_label = fm_preview::audio_format_label(ext_owned.as_deref());
+
+        self.quicklook_audio = Some(QuickLookAudioState {
+            path: path.clone(),
+            title,
+            playlist,
+            current_index,
+            player: None,
+            position_secs: 0.0,
+            duration_secs: 0.0,
+            is_playing: false,
+            sample_rate: 0,
+            channels: 0,
+            format_label,
+            loading: true,
+            error: None,
+        });
+
+        let is_in_archive = fm_fs::archive::is_inside_archive_path(&path);
+        let is_in_vault = self.active_vault_root_for_path(&path).is_some();
+        let vfs = Arc::clone(&self.vfs);
+        Task::perform(
+            async move {
+                let input = if is_in_archive || is_in_vault {
+                    match vfs
+                        .read_bytes(&path, fm_preview::MAX_AUDIO_MEMORY_BYTES, cancel)
+                        .await
+                    {
+                        Ok(bytes) => fm_preview::AudioSourceInput::MemoryBytes {
+                            bytes,
+                            ext: ext_owned,
+                        },
+                        Err(err) => {
+                            return (req_id, path, Err(err.to_string()));
+                        }
+                    }
+                } else {
+                    fm_preview::AudioSourceInput::LocalFile(path.clone())
+                };
+                let res = fm_preview::AudioPreviewPlayer::start(input)
+                    .await
+                    .map(Arc::new);
+                (req_id, path, res)
+            },
+            |(request_id, path, result)| Message::QuickLookAudioLoaded {
+                request_id,
+                path,
+                result,
+            },
+        )
+    }
+
     fn maybe_load_preview(&mut self, entry: Option<&FileEntry>) -> Task<Message> {
+        self.stop_quicklook_audio();
         if let Some(prev) = self.preview_cancel.take() {
             prev.cancel();
         }
@@ -10082,6 +10327,37 @@ impl App {
         };
         if entry.kind.is_dir_like() {
             return Task::none();
+        }
+
+        if self.quicklook_open && fm_preview::is_audio_extension(entry.extension.as_deref()) {
+            let playlist: Vec<(PathBuf, String)> = self
+                .current_tab()
+                .map(|t| {
+                    t.visible_entries
+                        .iter()
+                        .filter(|e| {
+                            !e.kind.is_dir_like()
+                                && fm_preview::is_audio_extension(e.extension.as_deref())
+                        })
+                        .map(|e| (e.path.clone(), e.name.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let current_index = playlist
+                .iter()
+                .position(|(p, _)| *p == entry.path)
+                .unwrap_or(0);
+            let playlist = if playlist.is_empty() {
+                vec![(entry.path.clone(), entry.name.to_string())]
+            } else {
+                playlist
+            };
+            return self.start_quicklook_audio_session(
+                entry.path.clone(),
+                entry.name.to_string(),
+                playlist,
+                current_index,
+            );
         }
         self.preview_request_id += 1;
         let req_id = self.preview_request_id;
@@ -11000,6 +11276,42 @@ impl App {
             }
             keyboard::Key::Named(Named::Space) if !modifiers.control() && !modifiers.alt() => {
                 self.update(Message::ToggleQuickLook)
+            }
+            keyboard::Key::Character("p" | "P" | "k" | "K")
+                if self.quicklook_open
+                    && self.quicklook_audio.is_some()
+                    && !modifiers.control()
+                    && !modifiers.alt() =>
+            {
+                self.update(Message::QuickLookAudioTogglePlayPause)
+            }
+            keyboard::Key::Named(Named::ArrowLeft)
+                if self.quicklook_open && self.quicklook_audio.is_some() && !modifiers.alt() =>
+            {
+                if modifiers.shift() {
+                    self.update(Message::QuickLookAudioPrevTrack)
+                } else {
+                    let cur = self
+                        .quicklook_audio
+                        .as_ref()
+                        .map(|a| a.position_secs)
+                        .unwrap_or(0.0);
+                    self.update(Message::QuickLookAudioSeek((cur - 5.0).max(0.0)))
+                }
+            }
+            keyboard::Key::Named(Named::ArrowRight)
+                if self.quicklook_open && self.quicklook_audio.is_some() && !modifiers.alt() =>
+            {
+                if modifiers.shift() {
+                    self.update(Message::QuickLookAudioNextTrack)
+                } else {
+                    let cur = self
+                        .quicklook_audio
+                        .as_ref()
+                        .map(|a| a.position_secs)
+                        .unwrap_or(0.0);
+                    self.update(Message::QuickLookAudioSeek(cur + 5.0))
+                }
             }
             keyboard::Key::Named(Named::Escape) => {
                 if self.layout_drag.is_some() {

@@ -47,6 +47,10 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 ## [Não lançado]
 
 ### Adicionado
+- **Pré-visualização de Áudio no QuickLook (`Space`) com Mini Player 100% Rust (`rodio` + `symphonia`)**:
+  - Novo módulo `fm-preview::audio` com decodificação 100% Rust puro para **`.mp3`, `.ogg`/`.oga`, `.flac`, `.wav`, `.m4a` e `.aac`** rodando em thread dedicada (zero bloqueio da UI, compartilhamento permissivo no Windows e reprodução direta em RAM até `64 MiB` para áudios dentro de compactados abertos e cofres `.vault`).
+  - Mini player compacto no QuickLook (`Space`) com **auto-play**, botões **Faixa anterior (`⏮`)**, **Play/Pause (`▶/⏸`, teclas `P`/`K`)** e **Próxima faixa (`⏭`)** navegando pelos áudios da pasta atual (com avanço automático ao fim da faixa), **barra de progresso arrastável (`slider`)** e contador **`MM:SS`**; apertar **`Space`** (ou `Esc`/`×`) novamente encerra imediatamente a reprodução e fecha o player.
+  - Adicionados `libasound2-dev` no CI/CD Linux (`.github/workflows/ci.yml` e `release.yml`) e `--socket=pulseaudio` no manifesto Flatpak (`packaging/flatpak/dev.vagnarok.FileManager.yml`).
 - **Editor Visual de Layout da GUI (`Editar layout`) com arrastar-e-soltar ao vivo e confirmação transacional**:
   - Novo ícone de edição de layout (`icon_sliders_horizontal`) na barra superior esquerda (logo após `← → ↻ [Painel Lateral]`) e botão **Editar layout** em **Preferências → Aparência → Layout**.
   - **Modo de edição transacional (`layout_edit_draft`)**: banner superior com **`Confirmar`**, **`Cancelar` (`Esc`)**, **`Restaurar padrão`** e alternadores rápidos para *Hero Card* e *Rodapé*, além da paleta **Itens disponíveis** (com espaçador flexível `FlexSpacer` e zona para ocultar itens).

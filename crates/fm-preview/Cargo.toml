@@ -14,5 +14,6 @@ image.workspace = true
 lru.workspace = true
 redb.workspace = true
 resvg.workspace = true
+rodio.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

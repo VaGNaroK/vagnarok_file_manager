@@ -1,9 +1,15 @@
 //! Pipeline de geração de thumbnails SIMD, SVG (`resvg`), cache LRU + persistente (`redb`) e QuickLook.
 
+pub mod audio;
 pub mod disk_cache;
 pub mod icons;
 pub mod pdf;
 pub mod thumbs;
+
+pub use audio::{
+    AudioPlaybackSnapshot, AudioPreviewPlayer, AudioProbeMeta, AudioSourceInput,
+    MAX_AUDIO_MEMORY_BYTES, audio_format_label, format_audio_time, is_audio_extension,
+};
 
 pub use disk_cache::DiskThumbnailCache;
 pub use icons::{DEFAULT_ICON_CACHE_CAPACITY, SystemIconCache, rasterize_system_icon};
