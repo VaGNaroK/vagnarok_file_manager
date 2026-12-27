@@ -991,14 +991,10 @@ pub fn quicklook_modal<'a>(
                         .font(FONT_UI_SEMIBOLD)
                         .color(palette.text_primary),
                     space::horizontal(),
-                    button(
-                        text(strings.cancel)
-                            .size(11)
-                            .color(palette.text_secondary),
-                    )
-                    .padding([4, 9])
-                    .style(styles::ghost_button(palette, 6.0))
-                    .on_press(Message::QuickLookTextCancelPending),
+                    button(text(strings.cancel).size(11).color(palette.text_secondary),)
+                        .padding([4, 9])
+                        .style(styles::ghost_button(palette, 6.0))
+                        .on_press(Message::QuickLookTextCancelPending),
                     button(
                         text(strings.quicklook_discard)
                             .size(11)
@@ -1034,16 +1030,12 @@ pub fn quicklook_modal<'a>(
         }
 
         if let Some(err) = &ql_text.save_error {
-            let err_bar = container(
-                text(err.as_str())
-                    .size(11)
-                    .color(palette.status_error),
-            )
-            .width(Length::Fill)
-            .padding([6, 10])
-            .style(move |_| {
-                styles::panel_surface(palette.surface_low, palette.status_error, 8.0)
-            });
+            let err_bar = container(text(err.as_str()).size(11).color(palette.status_error))
+                .width(Length::Fill)
+                .padding([6, 10])
+                .style(move |_| {
+                    styles::panel_surface(palette.surface_low, palette.status_error, 8.0)
+                });
             content_col = content_col.push(err_bar);
         }
 
@@ -1191,7 +1183,10 @@ pub fn quicklook_modal<'a>(
 
         controls = controls.push(space::horizontal());
 
-        if !ql_text.is_binary && ql_text.read_only_reason.is_none() && (ql_text.dirty || ql_text.saving) {
+        if !ql_text.is_binary
+            && ql_text.read_only_reason.is_none()
+            && (ql_text.dirty || ql_text.saving)
+        {
             let mut discard_btn = button(
                 row![
                     icon_rotate_ccw().size(12).color(palette.text_secondary),

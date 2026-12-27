@@ -3961,7 +3961,8 @@ impl App {
                     match result {
                         Ok(()) => {
                             ql_text.original_editor_text = saved_editor_text.clone();
-                            ql_text.dirty = self.quicklook_editor.text() != ql_text.original_editor_text;
+                            ql_text.dirty =
+                                self.quicklook_editor.text() != ql_text.original_editor_text;
                             ql_text.save_error = None;
                             ql_text.saved_feedback = !ql_text.dirty;
                             if !ql_text.dirty {
@@ -4029,14 +4030,11 @@ impl App {
                 if save {
                     return self.update(Message::QuickLookTextSave);
                 }
-                let pending = self
-                    .quicklook_text
-                    .as_mut()
-                    .and_then(|t| {
-                        t.dirty = false;
-                        t.save_error = None;
-                        t.pending_action.take()
-                    });
+                let pending = self.quicklook_text.as_mut().and_then(|t| {
+                    t.dirty = false;
+                    t.save_error = None;
+                    t.pending_action.take()
+                });
                 if let Some(action) = pending {
                     return self.execute_quicklook_pending_action(action);
                 }
@@ -4129,10 +4127,9 @@ impl App {
                 Task::none()
             }
             Message::QuickLookImageJump(target_idx) => {
-                let valid = self
-                    .quicklook_image_view
-                    .as_ref()
-                    .is_some_and(|img| target_idx < img.playlist.len() && target_idx != img.current_index);
+                let valid = self.quicklook_image_view.as_ref().is_some_and(|img| {
+                    target_idx < img.playlist.len() && target_idx != img.current_index
+                });
                 if valid {
                     return self.switch_quicklook_image_index(target_idx);
                 }
@@ -10721,9 +10718,10 @@ impl App {
             }
             QuickLookPendingAction::OpenExternal => self.open_quicklook_external_now(),
             QuickLookPendingAction::Step(delta) => {
-                let next_idx = self.quicklook_text.as_ref().and_then(|t| {
-                    carousel_step_index(t.current_index, t.playlist.len(), delta)
-                });
+                let next_idx = self
+                    .quicklook_text
+                    .as_ref()
+                    .and_then(|t| carousel_step_index(t.current_index, t.playlist.len(), delta));
                 if let Some(idx) = next_idx {
                     return self.switch_quicklook_text_index(idx);
                 }
@@ -10797,13 +10795,15 @@ impl App {
                 .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
             return Task::perform(
                 async move {
-                    let decoded =
-                        match vfs.read_bytes(&path, 24 * 1024 * 1024, cancel.clone()).await {
-                            Ok(bytes) => fm_preview::decode_quicklook_image_from_bytes(
-                                &bytes, is_svg, max_px, &cancel,
-                            ),
-                            Err(_) => None,
-                        };
+                    let decoded = match vfs
+                        .read_bytes(&path, 24 * 1024 * 1024, cancel.clone())
+                        .await
+                    {
+                        Ok(bytes) => fm_preview::decode_quicklook_image_from_bytes(
+                            &bytes, is_svg, max_px, &cancel,
+                        ),
+                        Err(_) => None,
+                    };
                     (req_id, path, decoded)
                 },
                 |(request_id, path, decoded)| Message::QuickLookImageLoaded {
@@ -10909,8 +10909,7 @@ impl App {
                 })
                 .await
                 .unwrap_or(false);
-                let data =
-                    fm_preview::read_text_preview_detailed(&path, max_bytes, cancel).await;
+                let data = fm_preview::read_text_preview_detailed(&path, max_bytes, cancel).await;
                 (req_id, path, data, read_only_file)
             },
             |(request_id, path, data, read_only_file)| Message::TextPreviewLoaded {
@@ -11023,13 +11022,13 @@ impl App {
                         .collect()
                 })
                 .unwrap_or_default();
-            let current_index = if let Some(idx) = playlist.iter().position(|(p, _)| *p == entry.path)
-            {
-                idx
-            } else {
-                playlist.push((entry.path.clone(), entry.name.to_string()));
-                playlist.len() - 1
-            };
+            let current_index =
+                if let Some(idx) = playlist.iter().position(|(p, _)| *p == entry.path) {
+                    idx
+                } else {
+                    playlist.push((entry.path.clone(), entry.name.to_string()));
+                    playlist.len() - 1
+                };
             return self.load_quicklook_text_session(
                 entry.path.clone(),
                 entry.name.to_string(),
@@ -11852,9 +11851,7 @@ impl App {
         if self.quicklook_open && self.quicklook_text.is_some() {
             return match key.as_ref() {
                 keyboard::Key::Character(c)
-                    if c.eq_ignore_ascii_case("s")
-                        && modifiers.control()
-                        && !modifiers.alt() =>
+                    if c.eq_ignore_ascii_case("s") && modifiers.control() && !modifiers.alt() =>
                 {
                     self.update(Message::QuickLookTextSave)
                 }
@@ -11883,9 +11880,7 @@ impl App {
                 }
                 // Quando o editor de texto NÃO está focado, Espaço fecha (se não houver edições)
                 // e setas esquerda/direita alternam entre arquivos de texto da pasta.
-                keyboard::Key::Named(Named::Space)
-                    if !modifiers.control() && !modifiers.alt() =>
-                {
+                keyboard::Key::Named(Named::Space) if !modifiers.control() && !modifiers.alt() => {
                     self.update(Message::CloseQuickLook)
                 }
                 keyboard::Key::Named(Named::ArrowLeft)
