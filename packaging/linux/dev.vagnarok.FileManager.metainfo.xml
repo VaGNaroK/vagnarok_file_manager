@@ -33,6 +33,11 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.2.0-beta.4" date="2026-12-27">
+      <description>
+        <p>Beta 4 release: enhances QuickLook (Space) with in-place text editing and atomic save (Ctrl+S, unsaved-changes confirmation, strict read-only protection inside vaults/archives/truncated files), crisp 2048px image preview with proportional 50%-400% zoom and 2D Grab/Grabbing hand panning, circular carousel navigation across sibling images and text files, and a 100% pure-Rust QuickLook audio Mini Player (rodio + symphonia for MP3/OGG/FLAC/WAV/M4A/AAC with play/pause, seek bar, and playlist controls); adds the interactive visual GUI Layout Editor with live drag-and-drop toolbars, repositionable panels, and transactional Confirm/Cancel; adds Detail Table icon scaling up to 260px and drag-and-drop move/Ctrl+copy onto open tabs; and fixes CopyEngine I/O errors with nested symlinks, read-only targets, and NTFS/FUSE/exFAT fallbacks.</p>
+      </description>
+    </release>
     <release version="0.2.0-beta.3" date="2026-12-25">
       <description>
         <p>Beta 3 release: adds the dedicated Preferences Appearance tab (visual Theme preview cards for Light, Silver Mist light-gray, Dark, and System; Obsidian/Midnight/OLED dark styles; 10 WCAG AA accent colors; surface tint; async canvas background image with scrim opacity; UI font, vector UI scaling 90%-130%, virtualized list density, and layout reset); remodels the navigation bar with View Options and Sort popovers, breadcrumb mouse-wheel scrolling, navbar sidebar collapse button, and resizable/responsive Inspector and context menus; adds 100% pure-Rust file/folder-in-use lock detection (Windows Restart Manager and Linux /proc) blocking accidental delete/rename/move with blocking app/service modal; adds cryptographic vault recovery key backup (.vgnkey and VGNK-... code); preserves scroll position on in-place reload; fixes first-click native Windows system icons via COM STA; and sets official developer metadata (VaGNaroK).</p>
