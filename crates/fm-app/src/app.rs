@@ -647,6 +647,8 @@ pub enum Message {
     DragHoverFolderExit(PathBuf),
     DragHoverSidebarEnter(PathBuf),
     DragHoverSidebarExit(PathBuf),
+    DragHoverTabEnter(TabId, PathBuf),
+    DragHoverTabExit(TabId),
     SortByField {
         pane: SplitPane,
         field: SortField,
@@ -1342,6 +1344,7 @@ pub struct App {
     pub drag_hover_pane: Option<SplitPane>,
     pub drag_hover_folder: Option<(SplitPane, PathBuf)>,
     pub drag_hover_sidebar: Option<PathBuf>,
+    pub drag_hover_tab: Option<(TabId, PathBuf)>,
     pub suppress_click_until: Option<Instant>,
     pub update_state: UpdateCheckState,
     pub update_banner_dismissed_session: bool,
@@ -1591,6 +1594,7 @@ impl App {
             drag_hover_pane: None,
             drag_hover_folder: None,
             drag_hover_sidebar: None,
+            drag_hover_tab: None,
             suppress_click_until: None,
             update_state: UpdateCheckState::Idle,
             update_banner_dismissed_session: false,
@@ -1821,6 +1825,7 @@ impl App {
         self.drag_hover_pane = None;
         self.drag_hover_folder = None;
         self.drag_hover_sidebar = None;
+        self.drag_hover_tab = None;
         self.path_editing = false;
         self.breadcrumb_menu = None;
         self.last_entry_click = None;
@@ -2649,6 +2654,7 @@ impl App {
                 self.drag_hover_pane = None;
                 self.drag_hover_folder = None;
                 self.drag_hover_sidebar = None;
+                self.drag_hover_tab = None;
 
                 let (initial_path, view_mode, sort, show_hidden) = self
                     .left_tab()
@@ -2760,6 +2766,7 @@ impl App {
                     self.drag_hover_pane = Some(pane);
                     self.drag_hover_folder = None;
                     self.drag_hover_sidebar = None;
+                    self.drag_hover_tab = None;
                 }
                 Task::none()
             }
@@ -2767,6 +2774,7 @@ impl App {
                 if self.entry_drag.is_some() {
                     self.drag_hover_pane = Some(pane);
                     self.drag_hover_sidebar = None;
+                    self.drag_hover_tab = None;
                 }
                 Task::none()
             }
@@ -2788,6 +2796,7 @@ impl App {
                     self.drag_hover_pane = Some(pane);
                     self.drag_hover_folder = Some((pane, path));
                     self.drag_hover_sidebar = None;
+                    self.drag_hover_tab = None;
                 }
                 Task::none()
             }
@@ -2804,6 +2813,7 @@ impl App {
             Message::DragHoverSidebarEnter(path) => {
                 if self.entry_drag.is_some() {
                     self.drag_hover_sidebar = Some(path);
+                    self.drag_hover_tab = None;
                     self.drag_hover_pane = None;
                     self.drag_hover_folder = None;
                 }
@@ -2812,6 +2822,25 @@ impl App {
             Message::DragHoverSidebarExit(path) => {
                 if self.drag_hover_sidebar.as_ref() == Some(&path) {
                     self.drag_hover_sidebar = None;
+                }
+                Task::none()
+            }
+            Message::DragHoverTabEnter(tab_id, path) => {
+                if self.entry_drag.is_some() && self.tabs.len() >= 2 && tab_id != self.active_tab {
+                    self.drag_hover_tab = Some((tab_id, path));
+                    self.drag_hover_sidebar = None;
+                    self.drag_hover_pane = None;
+                    self.drag_hover_folder = None;
+                }
+                Task::none()
+            }
+            Message::DragHoverTabExit(tab_id) => {
+                if self
+                    .drag_hover_tab
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == tab_id)
+                {
+                    self.drag_hover_tab = None;
                 }
                 Task::none()
             }
@@ -2971,11 +3000,22 @@ impl App {
                 Task::none()
             }
             Message::SetGridCardWidthSlider(raw_width) => {
-                let next = views::virtualized::clamp_grid_card_width(raw_width);
-                if (next - self.config.grid_card_width).abs() < 0.5 {
-                    return Task::none();
+                let is_detail = self
+                    .current_tab()
+                    .is_some_and(|t| t.view_mode == ViewMode::DetailTable);
+                if is_detail {
+                    let next = views::virtualized::clamp_detail_icon_size(raw_width);
+                    if (next - self.config.detail_icon_size).abs() < 0.5 {
+                        return Task::none();
+                    }
+                    self.config.detail_icon_size = next;
+                } else {
+                    let next = views::virtualized::clamp_grid_card_width(raw_width);
+                    if (next - self.config.grid_card_width).abs() < 0.5 {
+                        return Task::none();
+                    }
+                    self.config.grid_card_width = next;
                 }
-                self.config.grid_card_width = next;
                 self.grid_zoom_dirty = true;
                 self.zoom_save_seq = self.zoom_save_seq.wrapping_add(1);
                 let seq = self.zoom_save_seq;
@@ -6606,16 +6646,32 @@ impl App {
             }
             Message::StepGridCardWidth(delta) => {
                 self.grid_zoom_dirty = false;
-                let next =
-                    views::virtualized::clamp_grid_card_width(self.config.grid_card_width + delta);
-                self.config.grid_card_width = next;
+                let is_detail = self
+                    .current_tab()
+                    .is_some_and(|t| t.view_mode == ViewMode::DetailTable);
+                if is_detail {
+                    self.config.detail_icon_size = views::virtualized::clamp_detail_icon_size(
+                        self.config.detail_icon_size + delta,
+                    );
+                } else {
+                    self.config.grid_card_width = views::virtualized::clamp_grid_card_width(
+                        self.config.grid_card_width + delta,
+                    );
+                }
                 let persist = self.persist_config_task();
                 let thumbs = self.queue_visible_thumbnails();
                 Task::batch([persist, thumbs])
             }
             Message::ResetGridCardWidth => {
                 self.grid_zoom_dirty = false;
-                self.config.grid_card_width = views::virtualized::GRID_CARD_WIDTH_DEFAULT;
+                let is_detail = self
+                    .current_tab()
+                    .is_some_and(|t| t.view_mode == ViewMode::DetailTable);
+                if is_detail {
+                    self.config.detail_icon_size = views::virtualized::DETAIL_ICON_SIZE_DEFAULT;
+                } else {
+                    self.config.grid_card_width = views::virtualized::GRID_CARD_WIDTH_DEFAULT;
+                }
                 let persist = self.persist_config_task();
                 let thumbs = self.queue_visible_thumbnails();
                 Task::batch([persist, thumbs])
@@ -6625,13 +6681,26 @@ impl App {
                 if px_delta.abs() <= f32::EPSILON {
                     return Task::none();
                 }
-                let next = views::virtualized::clamp_grid_card_width(
-                    self.config.grid_card_width + px_delta,
-                );
-                if (next - self.config.grid_card_width).abs() <= f32::EPSILON {
-                    return Task::none();
+                let is_detail = self
+                    .current_tab()
+                    .is_some_and(|t| t.view_mode == ViewMode::DetailTable);
+                if is_detail {
+                    let next = views::virtualized::clamp_detail_icon_size(
+                        self.config.detail_icon_size + px_delta,
+                    );
+                    if (next - self.config.detail_icon_size).abs() <= f32::EPSILON {
+                        return Task::none();
+                    }
+                    self.config.detail_icon_size = next;
+                } else {
+                    let next = views::virtualized::clamp_grid_card_width(
+                        self.config.grid_card_width + px_delta,
+                    );
+                    if (next - self.config.grid_card_width).abs() <= f32::EPSILON {
+                        return Task::none();
+                    }
+                    self.config.grid_card_width = next;
                 }
-                self.config.grid_card_width = next;
                 self.grid_zoom_dirty = true;
                 self.zoom_save_seq = self.zoom_save_seq.wrapping_add(1);
                 let seq = self.zoom_save_seq;
@@ -7109,6 +7178,7 @@ impl App {
                     self.drag_hover_pane = None;
                     self.drag_hover_folder = None;
                     self.drag_hover_sidebar = None;
+                    self.drag_hover_tab = None;
                     if let Some(split) = &mut self.split_view {
                         split.resizing = None;
                     }
@@ -9398,6 +9468,7 @@ impl App {
             .map(|s| s.right_tab.current_path.as_path());
         resolve_internal_drop_destination(
             drag,
+            self.drag_hover_tab.as_ref().map(|(_, p)| p),
             self.drag_hover_sidebar.as_ref(),
             self.drag_hover_folder.as_ref(),
             self.drag_hover_pane,
@@ -9414,6 +9485,7 @@ impl App {
         self.drag_hover_pane = None;
         self.drag_hover_folder = None;
         self.drag_hover_sidebar = None;
+        self.drag_hover_tab = None;
         self.suppress_click_until = Some(Instant::now() + Duration::from_millis(120));
 
         let (Some(drag), Some(dest_dir)) = (drag, dest) else {
@@ -9909,8 +9981,14 @@ impl App {
         let card_width = self.config.grid_card_width;
         let group_folders = self.config.grid_group_folders;
         let center_items = self.config.grid_center_items;
-        let detail_row_h = self.config.list_density.detail_row_height();
-        let detail_row_step = self.config.list_density.detail_row_step();
+        let detail_row_h = self
+            .config
+            .list_density
+            .effective_detail_row_height(self.config.detail_icon_size);
+        let detail_row_step = self
+            .config
+            .list_density
+            .effective_detail_row_step(self.config.detail_icon_size);
         let base_selection = self.marquee_base_selection.clone();
         if let Some(tab) = self.current_tab_mut() {
             let hits = match tab.view_mode {
@@ -10095,6 +10173,30 @@ impl App {
                         }
                     }
                 }
+            } else if tab.view_mode == ViewMode::DetailTable && self.config.detail_icon_size >= 28.0
+            {
+                let row_step = self
+                    .config
+                    .list_density
+                    .effective_detail_row_step(self.config.detail_icon_size);
+                let win = views::virtualized::compute_fixed_window(
+                    tab.visible_entries.len(),
+                    row_step,
+                    scroll_y,
+                    viewport_h,
+                    6,
+                );
+                for entry in &tab.visible_entries[win.range] {
+                    if !entry.kind.is_dir_like()
+                        && fm_preview::is_image_extension(entry.extension.as_deref())
+                    {
+                        candidates.push((
+                            thumbnail_key_for_entry(entry),
+                            entry.path.clone(),
+                            tab_id,
+                        ));
+                    }
+                }
             }
 
             if let Some(selected) = tab.selection.single_selected(&tab.visible_entries)
@@ -10214,11 +10316,12 @@ impl App {
                 continue;
             };
             let (scroll_y, viewport_h, _) = self.pane_scroll_metrics(pane);
-            let entry_bucket = if tab.view_mode == ViewMode::Grid {
-                SystemIconBucket::Large64
-            } else {
-                SystemIconBucket::Small24
-            };
+            let entry_bucket =
+                if tab.view_mode == ViewMode::Grid || self.config.detail_icon_size >= 32.0 {
+                    SystemIconBucket::Large64
+                } else {
+                    SystemIconBucket::Small24
+                };
             match tab.view_mode {
                 ViewMode::Grid => {
                     let card_w =
@@ -10252,9 +10355,13 @@ impl App {
                     }
                 }
                 ViewMode::DetailTable => {
+                    let row_step = self
+                        .config
+                        .list_density
+                        .effective_detail_row_step(self.config.detail_icon_size);
                     let win = views::virtualized::compute_fixed_window(
                         tab.visible_entries.len(),
-                        self.config.list_density.detail_row_step(),
+                        row_step,
                         scroll_y,
                         viewport_h,
                         6,
@@ -10650,6 +10757,7 @@ impl App {
                     self.drag_hover_pane = None;
                     self.drag_hover_folder = None;
                     self.drag_hover_sidebar = None;
+                    self.drag_hover_tab = None;
                     Task::none()
                 } else if self.context_menu.is_some() {
                     self.update(Message::CloseContextMenu)
@@ -11139,8 +11247,14 @@ impl App {
                 span
             }
             ViewMode::DetailTable => {
-                let row_step = self.config.list_density.detail_row_step();
-                let row_height = self.config.list_density.detail_row_height();
+                let row_step = self
+                    .config
+                    .list_density
+                    .effective_detail_row_step(self.config.detail_icon_size);
+                let row_height = self
+                    .config
+                    .list_density
+                    .effective_detail_row_height(self.config.detail_icon_size);
                 let top = idx as f32 * row_step;
                 (top, top + row_height)
             }
@@ -12125,8 +12239,10 @@ pub(crate) fn collect_drag_paths(
     Some((paths, clicked.name.to_string()))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_internal_drop_destination(
     drag: &InternalEntryDrag,
+    hover_tab: Option<&PathBuf>,
     hover_sidebar: Option<&PathBuf>,
     hover_folder: Option<&(SplitPane, PathBuf)>,
     hover_pane: Option<SplitPane>,
@@ -12134,7 +12250,9 @@ pub(crate) fn resolve_internal_drop_destination(
     right_dir: Option<&std::path::Path>,
     mode: CopyMode,
 ) -> Option<PathBuf> {
-    let dest = if let Some(sidebar_path) = hover_sidebar {
+    let dest = if let Some(tab_path) = hover_tab {
+        tab_path.clone()
+    } else if let Some(sidebar_path) = hover_sidebar {
         sidebar_path.clone()
     } else if let Some((_, folder_path)) = hover_folder {
         folder_path.clone()
@@ -12778,6 +12896,7 @@ mod tests {
                 &drag,
                 None,
                 None,
+                None,
                 Some(super::SplitPane::Right),
                 Some(Path::new("/tmp/left")),
                 Some(Path::new("/tmp/right")),
@@ -12786,10 +12905,40 @@ mod tests {
             Some(PathBuf::from("/tmp/right"))
         );
 
+        // Arrastar para outra aba aberta (Mover padrão ou Ctrl+Copiar) -> resolve para o diretório da aba
+        let other_tab_dir = PathBuf::from("/tmp/other_tab");
+        assert_eq!(
+            super::resolve_internal_drop_destination(
+                &drag,
+                Some(&other_tab_dir),
+                None,
+                None,
+                None,
+                Some(Path::new("/tmp/left")),
+                None,
+                CopyMode::Move,
+            ),
+            Some(other_tab_dir.clone())
+        );
+        assert_eq!(
+            super::resolve_internal_drop_destination(
+                &drag,
+                Some(&other_tab_dir),
+                None,
+                None,
+                None,
+                Some(Path::new("/tmp/left")),
+                None,
+                CopyMode::Copy,
+            ),
+            Some(other_tab_dir)
+        );
+
         // Mover para o mesmo diretório -> no-op (None)
         assert_eq!(
             super::resolve_internal_drop_destination(
                 &drag,
+                None,
                 None,
                 None,
                 Some(super::SplitPane::Left),
@@ -12806,6 +12955,7 @@ mod tests {
                 &drag,
                 None,
                 None,
+                None,
                 Some(super::SplitPane::Left),
                 Some(Path::new("/tmp/left")),
                 Some(Path::new("/tmp/right")),
@@ -12819,6 +12969,7 @@ mod tests {
         assert_eq!(
             super::resolve_internal_drop_destination(
                 &drag,
+                None,
                 None,
                 Some(&self_folder),
                 Some(super::SplitPane::Left),
@@ -12836,6 +12987,7 @@ mod tests {
             super::resolve_internal_drop_destination(
                 &drag,
                 None,
+                None,
                 Some(&child_folder),
                 Some(super::SplitPane::Right),
                 Some(Path::new("/tmp/left")),
@@ -12850,6 +13002,7 @@ mod tests {
         assert_eq!(
             super::resolve_internal_drop_destination(
                 &drag,
+                None,
                 None,
                 Some(&target_folder),
                 Some(super::SplitPane::Right),
@@ -12879,6 +13032,7 @@ mod tests {
         assert_eq!(
             super::resolve_internal_drop_destination(
                 &archive_drag,
+                None,
                 Some(&quick_downloads),
                 Some(&target_folder),
                 Some(super::SplitPane::Right),
@@ -12900,6 +13054,7 @@ mod tests {
             assert_eq!(
                 super::resolve_internal_drop_destination(
                     &archive_drag,
+                    None,
                     Some(&blocked),
                     None,
                     None,

@@ -51,11 +51,24 @@ fn tab_strip_row<'a>(
     palette: ThemePalette,
     strings: Strings,
 ) -> Element<'a, Message> {
+    let is_dragging = app.entry_drag.is_some();
+    let multi_tabs = app.tabs.len() >= 2;
     let mut tabs_row = row![].spacing(4).align_y(Center);
 
     for t in &app.tabs {
         let is_active = t.id == app.active_tab;
         let tab_id = t.id;
+        let can_drop_on_tab = multi_tabs
+            && !is_active
+            && !fm_core::is_virtual_readonly_dir(&t.current_path)
+            && !fm_core::is_virtual_trash_path(&t.current_path)
+            && fm_fs::archive::split_archive_path(&t.current_path).is_none();
+        let is_drop_target = is_dragging
+            && can_drop_on_tab
+            && app
+                .drag_hover_tab
+                .as_ref()
+                .is_some_and(|(hovered_id, _)| *hovered_id == tab_id);
         let close_btn = with_tooltip(
             button(icon_x().size(12).color(palette.text_muted))
                 .padding([2, 4])
@@ -68,15 +81,41 @@ fn tab_strip_row<'a>(
 
         let label = text(sanitize_single_line(t.title.as_str()))
             .size(12)
-            .font(if is_active { FONT_UI_SEMIBOLD } else { FONT_UI })
+            .font(if is_active || is_drop_target {
+                FONT_UI_SEMIBOLD
+            } else {
+                FONT_UI
+            })
             .wrapping(text::Wrapping::None);
 
-        let tab_btn = button(row![label, close_btn].spacing(6).align_y(Center))
-            .padding([4, 10])
-            .style(styles::tab_button(palette, is_active))
-            .on_press(Message::TabSelect(tab_id));
+        let tab_btn = if is_drop_target {
+            button(row![label, close_btn].spacing(6).align_y(Center))
+                .padding([4, 10])
+                .style(move |_, _| iced::widget::button::Style {
+                    background: Some(iced::Background::Color(palette.accent_surface)),
+                    text_color: palette.accent_primary,
+                    border: iced::Border {
+                        color: palette.accent_primary,
+                        width: 2.0,
+                        radius: 8.0.into(),
+                    },
+                    ..Default::default()
+                })
+                .on_press(Message::TabSelect(tab_id))
+        } else {
+            button(row![label, close_btn].spacing(6).align_y(Center))
+                .padding([4, 10])
+                .style(styles::tab_button(palette, is_active))
+                .on_press(Message::TabSelect(tab_id))
+        };
 
-        tabs_row = tabs_row.push(mouse_area(tab_btn).on_middle_press(Message::TabClose(tab_id)));
+        let mut tab_area = mouse_area(tab_btn).on_middle_press(Message::TabClose(tab_id));
+        if can_drop_on_tab {
+            tab_area = tab_area
+                .on_enter(Message::DragHoverTabEnter(tab_id, t.current_path.clone()))
+                .on_exit(Message::DragHoverTabExit(tab_id));
+        }
+        tabs_row = tabs_row.push(tab_area);
     }
 
     let add_tab_btn = with_tooltip(

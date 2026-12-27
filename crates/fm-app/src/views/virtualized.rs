@@ -40,11 +40,23 @@ pub const GRID_CARD_WIDTH_MIN: f32 = 104.0;
 pub const GRID_CARD_WIDTH_MAX: f32 = 260.0;
 pub const GRID_CARD_WIDTH_DEFAULT: f32 = 140.0;
 
+pub const DETAIL_ICON_SIZE_MIN: f32 = 16.0;
+pub const DETAIL_ICON_SIZE_MAX: f32 = 260.0;
+pub const DETAIL_ICON_SIZE_DEFAULT: f32 = 18.0;
+
 pub fn clamp_grid_card_width(width: f32) -> f32 {
     if width.is_finite() {
         width.clamp(GRID_CARD_WIDTH_MIN, GRID_CARD_WIDTH_MAX)
     } else {
         GRID_CARD_WIDTH_DEFAULT
+    }
+}
+
+pub fn clamp_detail_icon_size(size: f32) -> f32 {
+    if size.is_finite() {
+        size.clamp(DETAIL_ICON_SIZE_MIN, DETAIL_ICON_SIZE_MAX)
+    } else {
+        DETAIL_ICON_SIZE_DEFAULT
     }
 }
 
@@ -604,6 +616,15 @@ mod tests {
                 "card height {height} should fit wrapped label + subtitle below {preview}px preview"
             );
         }
+
+        assert_eq!(clamp_detail_icon_size(8.0), DETAIL_ICON_SIZE_MIN);
+        assert_eq!(clamp_detail_icon_size(320.0), DETAIL_ICON_SIZE_MAX);
+        assert_eq!(clamp_detail_icon_size(260.0), 260.0);
+        assert_eq!(clamp_detail_icon_size(f32::NAN), DETAIL_ICON_SIZE_DEFAULT);
+        assert_eq!(
+            fm_core::ListDensity::Standard.effective_detail_row_height(260.0),
+            276.0
+        );
     }
 
     #[test]

@@ -528,6 +528,10 @@ fn default_grid_card_width() -> f32 {
     140.0
 }
 
+fn default_detail_icon_size() -> f32 {
+    18.0
+}
+
 fn default_ui_scale() -> f32 {
     1.0
 }
@@ -643,6 +647,24 @@ impl ListDensity {
             Self::Comfortable => 42.0,
         }
     }
+
+    /// Altura efetiva da linha na Tabela de Detalhes considerando o tamanho de ícone configurado (`16..=260px`).
+    #[must_use]
+    pub fn effective_detail_row_height(self, icon_size: f32) -> f32 {
+        let clamped_icon = if icon_size.is_finite() {
+            icon_size.clamp(16.0, 260.0)
+        } else {
+            default_detail_icon_size()
+        };
+        let min_for_icon = clamped_icon + if clamped_icon >= 48.0 { 16.0 } else { 10.0 };
+        self.detail_row_height().max(min_for_icon)
+    }
+
+    /// Passo vertical efetivo (altura + espaçamento de 2px) na Tabela de Detalhes.
+    #[must_use]
+    pub fn effective_detail_row_step(self, icon_size: f32) -> f32 {
+        self.effective_detail_row_height(icon_size) + 2.0
+    }
 }
 
 /// Pasta aberta por padrão ao iniciar o aplicativo.
@@ -719,6 +741,8 @@ pub struct AppConfig {
     pub grid_center_items: bool,
     #[serde(default = "default_grid_card_width")]
     pub grid_card_width: f32,
+    #[serde(default = "default_detail_icon_size")]
+    pub detail_icon_size: f32,
     #[serde(default = "default_true")]
     pub dirs_first: bool,
     #[serde(default = "default_true")]
@@ -781,6 +805,7 @@ impl Default for AppConfig {
             grid_group_folders: true,
             grid_center_items: false,
             grid_card_width: default_grid_card_width(),
+            detail_icon_size: default_detail_icon_size(),
             dirs_first: true,
             show_file_extensions: true,
             icon_theme_mode: IconThemeMode::Bundled,
@@ -849,6 +874,7 @@ impl AppConfig {
             || self.sidebar_collapsed
             || !self.show_hero_card
             || (self.grid_card_width - default_grid_card_width()).abs() > 0.5
+            || (self.detail_icon_size - default_detail_icon_size()).abs() > 0.5
     }
 
     /// Restaura as dimensões e painéis de layout para os padrões de fábrica.
@@ -859,6 +885,7 @@ impl AppConfig {
         self.sidebar_collapsed = false;
         self.show_hero_card = true;
         self.grid_card_width = default_grid_card_width();
+        self.detail_icon_size = default_detail_icon_size();
     }
 
     /// Restaura todas as preferências visuais da aba Aparência para o padrão.

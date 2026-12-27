@@ -46,6 +46,12 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 
 ## [Não lançado]
 
+### Adicionado
+- **Redimensionamento de ícones até `260px` na Tabela de Detalhes (`detail_icon_size`)**:
+  - O slider **Tamanho dos ícones** no popover de Visualização (assim como `Ctrl + Scroll` e `Ctrl + +` / `-` / `0`) agora funciona também na visualização **Tabela de Detalhes**, permitindo ajustar o tamanho dos ícones e miniaturas de `16px` até `260px` com altura de linha virtualizada dinâmica (`ListDensity::effective_detail_row_height`), carregamento automático de miniaturas GPU e ícones de alta resolução (`Large64`), persistido em `config.detail_icon_size`.
+- **Arrastar e soltar arquivos/pastas sobre abas abertas (`Mover` / `Ctrl + Copiar`)**:
+  - Quando houver 2 ou mais abas abertas, é possível arrastar qualquer arquivo, pasta ou seleção múltipla diretamente sobre outra aba na barra superior com destaque visual da aba de destino: soltar **recorta/move** para o diretório da aba alvo, e segurar **`Ctrl`** durante o arraste **copia** para o destino (incluindo extração de compactados abertos e verificação de bloqueio de arquivos em uso).
+
 ### Corrigido
 - **Falha de I/O ao copiar pastas aninhadas com links simbólicos e para unidades NTFS/FUSE/exFAT (`fm-fs::copy_engine` + `fm-fs::linux`)**:
   - Adicionado suporte completo a **symlinks** em `copy_tree` (preservando links para pastas, links para arquivos e links quebrados sem cair em `copy_single_file`, eliminando erros `EISDIR` e `ENOENT` em árvores de projetos/builds como Flutter e C++/thirdparty), com fallback seguro caso o sistema de arquivos de destino não permita criar symlinks e tratamento de symlinks ao importar para cofres `.vault`.

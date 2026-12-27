@@ -119,6 +119,7 @@ mod tests {
             grid_group_folders: false,
             grid_center_items: true,
             grid_card_width: 172.0,
+            detail_icon_size: 96.0,
             dirs_first: false,
             show_file_extensions: false,
             icon_theme_mode: fm_core::IconThemeMode::HostSystem,
@@ -171,6 +172,7 @@ mod tests {
         assert_eq!(loaded.default_view_mode, ViewMode::DetailTable);
         assert!(!loaded.grid_group_folders);
         assert!(loaded.grid_center_items);
+        assert!((loaded.detail_icon_size - 96.0).abs() < 0.001);
         assert!(!loaded.dirs_first);
         assert_eq!(loaded.icon_theme_mode, fm_core::IconThemeMode::HostSystem);
         assert_eq!(loaded.favorites, vec![PathBuf::from("/tmp/work")]);
@@ -211,6 +213,7 @@ favorites = []
         assert!((parsed.canvas_wallpaper_scrim - 0.84).abs() < 0.001);
         assert!(parsed.grid_group_folders);
         assert!(!parsed.grid_center_items);
+        assert!((parsed.detail_icon_size - 18.0).abs() < 0.001);
         assert!(parsed.dirs_first);
         assert_eq!(parsed.icon_theme_mode, fm_core::IconThemeMode::Bundled);
     }

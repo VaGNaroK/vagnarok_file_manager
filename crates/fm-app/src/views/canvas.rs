@@ -35,7 +35,7 @@ use crate::disk_analyzer::DiskAnalyzerMsg;
 use crate::views::modals::format_transfer_summary;
 use crate::views::virtualized::{
     ContentRect, DETAIL_LIST_SIDE_PADDING, GRID_BAND_SPACING, GRID_GAP, GridBand,
-    build_tab_grid_bands, clamp_grid_card_width, clamp_scroll_y,
+    build_tab_grid_bands, clamp_detail_icon_size, clamp_grid_card_width, clamp_scroll_y,
     compute_band_window_with_row_height, compute_fixed_window, compute_grid_layout_metrics,
     grid_bands_total_height, grid_card_height, grid_columns_for_width, grid_preview_box_size,
 };
@@ -157,7 +157,7 @@ pub fn view<'a>(
         .into()
     };
 
-    let can_zoom = tab.view_mode == ViewMode::Grid
+    let can_zoom = matches!(tab.view_mode, ViewMode::Grid | ViewMode::DetailTable)
         && app.active_dialog.is_none()
         && app.context_menu.is_none()
         && app.breadcrumb_menu.is_none()
@@ -1899,8 +1899,12 @@ fn detail_table_view<'a>(
     .width(Length::Fill)
     .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 8.0));
 
-    let row_height = app.config.list_density.detail_row_height();
-    let row_step = app.config.list_density.detail_row_step();
+    let icon_size = clamp_detail_icon_size(app.config.detail_icon_size);
+    let row_height = app
+        .config
+        .list_density
+        .effective_detail_row_height(icon_size);
+    let row_step = app.config.list_density.effective_detail_row_step(icon_size);
     let total_content_h = tab.visible_entries.len() as f32 * row_step + 48.0;
     let effective_scroll_y = clamp_scroll_y(scroll_y, total_content_h, viewport_h);
     let win = compute_fixed_window(
@@ -1919,8 +1923,24 @@ fn detail_table_view<'a>(
     for idx in win.range {
         let entry = &tab.visible_entries[idx];
         let selected = selected_id_set_contains(tab, entry.id);
-        let icon_widget = render_entry_icon(app, entry, palette, 16.0);
         let is_locked_vault = entry.is_vault && !app.is_vault_unlocked(&entry.path);
+        let icon_widget: Element<'a, Message> = if !is_locked_vault
+            && icon_size >= 28.0
+            && let Some(handle) = app.gpu_thumbnails.get(&thumbnail_key_for_entry(entry))
+        {
+            let img: Element<'a, Message> = image(handle.clone())
+                .width(icon_size)
+                .height(icon_size)
+                .content_fit(ContentFit::Contain)
+                .into();
+            if is_shortcut_entry(entry) {
+                with_shortcut_emblem(img, icon_size, palette)
+            } else {
+                img
+            }
+        } else {
+            render_entry_icon(app, entry, palette, icon_size)
+        };
         let size_txt = if is_locked_vault {
             "—".to_owned()
         } else if entry.kind.is_dir_like() {

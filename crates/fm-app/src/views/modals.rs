@@ -5913,7 +5913,21 @@ pub fn context_menu_overlay<'a>(
                 .unwrap_or(ViewMode::Grid);
             let show_hidden = app.current_tab().is_some_and(|t| t.show_hidden);
             let sys_icons = app.config.icon_theme_mode == IconThemeMode::HostSystem;
-            let card_px = app.config.grid_card_width.round() as u32;
+            let is_detail = current_mode == ViewMode::DetailTable;
+            let (size_min, size_max, size_val) = if is_detail {
+                (
+                    crate::views::virtualized::DETAIL_ICON_SIZE_MIN,
+                    crate::views::virtualized::DETAIL_ICON_SIZE_MAX,
+                    crate::views::virtualized::clamp_detail_icon_size(app.config.detail_icon_size),
+                )
+            } else {
+                (
+                    crate::views::virtualized::GRID_CARD_WIDTH_MIN,
+                    crate::views::virtualized::GRID_CARD_WIDTH_MAX,
+                    crate::views::virtualized::clamp_grid_card_width(app.config.grid_card_width),
+                )
+            };
+            let card_px = size_val.round() as u32;
 
             let layout_btn =
                 |icon: iced::widget::Text<'a, iced::Theme>, label: &'static str, mode: ViewMode| {
@@ -5970,9 +5984,8 @@ pub fn context_menu_overlay<'a>(
                     .style(styles::ghost_button(palette, 6.0))
                     .on_press(Message::StepGridCardWidth(-16.0)),
                 slider(
-                    crate::views::virtualized::GRID_CARD_WIDTH_MIN
-                        ..=crate::views::virtualized::GRID_CARD_WIDTH_MAX,
-                    app.config.grid_card_width,
+                    size_min..=size_max,
+                    size_val,
                     Message::SetGridCardWidthSlider,
                 )
                 .step(4.0_f32)
