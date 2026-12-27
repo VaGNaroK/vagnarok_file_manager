@@ -751,6 +751,24 @@ pub struct Strings {
     pub appearance_layout_title: &'static str,
     pub appearance_reset_layout: &'static str,
     pub appearance_none: &'static str,
+    pub layout_edit_tip: &'static str,
+    pub layout_edit_btn: &'static str,
+    pub layout_edit_banner: &'static str,
+    pub layout_edit_confirm: &'static str,
+    pub layout_edit_reset: &'static str,
+    pub layout_edit_palette: &'static str,
+    pub layout_edit_drop_remove: &'static str,
+    pub layout_panel_sidebar: &'static str,
+    pub layout_panel_inspector: &'static str,
+    pub layout_panel_tabs: &'static str,
+    pub layout_panel_actions: &'static str,
+    pub layout_dock_left: &'static str,
+    pub layout_dock_right: &'static str,
+    pub layout_dock_top: &'static str,
+    pub layout_dock_bottom: &'static str,
+    pub layout_dock_hide: &'static str,
+    pub layout_toggle_footer: &'static str,
+    pub layout_spacer: &'static str,
     pub tip_view_options: &'static str,
     pub tip_refresh: &'static str,
     pub theme_silver_mist: &'static str,
@@ -1705,6 +1723,24 @@ impl Strings {
         let appearance_layout_title = resolve("appearance-layout-title");
         let appearance_reset_layout = resolve("appearance-reset-layout");
         let appearance_none = resolve("appearance-none");
+        let layout_edit_tip = resolve("layout-edit-tip");
+        let layout_edit_btn = resolve("layout-edit-btn");
+        let layout_edit_banner = resolve("layout-edit-banner");
+        let layout_edit_confirm = resolve("layout-edit-confirm");
+        let layout_edit_reset = resolve("layout-edit-reset");
+        let layout_edit_palette = resolve("layout-edit-palette");
+        let layout_edit_drop_remove = resolve("layout-edit-drop-remove");
+        let layout_panel_sidebar = resolve("layout-panel-sidebar");
+        let layout_panel_inspector = resolve("layout-panel-inspector");
+        let layout_panel_tabs = resolve("layout-panel-tabs");
+        let layout_panel_actions = resolve("layout-panel-actions");
+        let layout_dock_left = resolve("layout-dock-left");
+        let layout_dock_right = resolve("layout-dock-right");
+        let layout_dock_top = resolve("layout-dock-top");
+        let layout_dock_bottom = resolve("layout-dock-bottom");
+        let layout_dock_hide = resolve("layout-dock-hide");
+        let layout_toggle_footer = resolve("layout-toggle-footer");
+        let layout_spacer = resolve("layout-spacer");
         let tip_view_options = resolve("tip-view-options");
         let tip_refresh = resolve("tip-refresh");
         let theme_silver_mist = resolve("theme-silver-mist");
@@ -2428,6 +2464,24 @@ impl Strings {
             appearance_layout_title,
             appearance_reset_layout,
             appearance_none,
+            layout_edit_tip,
+            layout_edit_btn,
+            layout_edit_banner,
+            layout_edit_confirm,
+            layout_edit_reset,
+            layout_edit_palette,
+            layout_edit_drop_remove,
+            layout_panel_sidebar,
+            layout_panel_inspector,
+            layout_panel_tabs,
+            layout_panel_actions,
+            layout_dock_left,
+            layout_dock_right,
+            layout_dock_top,
+            layout_dock_bottom,
+            layout_dock_hide,
+            layout_toggle_footer,
+            layout_spacer,
             tip_view_options,
             tip_refresh,
             theme_silver_mist,

@@ -8,12 +8,12 @@ use fm_core::{
     AccentColorPreset, AnnotationTag, AppConfig, ClipboardTransfer, ConflictPolicy, CopyMode,
     DarkStylePreset, DirectorySnapshot, DriveInfo, EntryExtraInfo, EntryId, FileAnnotation,
     FileEntry, FileLockReport, FolderSummary, FsError, IconThemeMode, JobProgress, JobState,
-    Language, ListDensity, LockBlockedOperation, NotesStorageMode, OpenWithAssociation,
-    OpenWithCatalog, PermissionsMeta, RecursiveSize, SelectedFileTelemetry, SelectionModifiers,
-    SortDirection, SortField, Strings, SurfaceTintPreset, SystemIconBucket, SystemIconKey,
-    SystemPlaceKind, TabId, TabState, TagColor, ThemePreset, UiFontPreset, UpdateInfo, UserPlaces,
-    VaultAutoLock, VfsProvider, ViewMode, VolumeSpace, WindowDecorationsMode,
-    should_auto_check_updates,
+    Language, LayoutPanelId, ListDensity, LockBlockedOperation, NotesStorageMode,
+    OpenWithAssociation, OpenWithCatalog, PermissionsMeta, RecursiveSize, SelectedFileTelemetry,
+    SelectionModifiers, SidePosition, SortDirection, SortField, Strings, SurfaceTintPreset,
+    SystemIconBucket, SystemIconKey, SystemPlaceKind, TabId, TabState, TagColor, ThemePreset,
+    UiFontPreset, UiLayoutConfig, UpdateInfo, UserPlaces, VaultAutoLock, VfsProvider, ViewMode,
+    VolumeSpace, WindowDecorationsMode, should_auto_check_updates,
 };
 use fm_fs::{LocalFs, UnlockedVaultSummary};
 use fm_index::{
@@ -686,6 +686,14 @@ pub enum Message {
     SetCanvasWallpaperScrim(f32),
     ResetLayout,
     ResetAppearance,
+    EnterLayoutEditMode,
+    ConfirmLayoutEdit,
+    CancelLayoutEdit,
+    ResetLayoutEditDraft,
+    LayoutToggleFooter,
+    LayoutDragStart(views::layout_editor::LayoutDragState),
+    LayoutDropTargetEnter(views::layout_editor::LayoutDropTarget),
+    LayoutDropTargetExit(views::layout_editor::LayoutDropTarget),
     ToggleViewPopover,
     SetGridCardWidthSlider(f32),
     ToggleShowFileExtensions,
@@ -1352,6 +1360,9 @@ pub struct App {
     pub lock_check_cancel: Option<CancellationToken>,
     pub canvas_wallpaper_handle: Option<image::Handle>,
     pub canvas_wallpaper_draft: String,
+    pub layout_edit_draft: Option<UiLayoutConfig>,
+    pub layout_drag: Option<views::layout_editor::LayoutDragState>,
+    pub layout_drop_target: Option<views::layout_editor::LayoutDropTarget>,
 }
 
 impl App {
@@ -1602,6 +1613,9 @@ impl App {
             lock_check_cancel: None,
             canvas_wallpaper_handle: None,
             canvas_wallpaper_draft: initial_wallpaper_draft,
+            layout_edit_draft: None,
+            layout_drag: None,
+            layout_drop_target: None,
         };
 
         let wallpaper_task = app
@@ -1730,6 +1744,16 @@ impl App {
 
     pub fn strings(&self) -> Strings {
         Strings::for_language(self.config.language)
+    }
+
+    pub fn is_layout_editing(&self) -> bool {
+        self.layout_edit_draft.is_some()
+    }
+
+    pub fn active_layout(&self) -> &UiLayoutConfig {
+        self.layout_edit_draft
+            .as_ref()
+            .unwrap_or(&self.config.ui_layout)
     }
 
     pub fn active_pane(&self) -> SplitPane {
@@ -3152,6 +3176,71 @@ impl App {
                 let vibrancy = apply_window_vibrancy(self.main_window_id, self.config.theme);
                 let thumbs = self.queue_visible_thumbnails();
                 Task::batch([detect, persist, vibrancy, thumbs])
+            }
+            Message::EnterLayoutEditMode => {
+                self.prefs_open = false;
+                self.context_menu = None;
+                self.breadcrumb_menu = None;
+                self.layout_drag = None;
+                self.layout_drop_target = None;
+                self.layout_edit_draft = Some(self.config.ui_layout.clone().sanitized());
+                Task::none()
+            }
+            Message::ConfirmLayoutEdit => {
+                self.layout_drag = None;
+                self.layout_drop_target = None;
+                if let Some(draft) = self.layout_edit_draft.take() {
+                    self.config.ui_layout = draft.sanitized();
+                    self.canvas_viewport_width = None;
+                    if let Some(split) = &mut self.split_view {
+                        split.right_viewport_width = None;
+                    }
+                    return self.persist_config_task();
+                }
+                Task::none()
+            }
+            Message::CancelLayoutEdit => {
+                self.layout_edit_draft = None;
+                self.layout_drag = None;
+                self.layout_drop_target = None;
+                self.canvas_viewport_width = None;
+                if let Some(split) = &mut self.split_view {
+                    split.right_viewport_width = None;
+                }
+                Task::none()
+            }
+            Message::ResetLayoutEditDraft => {
+                self.layout_drag = None;
+                self.layout_drop_target = None;
+                if self.layout_edit_draft.is_some() {
+                    self.layout_edit_draft = Some(UiLayoutConfig::default());
+                }
+                Task::none()
+            }
+            Message::LayoutToggleFooter => {
+                if let Some(draft) = &mut self.layout_edit_draft {
+                    draft.show_footer = !draft.show_footer;
+                }
+                Task::none()
+            }
+            Message::LayoutDragStart(drag) => {
+                if self.layout_edit_draft.is_some() {
+                    self.layout_drag = Some(drag);
+                    self.layout_drop_target = None;
+                }
+                Task::none()
+            }
+            Message::LayoutDropTargetEnter(target) => {
+                if self.layout_drag.is_some() {
+                    self.layout_drop_target = Some(target);
+                }
+                Task::none()
+            }
+            Message::LayoutDropTargetExit(target) => {
+                if self.layout_drop_target.as_ref() == Some(&target) {
+                    self.layout_drop_target = None;
+                }
+                Task::none()
             }
             Message::SystemThemeDetected(mode) => {
                 if !self.config.theme_customized {
@@ -6642,6 +6731,9 @@ impl App {
                 if self.entry_drag.is_some() {
                     tasks.push(self.finish_entry_drag());
                 }
+                if self.layout_drag.is_some() {
+                    self.finish_layout_drag();
+                }
                 Task::batch(tasks)
             }
             Message::StepGridCardWidth(delta) => {
@@ -6742,18 +6834,28 @@ impl App {
                     self.table_col_weights[idx + 1] = pair_sum - new_left;
                 }
                 if let Some((start_x, initial_w)) = self.resizing_sidebar {
+                    let effective_x = if self.active_layout().sidebar_side == SidePosition::Right {
+                        start_x + (start_x - pos.x)
+                    } else {
+                        pos.x
+                    };
                     self.config.sidebar_width = Some(compute_dragged_sidebar_width(
                         initial_w,
                         start_x,
-                        pos.x,
+                        effective_x,
                         self.window_size.width,
                     ));
                 }
                 if let Some((start_x, initial_w)) = self.resizing_inspector {
+                    let effective_x = if self.active_layout().inspector_side == SidePosition::Left {
+                        start_x + (start_x - pos.x)
+                    } else {
+                        pos.x
+                    };
                     self.config.inspector_width = Some(compute_dragged_inspector_width(
                         initial_w,
                         start_x,
-                        pos.x,
+                        effective_x,
                         self.window_size.width,
                     ));
                     self.canvas_viewport_width = None;
@@ -7179,6 +7281,8 @@ impl App {
                     self.drag_hover_folder = None;
                     self.drag_hover_sidebar = None;
                     self.drag_hover_tab = None;
+                    self.layout_drag = None;
+                    self.layout_drop_target = None;
                     if let Some(split) = &mut self.split_view {
                         split.resizing = None;
                     }
@@ -7437,33 +7541,118 @@ impl App {
                 .into()
         };
 
-        let body_row = row![
-            views::sidebar::view(self, palette, strings),
-            sidebar_divider,
-            views::canvas::view(self, tab, palette, strings),
-            inspector_divider,
-            views::inspector::drawer(self, tab, palette, strings),
-        ]
-        .height(Length::Fill)
-        .width(Length::Fill);
+        let layout = self.active_layout();
+        let editing = self.is_layout_editing();
 
-        let main_shell: Element<'_, Message> = container(
+        let sidebar_view: Element<'_, Message> = if editing {
+            let w = if self.config.sidebar_collapsed {
+                Spacing::SIDEBAR_COLLAPSED_WIDTH
+            } else {
+                views::sidebar::effective_sidebar_width(self, strings)
+            };
             column![
-                views::header::view(self, tab, palette, strings),
-                container(iced::widget::Space::new().width(Length::Fill).height(1))
-                    .style(fm_theme::styles::divider_line(palette)),
-                body_row,
-                container(iced::widget::Space::new().width(Length::Fill).height(1))
-                    .style(fm_theme::styles::divider_line(palette)),
-                views::footer::view(self, tab, palette, strings),
+                views::layout_editor::panel_edit_handle(
+                    self,
+                    LayoutPanelId::Sidebar,
+                    strings.layout_panel_sidebar,
+                    palette,
+                ),
+                views::sidebar::view(self, palette, strings),
             ]
+            .width(Length::Fixed(w))
+            .height(Length::Fill)
+            .into()
+        } else {
+            views::sidebar::view(self, palette, strings)
+        };
+
+        let inspector_view: Element<'_, Message> = if editing && self.config.show_inspector {
+            let w = views::inspector::effective_inspector_width(self);
+            column![
+                views::layout_editor::panel_edit_handle(
+                    self,
+                    LayoutPanelId::Inspector,
+                    strings.layout_panel_inspector,
+                    palette,
+                ),
+                views::inspector::drawer(self, tab, palette, strings),
+            ]
+            .width(Length::Fixed(w))
+            .height(Length::Fill)
+            .into()
+        } else {
+            views::inspector::drawer(self, tab, palette, strings)
+        };
+
+        let mut sidebar_slot = Some((sidebar_view, sidebar_divider));
+        let mut inspector_slot = Some((inspector_view, inspector_divider));
+
+        let mut body_items = row![].height(Length::Fill).width(Length::Fill);
+        if layout.sidebar_side == SidePosition::Left
+            && let Some((sb, div)) = sidebar_slot.take()
+        {
+            body_items = body_items.push(sb).push(div);
+        }
+        if layout.inspector_side == SidePosition::Left
+            && let Some((insp, div)) = inspector_slot.take()
+        {
+            body_items = body_items.push(insp).push(div);
+        }
+        body_items = body_items.push(views::canvas::view(self, tab, palette, strings));
+        if layout.inspector_side == SidePosition::Right
+            && let Some((insp, div)) = inspector_slot.take()
+        {
+            body_items = body_items.push(div).push(insp);
+        }
+        if layout.sidebar_side == SidePosition::Right
+            && let Some((sb, div)) = sidebar_slot.take()
+        {
+            body_items = body_items.push(div).push(sb);
+        }
+
+        let body_area: Element<'_, Message> = if let Some(dock_overlay) =
+            views::layout_editor::side_panel_dock_overlay(self, palette, strings)
+        {
+            stack![body_items, dock_overlay]
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            body_items.into()
+        };
+
+        let mut shell_col = column![].width(Length::Fill).height(Length::Fill);
+        if editing {
+            shell_col = shell_col.push(views::layout_editor::edit_mode_header(
+                self, palette, strings,
+            ));
+        }
+        shell_col = shell_col
+            .push(views::header::view(self, tab, palette, strings))
+            .push(
+                container(iced::widget::Space::new().width(Length::Fill).height(1))
+                    .style(fm_theme::styles::divider_line(palette)),
+            );
+        if let Some(bar_dock) =
+            views::layout_editor::horizontal_bar_dock_overlay(self, palette, strings)
+        {
+            shell_col = shell_col.push(bar_dock);
+        }
+        shell_col = shell_col.push(body_area);
+        if layout.show_footer {
+            shell_col = shell_col
+                .push(
+                    container(iced::widget::Space::new().width(Length::Fill).height(1))
+                        .style(fm_theme::styles::divider_line(palette)),
+                )
+                .push(views::footer::view(self, tab, palette, strings));
+        }
+
+        let main_shell: Element<'_, Message> = container(shell_col)
             .width(Length::Fill)
-            .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(fm_theme::styles::canvas_container(palette))
-        .into();
+            .height(Length::Fill)
+            .style(fm_theme::styles::canvas_container(palette))
+            .into();
 
         let main_shell = if self.config.window_decorations == WindowDecorationsMode::IntegratedCsd {
             wrap_csd_resize_borders(main_shell, palette)
@@ -7532,6 +7721,11 @@ impl App {
             .as_ref()
             .map(|drag| views::canvas::drag_preview_overlay(self, drag, palette, strings));
 
+        let layout_drag_overlay: Option<Element<'_, Message>> = self
+            .layout_drag
+            .as_ref()
+            .map(|drag| views::layout_editor::layout_drag_preview_overlay(self, drag, palette));
+
         let text_menu_overlay: Option<Element<'_, Message>> = self
             .text_input_menu
             .as_ref()
@@ -7564,6 +7758,9 @@ impl App {
         }
         if let Some(drag_layer) = drag_overlay {
             layers.push(drag_layer);
+        }
+        if let Some(layout_drag_layer) = layout_drag_overlay {
+            layers.push(layout_drag_layer);
         }
         if let Some(text_menu) = text_menu_overlay {
             layers.push(text_menu);
@@ -9497,6 +9694,59 @@ impl App {
         self.start_transfer_with_conflict_check_to(mode, drag.paths, dest_dir)
     }
 
+    fn finish_layout_drag(&mut self) {
+        let drag = self.layout_drag.take();
+        let target = self.layout_drop_target.take();
+        let (Some(drag), Some(target), Some(draft)) = (drag, target, &mut self.layout_edit_draft)
+        else {
+            return;
+        };
+
+        use views::layout_editor::{LayoutDragPayload, LayoutDropTarget};
+        match (drag.payload, target) {
+            (
+                LayoutDragPayload::Item { item, from },
+                LayoutDropTarget::InsertAt { zone, index },
+            ) => {
+                draft.move_or_insert_item(item, from, zone, index);
+            }
+            (
+                LayoutDragPayload::Item {
+                    from: Some((zone, idx)),
+                    ..
+                },
+                LayoutDropTarget::PaletteTray,
+            ) => {
+                draft.remove_item(zone, idx);
+            }
+            (
+                LayoutDragPayload::Panel(LayoutPanelId::Sidebar),
+                LayoutDropTarget::DockSidebar(side),
+            ) => {
+                draft.sidebar_side = side;
+            }
+            (
+                LayoutDragPayload::Panel(LayoutPanelId::Inspector),
+                LayoutDropTarget::DockInspector(side),
+            ) => {
+                draft.inspector_side = side;
+            }
+            (
+                LayoutDragPayload::Panel(LayoutPanelId::TabBar),
+                LayoutDropTarget::DockTabBar(pos),
+            ) => {
+                draft.tab_bar_position = pos;
+            }
+            (
+                LayoutDragPayload::Panel(LayoutPanelId::ActionBar),
+                LayoutDropTarget::DockActionBar(pos),
+            ) => {
+                draft.action_bar_position = pos;
+            }
+            _ => {}
+        }
+    }
+
     fn dispatch_transfer(
         &mut self,
         mode: CopyMode,
@@ -10752,7 +11002,13 @@ impl App {
                 self.update(Message::ToggleQuickLook)
             }
             keyboard::Key::Named(Named::Escape) => {
-                if self.entry_drag.is_some() {
+                if self.layout_drag.is_some() {
+                    self.layout_drag = None;
+                    self.layout_drop_target = None;
+                    Task::none()
+                } else if self.layout_edit_draft.is_some() {
+                    self.update(Message::CancelLayoutEdit)
+                } else if self.entry_drag.is_some() {
                     self.entry_drag = None;
                     self.drag_hover_pane = None;
                     self.drag_hover_folder = None;

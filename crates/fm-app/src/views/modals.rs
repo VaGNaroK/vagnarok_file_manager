@@ -4574,7 +4574,19 @@ fn appearance_tab_view<'a>(
                     .font(FONT_UI_SEMIBOLD)
                     .color(palette.text_primary),
                 space::horizontal(),
-                reset_layout_btn,
+                row![
+                    button(
+                        text(strings.layout_edit_btn)
+                            .size(12)
+                            .font(FONT_UI_SEMIBOLD)
+                    )
+                    .padding([5, 12])
+                    .style(styles::pill_secondary_button(palette))
+                    .on_press(Message::EnterLayoutEditMode),
+                    reset_layout_btn,
+                ]
+                .spacing(6)
+                .align_y(Center),
             ]
             .align_y(Center),
         ]

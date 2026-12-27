@@ -8,6 +8,7 @@ pub mod disk_analyzer;
 pub mod domain;
 pub mod duplicates;
 pub mod i18n;
+pub mod layout;
 pub mod locks;
 pub mod notes;
 pub mod state;
@@ -56,6 +57,10 @@ pub use domain::{
     sort_drives_for_display, suggest_shortcut_name, toggle_posix_executable_mode,
 };
 pub use i18n::Strings;
+pub use layout::{
+    ActionBarPosition, LayoutPanelId, SidePosition, TabBarPosition, ToolbarItemId, ToolbarZone,
+    UiLayoutConfig,
+};
 pub use locks::{
     FileLockHolder, FileLockReport, LockBlockedOperation, LockHolderKind, is_in_use_error_message,
 };

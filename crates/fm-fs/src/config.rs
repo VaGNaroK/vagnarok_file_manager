@@ -114,6 +114,10 @@ mod tests {
             list_density: fm_core::ListDensity::Compact,
             canvas_wallpaper_path: Some(PathBuf::from("/tmp/bg.png")),
             canvas_wallpaper_scrim: 0.78,
+            ui_layout: fm_core::UiLayoutConfig {
+                sidebar_side: fm_core::SidePosition::Right,
+                ..fm_core::UiLayoutConfig::default()
+            },
             window_decorations: WindowDecorationsMode::IntegratedCsd,
             default_view_mode: ViewMode::DetailTable,
             grid_group_folders: false,
@@ -165,6 +169,7 @@ mod tests {
             Some(PathBuf::from("/tmp/bg.png"))
         );
         assert!((loaded.canvas_wallpaper_scrim - 0.78).abs() < 0.001);
+        assert_eq!(loaded.ui_layout.sidebar_side, fm_core::SidePosition::Right);
         assert_eq!(
             loaded.window_decorations,
             WindowDecorationsMode::IntegratedCsd
@@ -211,6 +216,7 @@ favorites = []
         assert_eq!(parsed.list_density, fm_core::ListDensity::Standard);
         assert_eq!(parsed.canvas_wallpaper_path, None);
         assert!((parsed.canvas_wallpaper_scrim - 0.84).abs() < 0.001);
+        assert!(parsed.ui_layout.is_default());
         assert!(parsed.grid_group_folders);
         assert!(!parsed.grid_center_items);
         assert!((parsed.detail_icon_size - 18.0).abs() < 0.001);

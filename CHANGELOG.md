@@ -47,6 +47,10 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 ## [Não lançado]
 
 ### Adicionado
+- **Editor Visual de Layout da GUI (`Editar layout`) com arrastar-e-soltar ao vivo e confirmação transacional**:
+  - Novo ícone de edição de layout (`icon_sliders_horizontal`) na barra superior esquerda (logo após `← → ↻ [Painel Lateral]`) e botão **Editar layout** em **Preferências → Aparência → Layout**.
+  - **Modo de edição transacional (`layout_edit_draft`)**: banner superior com **`Confirmar`**, **`Cancelar` (`Esc`)**, **`Restaurar padrão`** e alternadores rápidos para *Hero Card* e *Rodapé*, além da paleta **Itens disponíveis** (com espaçador flexível `FlexSpacer` e zona para ocultar itens).
+  - **Arrastar e soltar blocos/ícones entre barras** (reordenar ou mover livremente entre a Barra Superior e a Barra de Ações do Canvas com linha azul indicadora de inserção e preview flutuante) e **reposicionamento de painéis estruturais** (**Acesso Rápido** Esquerda/Direita, **Inspetor** Esquerda/Direita com adaptação automática dos divisores de redimensionamento, **Barra de Abas** Topo/Abaixo da Navegação e **Barra de Ações** Topo/Rodapé/Oculta), persistido em `config.ui_layout` (`fm-core::layout::UiLayoutConfig`) e traduzido nos 6 idiomas `.ftl`.
 - **Redimensionamento de ícones até `260px` na Tabela de Detalhes (`detail_icon_size`)**:
   - O slider **Tamanho dos ícones** no popover de Visualização (assim como `Ctrl + Scroll` e `Ctrl + +` / `-` / `0`) agora funciona também na visualização **Tabela de Detalhes**, permitindo ajustar o tamanho dos ícones e miniaturas de `16px` até `260px` com altura de linha virtualizada dinâmica (`ListDensity::effective_detail_row_height`), carregamento automático de miniaturas GPU e ícones de alta resolução (`Large64`), persistido em `config.detail_icon_size`.
 - **Arrastar e soltar arquivos/pastas sobre abas abertas (`Mover` / `Ctrl + Copiar`)**:

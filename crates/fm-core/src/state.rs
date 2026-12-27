@@ -732,6 +732,8 @@ pub struct AppConfig {
     pub canvas_wallpaper_path: Option<PathBuf>,
     #[serde(default = "default_wallpaper_scrim")]
     pub canvas_wallpaper_scrim: f32,
+    #[serde(default)]
+    pub ui_layout: crate::layout::UiLayoutConfig,
     pub window_decorations: WindowDecorationsMode,
     #[serde(default)]
     pub default_view_mode: ViewMode,
@@ -800,6 +802,7 @@ impl Default for AppConfig {
             list_density: ListDensity::Standard,
             canvas_wallpaper_path: None,
             canvas_wallpaper_scrim: default_wallpaper_scrim(),
+            ui_layout: crate::layout::UiLayoutConfig::default(),
             window_decorations: WindowDecorationsMode::NativeWm,
             default_view_mode: ViewMode::Grid,
             grid_group_folders: true,
@@ -875,6 +878,7 @@ impl AppConfig {
             || !self.show_hero_card
             || (self.grid_card_width - default_grid_card_width()).abs() > 0.5
             || (self.detail_icon_size - default_detail_icon_size()).abs() > 0.5
+            || !self.ui_layout.is_default()
     }
 
     /// Restaura as dimensões e painéis de layout para os padrões de fábrica.
@@ -886,6 +890,7 @@ impl AppConfig {
         self.show_hero_card = true;
         self.grid_card_width = default_grid_card_width();
         self.detail_icon_size = default_detail_icon_size();
+        self.ui_layout = crate::layout::UiLayoutConfig::default();
     }
 
     /// Restaura todas as preferências visuais da aba Aparência para o padrão.

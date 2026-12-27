@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 
-use fm_core::{Strings, TabState, ThemePreset, ViewMode, WindowDecorationsMode};
+use fm_core::{
+    LayoutPanelId, Strings, TabBarPosition, TabState, ThemePreset, ToolbarItemId, ToolbarZone,
+    WindowDecorationsMode,
+};
 use fm_theme::{FONT_MONO, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD, Spacing, ThemePalette, styles};
 use iced::Alignment::Center;
 use iced::widget::{
@@ -8,16 +11,12 @@ use iced::widget::{
 };
 use iced::{Element, Length, Padding};
 use lucide_icons::iced::{
-    icon_arrow_left, icon_arrow_right, icon_arrow_up, icon_chevron_down, icon_chevron_right,
-    icon_columns_2, icon_contrast, icon_home, icon_info, icon_layout_grid, icon_list, icon_minus,
-    icon_moon, icon_panel_left, icon_pencil, icon_plus, icon_refresh_cw, icon_search, icon_square,
-    icon_sun, icon_x,
+    icon_arrow_up, icon_chevron_right, icon_contrast, icon_home, icon_minus, icon_moon,
+    icon_pencil, icon_plus, icon_square, icon_sun, icon_x,
 };
 
-use crate::app::{
-    App, ContextMenuKind, Message, TextInputTarget, breadcrumb_scroll_id, path_input_id,
-    search_input_id,
-};
+use crate::app::{App, Message, TextInputTarget, breadcrumb_scroll_id, path_input_id};
+use crate::views::layout_editor;
 use crate::views::{sanitize_single_line, with_tooltip, wrap_text_input_context_menu};
 
 pub fn view<'a>(
@@ -29,21 +28,22 @@ pub fn view<'a>(
     let top_row = tab_strip_row(app, palette, strings);
     let nav_row = navigation_row(app, tab, palette, strings);
 
-    container(
-        iced::widget::column![top_row, nav_row]
-            .spacing(2)
-            .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Spacing::TITLEBAR_HEIGHT + Spacing::NAVBAR_HEIGHT)
-    .padding(Padding {
-        top: 4.0,
-        right: 12.0,
-        bottom: 4.0,
-        left: 12.0,
-    })
-    .style(styles::header_container(palette))
-    .into()
+    let ordered = match app.active_layout().tab_bar_position {
+        TabBarPosition::Top => iced::widget::column![top_row, nav_row],
+        TabBarPosition::BelowNavbar => iced::widget::column![nav_row, top_row],
+    };
+
+    container(ordered.spacing(2).width(Length::Fill))
+        .width(Length::Fill)
+        .height(Spacing::TITLEBAR_HEIGHT + Spacing::NAVBAR_HEIGHT)
+        .padding(Padding {
+            top: 4.0,
+            right: 12.0,
+            bottom: 4.0,
+            left: 12.0,
+        })
+        .style(styles::header_container(palette))
+        .into()
 }
 
 fn tab_strip_row<'a>(
@@ -179,7 +179,13 @@ fn tab_strip_row<'a>(
         );
         right_controls = right_controls.push(update_pill);
     }
-    right_controls = right_controls.push(lang_btn).push(theme_btn);
+    let layout = app.active_layout();
+    if !layout.contains_item(ToolbarItemId::LanguagePicker) {
+        right_controls = right_controls.push(lang_btn);
+    }
+    if !layout.contains_item(ToolbarItemId::ThemeToggle) {
+        right_controls = right_controls.push(theme_btn);
+    }
 
     let show_csd = app.config.window_decorations == WindowDecorationsMode::IntegratedCsd;
     if show_csd {
@@ -200,9 +206,23 @@ fn tab_strip_row<'a>(
         space::horizontal().into()
     };
 
-    row![tabs_strip, drag_spacer, right_controls]
+    let mut strip = row![].spacing(6).align_y(Center);
+    if app.is_layout_editing() {
+        strip = strip.push(
+            container(layout_editor::panel_edit_handle(
+                app,
+                LayoutPanelId::TabBar,
+                strings.layout_panel_tabs,
+                palette,
+            ))
+            .width(Length::Fixed(130.0)),
+        );
+    }
+    strip
+        .push(tabs_strip)
+        .push(drag_spacer)
+        .push(right_controls)
         .height(Spacing::TITLEBAR_HEIGHT - 4.0)
-        .align_y(Center)
         .into()
 }
 
@@ -232,219 +252,46 @@ fn navigation_row<'a>(
     palette: ThemePalette,
     strings: Strings,
 ) -> Element<'a, Message> {
-    let can_back = tab.is_some_and(TabState::can_go_back);
-    let can_fwd = tab.is_some_and(TabState::can_go_forward);
-
-    let mut back_btn = button(icon_arrow_left().size(16))
-        .padding([6, 8])
-        .style(styles::ghost_button(palette, 8.0));
-    if can_back {
-        back_btn = back_btn.on_press(Message::NavigateBack);
+    if app.is_layout_editing() {
+        return container(layout_editor::render_editable_toolbar_zone(
+            app,
+            ToolbarZone::TopNavbar,
+            palette,
+            strings,
+            Some(layout_editor::edit_layout_button(app, palette, strings)),
+        ))
+        .width(Length::Fill)
+        .height(Spacing::NAVBAR_HEIGHT - 4.0)
+        .align_y(Center)
+        .into();
     }
 
-    let mut fwd_btn = button(icon_arrow_right().size(16))
-        .padding([6, 8])
-        .style(styles::ghost_button(palette, 8.0));
-    if can_fwd {
-        fwd_btn = fwd_btn.on_press(Message::NavigateForward);
+    let items = app.active_layout().items(ToolbarZone::TopNavbar);
+    let mut r = row![].spacing(6).align_y(Center).width(Length::Fill);
+    let mut edit_btn_placed = false;
+
+    for &item in items {
+        if let Some(widget) =
+            layout_editor::render_live_toolbar_item(app, tab, item, palette, strings)
+        {
+            r = r.push(widget);
+        }
+        if !edit_btn_placed && item == ToolbarItemId::SidebarToggle {
+            r = r.push(layout_editor::edit_layout_button(app, palette, strings));
+            edit_btn_placed = true;
+        }
     }
 
-    let refresh_btn = with_tooltip(
-        button(icon_refresh_cw().size(15))
-            .padding([6, 8])
-            .style(styles::ghost_button(palette, 8.0))
-            .on_press(Message::RefreshActiveTab),
-        strings.tip_refresh,
-        tooltip::Position::Bottom,
-        palette,
-    );
+    if !edit_btn_placed {
+        let mut fallback = row![layout_editor::edit_layout_button(app, palette, strings)]
+            .spacing(6)
+            .align_y(Center)
+            .width(Length::Fill);
+        fallback = fallback.push(r);
+        return fallback.height(Spacing::NAVBAR_HEIGHT - 4.0).into();
+    }
 
-    let sidebar_toggle_btn = with_tooltip(
-        button(
-            icon_panel_left()
-                .size(15)
-                .color(if app.config.sidebar_collapsed {
-                    palette.accent_primary
-                } else {
-                    palette.text_secondary
-                }),
-        )
-        .padding([6, 8])
-        .style(styles::ghost_button(palette, 8.0))
-        .on_press(Message::ToggleSidebar),
-        strings.tip_toggle_sidebar,
-        tooltip::Position::Bottom,
-        palette,
-    );
-
-    let nav_buttons = row![
-        with_tooltip(
-            back_btn,
-            strings.tip_back,
-            tooltip::Position::Bottom,
-            palette
-        ),
-        with_tooltip(
-            fwd_btn,
-            strings.tip_forward,
-            tooltip::Position::Bottom,
-            palette
-        ),
-        refresh_btn,
-        sidebar_toggle_btn,
-    ]
-    .spacing(3)
-    .align_y(Center);
-
-    let query = tab.map(|t| t.filter_query.as_str()).unwrap_or("");
-    let deep_btn = with_tooltip(
-        button(
-            text(strings.deep_search)
-                .size(10)
-                .font(FONT_MONO)
-                .color(palette.accent_primary),
-        )
-        .padding([2, 6])
-        .style(styles::ghost_button(palette, 6.0))
-        .on_press(Message::OpenDeepSearch),
-        strings.tip_deep_search,
-        tooltip::Position::Bottom,
-        palette,
-    );
-
-    let search_box = container(
-        row![
-            icon_search().size(14).color(palette.text_muted),
-            wrap_text_input_context_menu(
-                text_input(strings.search_placeholder, query)
-                    .id(search_input_id())
-                    .on_input(Message::FilterChanged)
-                    .on_submit(Message::FilterSearchSubmit)
-                    .size(12)
-                    .padding([4, 6])
-                    .style(styles::search_input_style(palette))
-                    .into(),
-                app.main_window_id,
-                TextInputTarget::SearchBar,
-                query.to_owned(),
-            ),
-            deep_btn,
-            container(
-                text("Ctrl+K")
-                    .size(10)
-                    .font(FONT_MONO)
-                    .color(palette.text_secondary),
-            )
-            .padding([2, 6])
-            .style(styles::badge_container(
-                palette.surface_high,
-                palette.text_secondary,
-                palette.border,
-                6.0,
-            )),
-        ]
-        .spacing(6)
-        .align_y(Center),
-    )
-    .width(Length::Fixed(360.0))
-    .padding([2, 10])
-    .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 9999.0));
-
-    let current_mode = tab.map(|t| t.view_mode).unwrap_or(ViewMode::Grid);
-    let view_popover_open = matches!(
-        app.context_menu.as_ref().map(|m| &m.kind),
-        Some(ContextMenuKind::ViewPopover)
-    );
-    let popover_btn = with_tooltip(
-        button(icon_chevron_down().size(14).color(if view_popover_open {
-            palette.accent_primary
-        } else {
-            palette.text_secondary
-        }))
-        .padding([4, 6])
-        .style(styles::tab_button(palette, view_popover_open))
-        .on_press(Message::ToggleViewPopover),
-        strings.tip_view_options,
-        tooltip::Position::Bottom,
-        palette,
-    );
-    let split_active = app.split_view.is_some();
-    let split_btn = with_tooltip(
-        button(icon_columns_2().size(14).color(if split_active {
-            palette.accent_primary
-        } else {
-            palette.text_secondary
-        }))
-        .padding([5, 8])
-        .style(styles::tab_button(palette, split_active))
-        .on_press(Message::ToggleSplitView),
-        strings.tip_split_view,
-        tooltip::Position::Bottom,
-        palette,
-    );
-    let inspector_btn = with_tooltip(
-        button(icon_info().size(14).color(if app.config.show_inspector {
-            palette.accent_primary
-        } else {
-            palette.text_secondary
-        }))
-        .padding([5, 8])
-        .style(styles::tab_button(palette, app.config.show_inspector))
-        .on_press(Message::ToggleInspector),
-        strings.tip_inspector,
-        tooltip::Position::Bottom,
-        palette,
-    );
-    let view_switcher = row![
-        container(
-            row![
-                with_tooltip(
-                    view_mode_btn(
-                        icon_layout_grid().size(14),
-                        ViewMode::Grid,
-                        current_mode,
-                        palette
-                    ),
-                    strings.tip_view_grid,
-                    tooltip::Position::Bottom,
-                    palette,
-                ),
-                with_tooltip(
-                    view_mode_btn(
-                        icon_list().size(14),
-                        ViewMode::DetailTable,
-                        current_mode,
-                        palette
-                    ),
-                    strings.tip_view_list,
-                    tooltip::Position::Bottom,
-                    palette,
-                ),
-                popover_btn,
-            ]
-            .spacing(2)
-            .align_y(Center),
-        )
-        .padding(2)
-        .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0)),
-        container(row![split_btn, inspector_btn].spacing(2).align_y(Center),)
-            .padding(2)
-            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0)),
-    ]
-    .spacing(6)
-    .align_y(Center);
-
-    row![
-        nav_buttons,
-        space::horizontal(),
-        search_box,
-        space::horizontal(),
-        view_switcher,
-    ]
-    .spacing(8)
-    .height(Spacing::NAVBAR_HEIGHT - 4.0)
-    .align_y(Center)
-    .into()
+    r.height(Spacing::NAVBAR_HEIGHT - 4.0).into()
 }
 
 pub(crate) fn unified_breadcrumb<'a>(
@@ -618,23 +465,5 @@ pub(crate) fn unified_breadcrumb<'a>(
     .clip(true)
     .padding([3, 8])
     .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
-    .into()
-}
-
-fn view_mode_btn<'a>(
-    icon: iced::widget::Text<'a, iced::Theme>,
-    mode: ViewMode,
-    active: ViewMode,
-    palette: ThemePalette,
-) -> Element<'a, Message> {
-    let is_active = mode == active;
-    button(icon.color(if is_active {
-        palette.accent_primary
-    } else {
-        palette.text_secondary
-    }))
-    .padding([4, 8])
-    .style(styles::tab_button(palette, is_active))
-    .on_press(Message::SetViewMode(mode))
     .into()
 }

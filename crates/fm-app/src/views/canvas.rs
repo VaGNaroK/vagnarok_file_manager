@@ -1,6 +1,7 @@
 use fm_core::{
-    CopyMode, DIR_FILTER_SENTINEL, FileEntry, IconThemeMode, JobProgress, SelectionModifiers,
-    SortDirection, SortField, Strings, TabState, ViewMode, display_entry_name, format_bytes,
+    ActionBarPosition, CopyMode, FileEntry, JobProgress, LayoutPanelId, SelectionModifiers,
+    SortDirection, SortField, Strings, TabState, ToolbarItemId, ToolbarZone, ViewMode,
+    display_entry_name, format_bytes,
 };
 use fm_theme::{
     FONT_MONO, FONT_MONO_BOLD, FONT_UI, FONT_UI_BOLD, FONT_UI_SEMIBOLD, ThemePalette, styles,
@@ -21,17 +22,15 @@ use iced::{
     Vector,
 };
 use lucide_icons::iced::{
-    icon_arrow_down, icon_arrow_left, icon_arrow_right, icon_arrow_up, icon_arrow_up_down,
-    icon_clipboard_paste, icon_copy, icon_file_archive, icon_filter, icon_pencil, icon_pie_chart,
-    icon_plus, icon_rotate_ccw, icon_scissors, icon_shapes, icon_shield_alert, icon_star,
-    icon_terminal, icon_trash_2, icon_x,
+    icon_arrow_left, icon_arrow_right, icon_arrow_up, icon_copy, icon_file_archive, icon_terminal,
+    icon_x,
 };
 
 use crate::app::{
-    App, ContextMenuKind, InternalEntryDrag, Message, SplitPane, SplitViewState, pane_scroll_id,
+    App, InternalEntryDrag, Message, SplitPane, SplitViewState, pane_scroll_id,
     selected_id_set_contains, thumbnail_key_for_entry,
 };
-use crate::disk_analyzer::DiskAnalyzerMsg;
+use crate::views::layout_editor;
 use crate::views::modals::format_transfer_summary;
 use crate::views::virtualized::{
     ContentRect, DETAIL_LIST_SIDE_PADDING, GRID_BAND_SPACING, GRID_GAP, GridBand,
@@ -60,7 +59,13 @@ pub fn view<'a>(
     if !is_split && fm_core::is_virtual_telegram_path(&tab.current_path) {
         return crate::views::telegram_drive::view(app, palette, strings);
     }
-    let mut header_stack = column![action_bar(app, tab, palette, strings)].spacing(14);
+    let action_bar_pos = app.active_layout().action_bar_position;
+    let mut header_stack = column![].spacing(14);
+    if action_bar_pos == ActionBarPosition::TopOfCanvas
+        || (action_bar_pos == ActionBarPosition::Hidden && app.is_layout_editing())
+    {
+        header_stack = header_stack.push(action_bar(app, tab, palette, strings));
+    }
     if !app.update_banner_dismissed_session
         && let Some(update) = app.visible_update()
     {
@@ -116,6 +121,14 @@ pub fn view<'a>(
     } else {
         Padding::from([14, 20])
     };
+    let mut main_col = column![header_stack, workspace]
+        .spacing(if is_split { 10 } else { 16 })
+        .width(Length::Fill)
+        .height(Length::Fill);
+    if action_bar_pos == ActionBarPosition::BottomOfCanvas {
+        main_col = main_col.push(action_bar(app, tab, palette, strings));
+    }
+
     let panel: Element<'a, Message> = if let Some(wallpaper) = &app.canvas_wallpaper_handle {
         let scrim_alpha = app.config.canvas_wallpaper_scrim.clamp(0.55, 0.96);
         let scrim_color = Color {
@@ -130,31 +143,21 @@ pub fn view<'a>(
             .width(Length::Fill)
             .height(Length::Fill)
             .style(move |_| styles::panel_surface(scrim_color, Color::TRANSPARENT, 0.0));
-        let fg = container(
-            column![header_stack, workspace]
-                .spacing(if is_split { 10 } else { 16 })
-                .width(Length::Fill)
-                .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(outer_padding);
+        let fg = container(main_col)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(outer_padding);
         stack![bg_img, scrim, fg]
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
     } else {
-        container(
-            column![header_stack, workspace]
-                .spacing(if is_split { 10 } else { 16 })
-                .width(Length::Fill)
-                .height(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(outer_padding)
-        .style(styles::canvas_container(palette))
-        .into()
+        container(main_col)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(outer_padding)
+            .style(styles::canvas_container(palette))
+            .into()
     };
 
     let can_zoom = matches!(tab.view_mode, ViewMode::Grid | ViewMode::DetailTable)
@@ -693,424 +696,32 @@ fn action_bar<'a>(
     palette: ThemePalette,
     strings: Strings,
 ) -> Element<'a, Message> {
-    let can_up =
-        !fm_core::is_virtual_readonly_dir(&tab.current_path) && tab.current_path.parent().is_some();
-    let mut up_btn = button(icon_arrow_up().size(15))
-        .padding([6, 8])
-        .style(styles::ghost_button(palette, 8.0));
-    if can_up {
-        up_btn = up_btn.on_press(Message::NavigateUp);
-    }
-
-    let mut left_info = row![
-        with_tooltip(up_btn, strings.tip_up, tooltip::Position::Bottom, palette),
-        super::header::unified_breadcrumb(app, Some(tab), palette, strings),
-    ]
-    .spacing(6)
-    .width(Length::Fill)
-    .align_y(Center);
-
-    if app.is_elevated {
-        left_info = left_info.push(
-            container(
-                row![
-                    icon_shield_alert().size(12).color(palette.status_error),
-                    text(strings.root_mode_badge)
-                        .size(11)
-                        .font(FONT_UI_SEMIBOLD)
-                        .color(palette.status_error),
-                ]
-                .spacing(6)
-                .align_y(Center),
-            )
-            .padding([3, 10])
-            .style(styles::badge_container(
-                Color {
-                    a: 0.12,
-                    ..palette.status_error
-                },
-                palette.status_error,
-                palette.status_error,
-                9999.0,
-            )),
-        );
-    }
-
-    if let Some(branch) = &tab.telemetry.git_branch {
-        left_info = left_info.push(
-            container(
-                row![
-                    container(Space::new().width(6).height(6)).style(move |_| {
-                        styles::badge_container(
-                            palette.status_success,
-                            palette.status_success,
-                            Color::TRANSPARENT,
-                            9999.0,
-                        )(&iced::Theme::Light)
-                    }),
-                    text(format!("git:({branch})"))
-                        .size(11)
-                        .font(FONT_MONO)
-                        .color(palette.status_success),
-                ]
-                .spacing(6)
-                .align_y(Center),
-            )
-            .padding([3, 10])
-            .style(styles::badge_container(
-                palette.status_success_bg,
-                palette.status_success,
-                palette.status_success,
-                9999.0,
-            )),
-        );
-    }
-
-    let new_btn = with_tooltip(
-        button(
-            row![
-                icon_plus().size(14),
-                text(strings.new_item).size(12).font(FONT_UI_SEMIBOLD)
-            ]
-            .spacing(4)
-            .align_y(Center),
-        )
-        .padding([6, 14])
-        .style(styles::pill_primary_button(palette))
-        .on_press(Message::OpenNewMenu),
-        strings.tip_new_item,
-        tooltip::Position::Bottom,
-        palette,
-    );
-
-    let is_in_trash = app.is_current_tab_trash();
-    let is_in_vault = app.is_current_tab_vault();
-    let force_permanent_delete = is_in_trash || is_in_vault;
-    let is_in_recent = app.is_current_tab_recent();
-    let is_inside_archive = fm_fs::archive::split_archive_path(&tab.current_path).is_some();
-    let sel_count = tab.selection.count();
-    let mut ops_row = row![].spacing(4).align_y(Center);
-    if is_in_recent {
-        ops_row = ops_row.push(
-            button(
-                row![
-                    icon_trash_2().size(13).color(palette.status_error),
-                    text(strings.clear_recent_files)
-                        .size(12)
-                        .color(palette.status_error),
-                ]
-                .spacing(5)
-                .align_y(Center),
-            )
-            .padding([6, 10])
-            .style(styles::pill_secondary_button(palette))
-            .on_press(Message::ClearRecentFiles),
-        );
-    }
-    if is_in_trash {
-        if sel_count > 0 {
-            ops_row = ops_row.push(
-                button(
-                    row![
-                        icon_rotate_ccw().size(13).color(palette.accent_primary),
-                        text(strings.restore_item)
-                            .size(12)
-                            .color(palette.accent_primary),
-                    ]
-                    .spacing(5)
-                    .align_y(Center),
-                )
-                .padding([6, 10])
-                .style(styles::pill_secondary_button(palette))
-                .on_press(Message::RestoreFromTrash),
-            );
-        }
-        ops_row = ops_row.push(
-            button(
-                row![
-                    icon_trash_2().size(13).color(palette.status_error),
-                    text(strings.empty_trash)
-                        .size(12)
-                        .color(palette.status_error),
-                ]
-                .spacing(5)
-                .align_y(Center),
-            )
-            .padding([6, 10])
-            .style(styles::pill_secondary_button(palette))
-            .on_press(Message::RequestEmptyTrash),
-        );
-    }
-    if sel_count > 0 {
-        ops_row = ops_row
-            .push(with_tooltip(
-                button(icon_copy().size(14).color(palette.text_primary))
-                    .padding([6, 8])
-                    .style(styles::pill_secondary_button(palette))
-                    .on_press(Message::CopySelected),
-                strings.copy,
-                tooltip::Position::Bottom,
-                palette,
-            ))
-            .push(with_tooltip(
-                button(icon_scissors().size(14).color(palette.text_primary))
-                    .padding([6, 8])
-                    .style(styles::pill_secondary_button(palette))
-                    .on_press(Message::CutSelected),
-                strings.cut,
-                tooltip::Position::Bottom,
-                palette,
-            ));
-    }
-
-    if !is_in_trash && !is_in_recent && !is_inside_archive {
-        let paste_btn: Element<'a, Message> = if let Some(clip) = &app.clipboard {
-            let tip = format!("{} ({})", strings.paste, clip.paths.len());
-            let paste_color = match clip.mode {
-                CopyMode::Copy => palette.accent_primary,
-                CopyMode::Move => palette.status_warning,
-            };
-            with_tooltip(
-                button(
-                    row![
-                        icon_clipboard_paste().size(14).color(paste_color),
-                        text(clip.paths.len().to_string())
-                            .size(11)
-                            .font(FONT_MONO_BOLD)
-                            .color(paste_color),
-                    ]
-                    .spacing(4)
-                    .align_y(Center),
-                )
-                .padding([6, 8])
-                .style(styles::pill_secondary_button(palette))
-                .on_press(Message::PasteClipboard),
-                tip,
-                tooltip::Position::Bottom,
-                palette,
-            )
-        } else {
-            with_tooltip(
-                button(
-                    icon_clipboard_paste()
-                        .size(14)
-                        .color(palette.text_secondary),
-                )
-                .padding([6, 8])
-                .style(styles::pill_secondary_button(palette))
-                .on_press(Message::PasteClipboard),
-                strings.paste,
-                tooltip::Position::Bottom,
-                palette,
-            )
-        };
-        ops_row = ops_row.push(paste_btn);
-    }
-
-    if sel_count > 0 {
-        let rename_tip = if sel_count > 1 {
-            strings.br_title
-        } else {
-            strings.rename
-        };
-        ops_row = ops_row
-            .push(with_tooltip(
-                button(icon_pencil().size(14).color(palette.text_primary))
-                    .padding([6, 8])
-                    .style(styles::pill_secondary_button(palette))
-                    .on_press(Message::OpenRenameDialog),
-                rename_tip,
-                tooltip::Position::Bottom,
-                palette,
-            ))
-            .push(with_tooltip(
-                button(icon_trash_2().size(14).color(palette.status_error))
-                    .padding([6, 8])
-                    .style(styles::pill_secondary_button(palette))
-                    .on_press(Message::RequestDelete(force_permanent_delete)),
-                if force_permanent_delete {
-                    strings.delete_permanent
-                } else {
-                    strings.move_to_trash
-                },
-                tooltip::Position::Bottom,
-                palette,
-            ));
-    }
-
-    let is_fav = app.config.favorites.contains(&tab.current_path);
-    let fav_btn = with_tooltip(
-        button(icon_star().size(15).color(if is_fav {
-            palette.accent_tertiary
-        } else {
-            palette.text_secondary
-        }))
-        .padding([6, 8])
-        .style(styles::ghost_button(palette, 9999.0))
-        .on_press(Message::ToggleFavoriteActive),
-        strings.tip_favorite,
-        tooltip::Position::Bottom,
-        palette,
-    );
-
-    let sort_popover_open = matches!(
-        app.context_menu.as_ref().map(|m| &m.kind),
-        Some(ContextMenuKind::SortPopover)
-    );
-    let sort_dir_icon = match tab.sort.direction {
-        SortDirection::Ascending => icon_arrow_up().size(12),
-        SortDirection::Descending => icon_arrow_down().size(12),
-    };
-    let sort_btn = with_tooltip(
-        button(
-            row![
-                icon_arrow_up_down().size(13).color(if sort_popover_open {
-                    palette.accent_primary
-                } else {
-                    palette.text_secondary
-                }),
-                sort_dir_icon.color(if sort_popover_open {
-                    palette.accent_primary
-                } else {
-                    palette.text_muted
-                }),
-            ]
-            .spacing(4)
-            .align_y(Center),
-        )
-        .padding([6, 10])
-        .style(styles::pill_secondary_button(palette))
-        .on_press(Message::ToggleSortPopover),
-        strings.tip_sort,
-        tooltip::Position::Bottom,
-        palette,
-    );
-
-    let sys_icons_active = app.config.icon_theme_mode == IconThemeMode::HostSystem;
-    let icons_btn = with_tooltip(
-        button(icon_shapes().size(14).color(if sys_icons_active {
-            palette.accent_primary
-        } else {
-            palette.text_secondary
-        }))
-        .padding([6, 9])
-        .style(styles::pill_secondary_button(palette))
-        .on_press(Message::ToggleSystemIcons),
-        strings.tip_system_icons,
-        tooltip::Position::Bottom,
-        palette,
-    );
-
-    let filter_label = match tab.extension_filter.as_deref() {
-        None => strings.filter_ext.to_owned(),
-        Some(DIR_FILTER_SENTINEL) => {
-            format!("{}: {}", strings.filter_ext, strings.directories_only)
-        }
-        Some(ext) => format!(
-            "{}: {}",
-            strings.filter_ext,
-            fm_core::format_extension_filter_badge(ext)
-        ),
-    };
-    let filter_active = tab.extension_filter.is_some();
-    let filter_btn = with_tooltip(
-        button(
-            row![
-                icon_filter().size(13).color(if filter_active {
-                    palette.accent_primary
-                } else {
-                    palette.text_secondary
-                }),
-                text(filter_label).size(12).color(if filter_active {
-                    palette.accent_primary
-                } else {
-                    palette.text_primary
-                }),
-            ]
-            .spacing(5)
-            .align_y(Center),
-        )
-        .padding([6, 12])
-        .style(styles::pill_secondary_button(palette))
-        .on_press(Message::OpenFilterMenu),
-        strings.tip_filter,
-        tooltip::Position::Bottom,
-        palette,
-    );
-
-    let terminal_btn = with_tooltip(
-        button(
-            row![
-                icon_terminal().size(13),
-                text(strings.open_terminal).size(12),
-            ]
-            .spacing(5)
-            .align_y(Center),
-        )
-        .padding([6, 10])
-        .style(styles::pill_secondary_button(palette))
-        .on_press(Message::OpenTerminal),
-        strings.tip_terminal,
-        tooltip::Position::Bottom,
-        palette,
-    );
-
-    let selected_dirs: Vec<std::path::PathBuf> = tab
-        .visible_entries
-        .iter()
-        .filter(|e| {
-            tab.selection.selected_ids.contains(&e.id)
-                && e.kind.is_dir_like()
-                && !fm_core::is_virtual_readonly_dir(&e.path)
-                && fm_fs::archive::split_archive_path(&e.path).is_none()
-        })
-        .map(|e| e.path.clone())
-        .collect();
-
-    let mut toolbar_right = row![].spacing(8).align_y(Center);
-    if !is_in_trash && !is_in_recent && !is_inside_archive {
-        toolbar_right = toolbar_right.push(new_btn);
-    }
-    if !selected_dirs.is_empty() && !is_in_trash && !is_in_recent && !is_inside_archive {
-        let analyze_btn = with_tooltip(
-            button(
-                row![
-                    icon_pie_chart().size(13).color(palette.accent_primary),
-                    text(strings.analyze_space)
-                        .size(12)
-                        .font(FONT_UI_SEMIBOLD)
-                        .color(palette.accent_primary),
-                ]
-                .spacing(5)
-                .align_y(Center),
-            )
-            .padding([6, 11])
-            .style(move |_, _| button::Style {
-                background: Some(Background::Color(palette.accent_surface)),
-                text_color: palette.accent_primary,
-                border: Border {
-                    color: palette.accent_border,
-                    width: 1.0,
-                    radius: 9999.0.into(),
-                },
-                ..Default::default()
-            })
-            .on_press(Message::DiskAnalyzer(DiskAnalyzerMsg::OpenForPaths(
-                selected_dirs,
-            ))),
-            strings.tip_analyze_space,
-            tooltip::Position::Bottom,
+    if app.is_layout_editing() {
+        let handle = layout_editor::panel_edit_handle(
+            app,
+            LayoutPanelId::ActionBar,
+            strings.layout_panel_actions,
             palette,
         );
-        toolbar_right = toolbar_right.push(analyze_btn);
+        let editable_zone = layout_editor::render_editable_toolbar_zone(
+            app,
+            ToolbarZone::CanvasActionBar,
+            palette,
+            strings,
+            None,
+        );
+        return column![handle, editable_zone]
+            .spacing(4)
+            .width(Length::Fill)
+            .into();
     }
-    toolbar_right = toolbar_right
-        .push(ops_row)
-        .push(sort_btn)
-        .push(filter_btn)
-        .push(terminal_btn)
-        .push(icons_btn)
-        .push(fav_btn);
+
+    let items = app.active_layout().items(ToolbarZone::CanvasActionBar);
+    if items.is_empty() {
+        return Space::new().width(0).height(0).into();
+    }
+
+    let breadcrumb_pos = items.iter().position(|&i| i == ToolbarItemId::Breadcrumb);
 
     let sidebar_w = if app.config.sidebar_collapsed {
         fm_theme::Spacing::SIDEBAR_COLLAPSED_WIDTH
@@ -1126,12 +737,78 @@ fn action_bar<'a>(
     let outer_pad = if app.split_view.is_some() { 24.0 } else { 40.0 };
     let bar_w =
         (app.window_size.width - sidebar_w - inspector_w - divider_w - outer_pad).max(280.0);
-    let min_left_w = (bar_w * 0.42).clamp(180.0, 360.0);
-    let max_toolbar_w = (bar_w - min_left_w - 10.0).max(160.0);
 
-    let toolbar_scroll = container(
+    if let Some(bc_idx) = breadcrumb_pos {
+        let mut left_info = row![].spacing(6).width(Length::Fill).align_y(Center);
+        for &item in &items[..=bc_idx] {
+            if let Some(w) =
+                layout_editor::render_live_toolbar_item(app, Some(tab), item, palette, strings)
+            {
+                left_info = left_info.push(w);
+            }
+        }
+
+        let mut toolbar_right = row![].spacing(8).align_y(Center);
+        let mut has_right = false;
+        for &item in &items[bc_idx + 1..] {
+            if let Some(w) =
+                layout_editor::render_live_toolbar_item(app, Some(tab), item, palette, strings)
+            {
+                toolbar_right = toolbar_right.push(w);
+                has_right = true;
+            }
+        }
+
+        if !has_right {
+            return container(left_info).width(Length::Fill).clip(true).into();
+        }
+
+        let min_left_w = (bar_w * 0.42).clamp(180.0, 360.0);
+        let max_toolbar_w = (bar_w - min_left_w - 10.0).max(160.0);
+
+        let toolbar_scroll = container(
+            mouse_area(
+                scrollable(container(toolbar_right).padding(Padding {
+                    top: 0.0,
+                    right: 2.0,
+                    bottom: 3.0,
+                    left: 0.0,
+                }))
+                .id(crate::app::action_toolbar_scroll_id())
+                .direction(scrollable::Direction::Horizontal(
+                    scrollable::Scrollbar::new()
+                        .width(4)
+                        .scroller_width(4)
+                        .margin(0)
+                        .spacing(2),
+                ))
+                .width(Length::Shrink),
+            )
+            .on_scroll(Message::ActionToolbarScrolled),
+        )
+        .width(Length::Shrink)
+        .max_width(max_toolbar_w)
+        .clip(true);
+
+        row![
+            container(left_info).width(Length::Fill).clip(true),
+            Space::new().width(Length::Fixed(10.0)),
+            toolbar_scroll,
+        ]
+        .width(Length::Fill)
+        .align_y(Center)
+        .into()
+    } else {
+        let mut bar = row![].spacing(8).align_y(Center);
+        for &item in items {
+            if let Some(w) =
+                layout_editor::render_live_toolbar_item(app, Some(tab), item, palette, strings)
+            {
+                bar = bar.push(w);
+            }
+        }
         mouse_area(
-            scrollable(container(toolbar_right).padding(Padding {
+            scrollable(container(bar).padding(Padding {
                 top: 0.0,
                 right: 2.0,
                 bottom: 3.0,
@@ -1145,22 +822,11 @@ fn action_bar<'a>(
                     .margin(0)
                     .spacing(2),
             ))
-            .width(Length::Shrink),
+            .width(Length::Fill),
         )
-        .on_scroll(Message::ActionToolbarScrolled),
-    )
-    .width(Length::Shrink)
-    .max_width(max_toolbar_w)
-    .clip(true);
-
-    row![
-        container(left_info).width(Length::Fill).clip(true),
-        Space::new().width(Length::Fixed(10.0)),
-        toolbar_scroll,
-    ]
-    .width(Length::Fill)
-    .align_y(Center)
-    .into()
+        .on_scroll(Message::ActionToolbarScrolled)
+        .into()
+    }
 }
 
 fn transfer_banner<'a>(
