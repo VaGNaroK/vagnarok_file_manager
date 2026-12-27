@@ -28,6 +28,14 @@ pub struct ThumbnailRgba {
     pub pixels: Vec<u8>,
 }
 
+/// Imagem decodificada para QuickLook preservando também as dimensões originais da foto.
+#[derive(Debug, Clone)]
+pub struct QuickLookImageDecoded {
+    pub rgba: Arc<ThumbnailRgba>,
+    pub natural_width: u32,
+    pub natural_height: u32,
+}
+
 /// Cache thread-safe LRU limitado para miniaturas decodificadas.
 #[derive(Debug)]
 pub struct ThumbnailCache {
@@ -177,17 +185,90 @@ pub fn decode_thumbnail_from_bytes(
     max_side_px: u32,
     cancel: &CancellationToken,
 ) -> Option<Arc<ThumbnailRgba>> {
+    decode_quicklook_image_from_bytes(bytes, is_svg, max_side_px, cancel).map(|d| d.rgba)
+}
+
+/// Decodifica imagem para QuickLook em alta nitidez a partir de um caminho local,
+/// preservando as dimensões originais `(natural_width, natural_height)`.
+pub async fn decode_quicklook_image(
+    path: &Path,
+    max_side_px: u32,
+    cancel: CancellationToken,
+) -> Option<QuickLookImageDecoded> {
+    if cancel.is_cancelled() || max_side_px == 0 {
+        return None;
+    }
+    let target = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        if cancel.is_cancelled() || fm_core::is_inside_vault_path(&target) {
+            return None;
+        }
+        if target
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+        {
+            let file = open_shared_read(&target)?;
+            let mut bytes = Vec::new();
+            file.take(MAX_SVG_BYTES).read_to_end(&mut bytes).ok()?;
+            return decode_quicklook_image_from_bytes(&bytes, true, max_side_px, &cancel);
+        }
+        let file = open_shared_read(&target)?;
+        let reader = BufReader::new(file);
+        let guessed = ImageReader::new(reader).with_guessed_format().ok()?;
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let decoded = guessed.decode().ok()?;
+        let natural_width = decoded.width();
+        let natural_height = decoded.height();
+        let rgba = resize_dynamic_image(decoded, max_side_px, &cancel)?;
+        Some(QuickLookImageDecoded {
+            rgba,
+            natural_width,
+            natural_height,
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Decodifica imagem para QuickLook a partir de bytes em memória (cofre/compactado),
+/// preservando as dimensões originais `(natural_width, natural_height)`.
+pub fn decode_quicklook_image_from_bytes(
+    bytes: &[u8],
+    is_svg: bool,
+    max_side_px: u32,
+    cancel: &CancellationToken,
+) -> Option<QuickLookImageDecoded> {
     if cancel.is_cancelled() || max_side_px == 0 {
         return None;
     }
     if is_svg {
-        return render_svg_bytes(bytes, max_side_px, cancel);
+        let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
+        let svg_size = tree.size();
+        let natural_width = svg_size.width().round().max(1.0) as u32;
+        let natural_height = svg_size.height().round().max(1.0) as u32;
+        let rgba = render_svg_tree(&tree, max_side_px, cancel)?;
+        return Some(QuickLookImageDecoded {
+            rgba,
+            natural_width,
+            natural_height,
+        });
     }
     let guessed = ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     let decoded = guessed.decode().ok()?;
-    resize_dynamic_image(decoded, max_side_px, cancel)
+    let natural_width = decoded.width();
+    let natural_height = decoded.height();
+    let rgba = resize_dynamic_image(decoded, max_side_px, cancel)?;
+    Some(QuickLookImageDecoded {
+        rgba,
+        natural_width,
+        natural_height,
+    })
 }
 
 fn resize_dynamic_image(
@@ -271,6 +352,18 @@ fn render_svg_bytes(
     }
 
     let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
+    render_svg_tree(&tree, max_side_px, cancel)
+}
+
+fn render_svg_tree(
+    tree: &usvg::Tree,
+    max_side_px: u32,
+    cancel: &CancellationToken,
+) -> Option<Arc<ThumbnailRgba>> {
+    if cancel.is_cancelled() {
+        return None;
+    }
+
     let svg_size = tree.size();
     let svg_w = svg_size.width().max(1.0);
     let svg_h = svg_size.height().max(1.0);
@@ -284,7 +377,7 @@ fn render_svg_bytes(
 
     let mut pixmap = Pixmap::new(dst_w, dst_h)?;
     let transform = Transform::from_scale(dst_w as f32 / svg_w, dst_h as f32 / svg_h);
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    resvg::render(tree, transform, &mut pixmap.as_mut());
 
     let mut straight_rgba = Vec::with_capacity((dst_w as usize) * (dst_h as usize) * 4);
     for px in pixmap.pixels() {

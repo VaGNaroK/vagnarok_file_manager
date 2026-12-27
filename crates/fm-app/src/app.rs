@@ -70,6 +70,10 @@ pub fn quicklook_pdf_scroll_id() -> Id {
     Id::new("fm_quicklook_pdf_scroll")
 }
 
+pub fn quicklook_image_scroll_id() -> Id {
+    Id::new("fm_quicklook_image_scroll")
+}
+
 pub fn deep_search_input_id() -> Id {
     Id::new("fm_deep_search_input")
 }
@@ -732,13 +736,35 @@ pub enum Message {
     TextPreviewLoaded {
         request_id: u64,
         path: PathBuf,
-        snippet: Option<String>,
+        data: Option<fm_preview::TextPreviewData>,
+        read_only_file: bool,
     },
+    QuickLookTextSave,
+    QuickLookTextSaved {
+        request_id: u64,
+        path: PathBuf,
+        saved_editor_text: String,
+        result: Result<(), String>,
+    },
+    QuickLookTextDiscard,
+    QuickLookTextStep(isize),
+    QuickLookTextConfirmPending {
+        save: bool,
+    },
+    QuickLookTextCancelPending,
     QuickLookImageLoaded {
         request_id: u64,
         path: PathBuf,
-        rgba: Option<Arc<ThumbnailRgba>>,
+        decoded: Option<fm_preview::QuickLookImageDecoded>,
     },
+    QuickLookImageZoom(f32),
+    QuickLookImageWheelZoom(mouse::ScrollDelta),
+    QuickLookImagePan {
+        dx: f32,
+        dy: f32,
+    },
+    QuickLookImageStep(isize),
+    QuickLookImageJump(usize),
     QuickLookPdfLoaded {
         request_id: u64,
         path: PathBuf,
@@ -1207,6 +1233,60 @@ pub struct MarqueeAutoScrollState {
     pub delta_y: f32,
 }
 
+/// Motivo pelo qual um arquivo de texto aberto no QuickLook permanece somente leitura.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickLookTextReadOnly {
+    Vault,
+    Archive,
+    Virtual,
+    Truncated,
+    NonUtf8,
+    ReadOnlyFile,
+}
+
+/// Ação adiada enquanto o usuário decide se salva ou descarta alterações no QuickLook de texto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickLookPendingAction {
+    Close,
+    Step(isize),
+    OpenExternal,
+}
+
+/// Estado transitório de edição/navegação de texto no QuickLook (`Space`).
+#[derive(Debug, Clone)]
+pub struct QuickLookTextState {
+    pub path: PathBuf,
+    pub title: String,
+    pub original_editor_text: String,
+    pub had_crlf: bool,
+    pub had_trailing_newline: bool,
+    pub dirty: bool,
+    pub saving: bool,
+    pub saved_feedback: bool,
+    pub loading: bool,
+    pub is_binary: bool,
+    pub read_only_reason: Option<QuickLookTextReadOnly>,
+    pub save_error: Option<String>,
+    pub pending_action: Option<QuickLookPendingAction>,
+    pub playlist: Vec<(PathBuf, String)>,
+    pub current_index: usize,
+}
+
+/// Estado transitório de visualização de imagem com zoom, mãozinha e carrossel no QuickLook (`Space`).
+#[derive(Debug, Clone)]
+pub struct QuickLookImageState {
+    pub path: PathBuf,
+    pub title: String,
+    pub natural_width: u32,
+    pub natural_height: u32,
+    pub aspect: f32,
+    pub zoom_scale: f32,
+    pub loading: bool,
+    pub error: bool,
+    pub playlist: Vec<(PathBuf, String)>,
+    pub current_index: usize,
+}
+
 /// Estado transitório de visualização de documento PDF no QuickLook / Inspetor.
 #[derive(Debug, Clone)]
 pub struct QuickLookPdfState {
@@ -1346,6 +1426,8 @@ pub struct App {
     pub quicklook_editor: text_editor::Content,
     pub quicklook_extension: String,
     pub quicklook_image: Option<(PathBuf, image::Handle)>,
+    pub quicklook_image_view: Option<QuickLookImageState>,
+    pub quicklook_text: Option<QuickLookTextState>,
     pub quicklook_pdf: Option<QuickLookPdfState>,
     pub quicklook_audio: Option<QuickLookAudioState>,
     pub drives: Vec<DriveInfo>,
@@ -1600,6 +1682,8 @@ impl App {
             quicklook_editor: text_editor::Content::new(),
             quicklook_extension: String::new(),
             quicklook_image: None,
+            quicklook_image_view: None,
+            quicklook_text: None,
             quicklook_pdf: None,
             quicklook_audio: None,
             drives: Vec::new(),
@@ -3343,14 +3427,7 @@ impl App {
                     .and_then(|t| t.selection.single_selected(&t.visible_entries))
                     .cloned();
                 if self.quicklook_open {
-                    self.stop_quicklook_audio();
-                    self.quicklook_open = false;
-                    self.quicklook_image = None;
-                    self.quicklook_pdf = None;
-                    if let Some(cancel) = self.preview_cancel.take() {
-                        cancel.cancel();
-                    }
-                    return Task::none();
+                    return self.update(Message::CloseQuickLook);
                 }
                 if let Some(entry) = single {
                     self.quicklook_open = true;
@@ -3359,13 +3436,13 @@ impl App {
                 Task::none()
             }
             Message::CloseQuickLook => {
-                self.stop_quicklook_audio();
-                self.quicklook_open = false;
-                self.quicklook_image = None;
-                self.quicklook_pdf = None;
-                if let Some(cancel) = self.preview_cancel.take() {
-                    cancel.cancel();
+                if let Some(ql_text) = &mut self.quicklook_text
+                    && ql_text.dirty
+                {
+                    ql_text.pending_action = Some(QuickLookPendingAction::Close);
+                    return Task::none();
                 }
+                self.force_close_quicklook();
                 Task::none()
             }
             Message::QuickLookAudioLoaded {
@@ -3748,20 +3825,71 @@ impl App {
             Message::TextPreviewLoaded {
                 request_id,
                 path,
-                snippet,
+                data,
+                read_only_file,
             } => {
                 if request_id != self.preview_request_id {
                     return Task::none();
                 }
-                if let Some(code) = &snippet {
-                    self.quicklook_editor = text_editor::Content::with_text(code);
+                let snippet = data.as_ref().map(|d| d.content.clone());
+                if let Some(preview) = &data {
+                    self.quicklook_editor = text_editor::Content::with_text(&preview.content);
                     self.quicklook_extension = path
                         .extension()
                         .map(|e| e.to_string_lossy().to_ascii_lowercase())
                         .unwrap_or_else(|| "txt".to_owned());
+                    let original_editor_text = self.quicklook_editor.text();
+                    let had_crlf = preview.content.contains("\r\n");
+                    let had_trailing_newline = preview.content.ends_with('\n');
+                    let is_in_vault = self.active_vault_root_for_path(&path).is_some()
+                        || fm_core::is_inside_vault_path(&path);
+                    let is_in_archive = fm_fs::archive::is_inside_archive_path(&path);
+                    let is_virtual = fm_core::is_virtual_readonly_dir(&path);
+                    let read_only_reason = if is_in_vault {
+                        Some(QuickLookTextReadOnly::Vault)
+                    } else if is_in_archive {
+                        Some(QuickLookTextReadOnly::Archive)
+                    } else if is_virtual {
+                        Some(QuickLookTextReadOnly::Virtual)
+                    } else if preview.truncated {
+                        Some(QuickLookTextReadOnly::Truncated)
+                    } else if preview.lossy_utf8 {
+                        Some(QuickLookTextReadOnly::NonUtf8)
+                    } else if read_only_file {
+                        Some(QuickLookTextReadOnly::ReadOnlyFile)
+                    } else {
+                        None
+                    };
+                    if let Some(ql_text) = &mut self.quicklook_text
+                        && ql_text.path == path
+                    {
+                        ql_text.original_editor_text = original_editor_text;
+                        ql_text.had_crlf = had_crlf;
+                        ql_text.had_trailing_newline = had_trailing_newline;
+                        ql_text.dirty = false;
+                        ql_text.saving = false;
+                        ql_text.saved_feedback = false;
+                        ql_text.loading = false;
+                        ql_text.is_binary = false;
+                        ql_text.read_only_reason = read_only_reason;
+                        ql_text.save_error = None;
+                        ql_text.pending_action = None;
+                    }
                 } else {
                     self.quicklook_editor = text_editor::Content::new();
                     self.quicklook_extension.clear();
+                    if let Some(ql_text) = &mut self.quicklook_text
+                        && ql_text.path == path
+                    {
+                        ql_text.original_editor_text.clear();
+                        ql_text.dirty = false;
+                        ql_text.saving = false;
+                        ql_text.saved_feedback = false;
+                        ql_text.loading = false;
+                        ql_text.is_binary = true;
+                        ql_text.save_error = None;
+                        ql_text.pending_action = None;
+                    }
                 }
                 if let Some(tab) = self.current_tab_mut()
                     && let Some(selected) = tab.selection.single_selected(&tab.visible_entries)
@@ -3776,20 +3904,238 @@ impl App {
                 }
                 Task::none()
             }
-            Message::QuickLookImageLoaded {
+            Message::QuickLookTextSave => {
+                let Some(ql_text) = &mut self.quicklook_text else {
+                    return Task::none();
+                };
+                if ql_text.loading
+                    || ql_text.saving
+                    || ql_text.is_binary
+                    || ql_text.read_only_reason.is_some()
+                    || !ql_text.dirty
+                {
+                    return Task::none();
+                }
+                let editor_text = self.quicklook_editor.text();
+                let payload = normalize_editor_text_for_save(
+                    &editor_text,
+                    ql_text.had_trailing_newline,
+                    ql_text.had_crlf,
+                );
+                ql_text.saving = true;
+                ql_text.save_error = None;
+                ql_text.saved_feedback = false;
+                let path = ql_text.path.clone();
+                let req_id = self.preview_request_id;
+                let vfs = Arc::clone(&self.vfs);
+                Task::perform(
+                    async move {
+                        let res = vfs
+                            .write_bytes(&path, payload.into_bytes())
+                            .await
+                            .map_err(|e| e.to_string());
+                        (req_id, path, editor_text, res)
+                    },
+                    |(request_id, path, saved_editor_text, result)| Message::QuickLookTextSaved {
+                        request_id,
+                        path,
+                        saved_editor_text,
+                        result,
+                    },
+                )
+            }
+            Message::QuickLookTextSaved {
                 request_id,
                 path,
-                rgba,
+                saved_editor_text,
+                result,
             } => {
                 if request_id != self.preview_request_id {
                     return Task::none();
                 }
-                self.quicklook_image = rgba.map(|thumb| {
+                let mut follow_up: Option<QuickLookPendingAction> = None;
+                if let Some(ql_text) = &mut self.quicklook_text
+                    && ql_text.path == path
+                {
+                    ql_text.saving = false;
+                    match result {
+                        Ok(()) => {
+                            ql_text.original_editor_text = saved_editor_text.clone();
+                            ql_text.dirty = self.quicklook_editor.text() != ql_text.original_editor_text;
+                            ql_text.save_error = None;
+                            ql_text.saved_feedback = !ql_text.dirty;
+                            if !ql_text.dirty {
+                                follow_up = ql_text.pending_action.take();
+                            }
+                            if let Some(tab) = self.current_tab_mut()
+                                && let Some(selected) =
+                                    tab.selection.single_selected(&tab.visible_entries)
+                                && selected.path == path
+                                && let Some(tel) = &mut tab.selected_telemetry
+                            {
+                                tel.preview_snippet = Some(saved_editor_text);
+                            }
+                        }
+                        Err(err) => {
+                            ql_text.save_error = Some(err);
+                            ql_text.saved_feedback = false;
+                            ql_text.pending_action = None;
+                        }
+                    }
+                }
+                if let Some(action) = follow_up {
+                    return self.execute_quicklook_pending_action(action);
+                }
+                Task::none()
+            }
+            Message::QuickLookTextDiscard => {
+                if let Some(ql_text) = &mut self.quicklook_text {
+                    if ql_text.saving {
+                        return Task::none();
+                    }
+                    let restored = normalize_editor_text_for_save(
+                        &ql_text.original_editor_text,
+                        ql_text.had_trailing_newline,
+                        false,
+                    );
+                    self.quicklook_editor = text_editor::Content::with_text(&restored);
+                    ql_text.original_editor_text = self.quicklook_editor.text();
+                    ql_text.dirty = false;
+                    ql_text.save_error = None;
+                    ql_text.saved_feedback = false;
+                    ql_text.pending_action = None;
+                }
+                Task::none()
+            }
+            Message::QuickLookTextStep(delta) => {
+                let Some(ql_text) = &mut self.quicklook_text else {
+                    return Task::none();
+                };
+                if ql_text.saving || ql_text.playlist.len() <= 1 {
+                    return Task::none();
+                }
+                if ql_text.dirty {
+                    ql_text.pending_action = Some(QuickLookPendingAction::Step(delta));
+                    return Task::none();
+                }
+                let Some(next_idx) =
+                    carousel_step_index(ql_text.current_index, ql_text.playlist.len(), delta)
+                else {
+                    return Task::none();
+                };
+                self.switch_quicklook_text_index(next_idx)
+            }
+            Message::QuickLookTextConfirmPending { save } => {
+                if save {
+                    return self.update(Message::QuickLookTextSave);
+                }
+                let pending = self
+                    .quicklook_text
+                    .as_mut()
+                    .and_then(|t| {
+                        t.dirty = false;
+                        t.save_error = None;
+                        t.pending_action.take()
+                    });
+                if let Some(action) = pending {
+                    return self.execute_quicklook_pending_action(action);
+                }
+                Task::none()
+            }
+            Message::QuickLookTextCancelPending => {
+                if let Some(ql_text) = &mut self.quicklook_text {
+                    ql_text.pending_action = None;
+                }
+                Task::none()
+            }
+            Message::QuickLookImageLoaded {
+                request_id,
+                path,
+                decoded,
+            } => {
+                if request_id != self.preview_request_id {
+                    return Task::none();
+                }
+                self.quicklook_image = decoded.as_ref().map(|d| {
                     (
-                        path,
-                        image::Handle::from_rgba(thumb.width, thumb.height, thumb.pixels.clone()),
+                        path.clone(),
+                        image::Handle::from_rgba(
+                            d.rgba.width,
+                            d.rgba.height,
+                            d.rgba.pixels.clone(),
+                        ),
                     )
                 });
+                if let Some(img_view) = &mut self.quicklook_image_view
+                    && img_view.path == path
+                {
+                    img_view.loading = false;
+                    if let Some(d) = decoded {
+                        img_view.natural_width = d.natural_width;
+                        img_view.natural_height = d.natural_height;
+                        img_view.aspect = if d.natural_height > 0 {
+                            (d.natural_width as f32 / d.natural_height as f32).clamp(0.1, 10.0)
+                        } else {
+                            1.0
+                        };
+                        img_view.error = false;
+                    } else {
+                        img_view.error = true;
+                    }
+                }
+                Task::none()
+            }
+            Message::QuickLookImageZoom(delta) => {
+                let Some(img_view) = &mut self.quicklook_image_view else {
+                    return Task::none();
+                };
+                if img_view.loading || img_view.error {
+                    return Task::none();
+                }
+                let next_zoom = if delta == 0.0 {
+                    1.0
+                } else {
+                    (img_view.zoom_scale + delta).clamp(0.5, 4.0)
+                };
+                if (next_zoom - img_view.zoom_scale).abs() < 0.005 {
+                    return Task::none();
+                }
+                img_view.zoom_scale = next_zoom;
+                if (next_zoom - 1.0).abs() < 0.005 {
+                    return operation::snap_to(quicklook_image_scroll_id(), RelativeOffset::START);
+                }
+                Task::none()
+            }
+            Message::QuickLookImageWheelZoom(delta) => {
+                let zoom_delta = pdf_wheel_zoom_delta(delta);
+                if zoom_delta.abs() <= f32::EPSILON {
+                    return Task::none();
+                }
+                self.update(Message::QuickLookImageZoom(zoom_delta))
+            }
+            Message::QuickLookImagePan { dx, dy } => {
+                if !self.quicklook_open || self.quicklook_image_view.is_none() {
+                    return Task::none();
+                }
+                operation::scroll_by(quicklook_image_scroll_id(), AbsoluteOffset { x: dx, y: dy })
+            }
+            Message::QuickLookImageStep(delta) => {
+                let next_idx = self.quicklook_image_view.as_ref().and_then(|img| {
+                    carousel_step_index(img.current_index, img.playlist.len(), delta)
+                });
+                if let Some(idx) = next_idx {
+                    return self.switch_quicklook_image_index(idx);
+                }
+                Task::none()
+            }
+            Message::QuickLookImageJump(target_idx) => {
+                let valid = self
+                    .quicklook_image_view
+                    .as_ref()
+                    .is_some_and(|img| target_idx < img.playlist.len() && target_idx != img.current_index);
+                if valid {
+                    return self.switch_quicklook_image_index(target_idx);
+                }
                 Task::none()
             }
             Message::QuickLookPdfLoaded {
@@ -3907,20 +4253,35 @@ impl App {
                 operation::scroll_by(quicklook_pdf_scroll_id(), AbsoluteOffset { x: dx, y: dy })
             }
             Message::QuickLookOpenExternal => {
-                let selected_idx = self.current_tab().and_then(|t| {
-                    let single = t.selection.single_selected(&t.visible_entries)?;
-                    t.visible_entries.iter().position(|e| e.id == single.id)
-                });
-                let _ = self.update(Message::CloseQuickLook);
-                if let Some(idx) = selected_idx {
-                    return self.update(Message::ActivateEntry(idx));
+                if let Some(ql_text) = &mut self.quicklook_text
+                    && ql_text.dirty
+                {
+                    ql_text.pending_action = Some(QuickLookPendingAction::OpenExternal);
+                    return Task::none();
                 }
-                Task::none()
+                self.open_quicklook_external_now()
             }
             Message::QuickLookEditorAction(action) => {
-                // Mantém QuickLook estritamente somente leitura, permitindo seleção e rolagem.
-                if !matches!(action, text_editor::Action::Edit(_)) {
+                let is_edit = matches!(action, text_editor::Action::Edit(_));
+                if !is_edit {
                     self.quicklook_editor.perform(action);
+                    return Task::none();
+                }
+                let can_edit = self.quicklook_open
+                    && self.quicklook_text.as_ref().is_some_and(|t| {
+                        !t.loading && !t.saving && !t.is_binary && t.read_only_reason.is_none()
+                    });
+                if can_edit {
+                    self.quicklook_editor.perform(action);
+                    let current = self.quicklook_editor.text();
+                    if let Some(ql_text) = &mut self.quicklook_text {
+                        ql_text.dirty = current != ql_text.original_editor_text;
+                        if ql_text.dirty {
+                            ql_text.saved_feedback = false;
+                            ql_text.save_error = None;
+                        }
+                        ql_text.pending_action = None;
+                    }
                 }
                 Task::none()
             }
@@ -8844,6 +9205,8 @@ impl App {
         self.quicklook_open = false;
         self.context_menu = None;
         self.quicklook_image = None;
+        self.quicklook_image_view = None;
+        self.quicklook_text = None;
         self.quicklook_pdf = None;
         self.quicklook_editor = text_editor::Content::new();
         self.quicklook_extension.clear();
@@ -8963,6 +9326,17 @@ impl App {
             && img_path.starts_with(vault_root)
         {
             self.quicklook_image = None;
+            self.quicklook_image_view = None;
+            self.quicklook_text = None;
+            self.quicklook_editor = text_editor::Content::new();
+            self.quicklook_extension.clear();
+        }
+        if self
+            .quicklook_text
+            .as_ref()
+            .is_some_and(|t| t.path.starts_with(vault_root))
+        {
+            self.quicklook_text = None;
             self.quicklook_editor = text_editor::Content::new();
             self.quicklook_extension.clear();
         }
@@ -10312,12 +10686,250 @@ impl App {
         )
     }
 
+    fn force_close_quicklook(&mut self) {
+        self.stop_quicklook_audio();
+        self.quicklook_open = false;
+        self.quicklook_image = None;
+        self.quicklook_image_view = None;
+        self.quicklook_text = None;
+        self.quicklook_pdf = None;
+        if let Some(cancel) = self.preview_cancel.take() {
+            cancel.cancel();
+        }
+    }
+
+    fn open_quicklook_external_now(&mut self) -> Task<Message> {
+        let selected_idx = self.current_tab().and_then(|t| {
+            let single = t.selection.single_selected(&t.visible_entries)?;
+            t.visible_entries.iter().position(|e| e.id == single.id)
+        });
+        self.force_close_quicklook();
+        if let Some(idx) = selected_idx {
+            return self.update(Message::ActivateEntry(idx));
+        }
+        Task::none()
+    }
+
+    fn execute_quicklook_pending_action(
+        &mut self,
+        action: QuickLookPendingAction,
+    ) -> Task<Message> {
+        match action {
+            QuickLookPendingAction::Close => {
+                self.force_close_quicklook();
+                Task::none()
+            }
+            QuickLookPendingAction::OpenExternal => self.open_quicklook_external_now(),
+            QuickLookPendingAction::Step(delta) => {
+                let next_idx = self.quicklook_text.as_ref().and_then(|t| {
+                    carousel_step_index(t.current_index, t.playlist.len(), delta)
+                });
+                if let Some(idx) = next_idx {
+                    return self.switch_quicklook_text_index(idx);
+                }
+                Task::none()
+            }
+        }
+    }
+
+    fn sync_active_tab_selection_to_path(&mut self, path: &std::path::Path) {
+        if let Some(tab) = self.current_tab_mut()
+            && let Some(entry_idx) = tab.visible_entries.iter().position(|e| e.path == path)
+        {
+            tab.selection.select_single(entry_idx, &tab.visible_entries);
+        }
+    }
+
+    fn switch_quicklook_image_index(&mut self, next_index: usize) -> Task<Message> {
+        let Some((path, title, playlist)) = self.quicklook_image_view.as_ref().and_then(|img| {
+            img.playlist
+                .get(next_index)
+                .map(|(p, t)| (p.clone(), t.clone(), img.playlist.clone()))
+        }) else {
+            return Task::none();
+        };
+
+        self.sync_active_tab_selection_to_path(&path);
+        Task::batch([
+            self.load_quicklook_image_session(path, title, playlist, next_index),
+            operation::snap_to(quicklook_image_scroll_id(), RelativeOffset::START),
+        ])
+    }
+
+    fn load_quicklook_image_session(
+        &mut self,
+        path: PathBuf,
+        title: String,
+        playlist: Vec<(PathBuf, String)>,
+        current_index: usize,
+    ) -> Task<Message> {
+        if let Some(prev) = self.preview_cancel.take() {
+            prev.cancel();
+        }
+        self.preview_request_id += 1;
+        let req_id = self.preview_request_id;
+        let cancel = CancellationToken::new();
+        self.preview_cancel = Some(cancel.clone());
+
+        self.quicklook_image = None;
+        self.quicklook_image_view = Some(QuickLookImageState {
+            path: path.clone(),
+            title,
+            natural_width: 0,
+            natural_height: 0,
+            aspect: 1.0,
+            zoom_scale: 1.0,
+            loading: true,
+            error: false,
+            playlist,
+            current_index,
+        });
+
+        let max_px = 2048;
+        let is_in_archive = fm_fs::archive::is_inside_archive_path(&path);
+        let is_in_vault = self.active_vault_root_for_path(&path).is_some()
+            || fm_core::is_inside_vault_path(&path);
+        if is_in_archive || is_in_vault {
+            let vfs = Arc::clone(&self.vfs);
+            let is_svg = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
+            return Task::perform(
+                async move {
+                    let decoded =
+                        match vfs.read_bytes(&path, 24 * 1024 * 1024, cancel.clone()).await {
+                            Ok(bytes) => fm_preview::decode_quicklook_image_from_bytes(
+                                &bytes, is_svg, max_px, &cancel,
+                            ),
+                            Err(_) => None,
+                        };
+                    (req_id, path, decoded)
+                },
+                |(request_id, path, decoded)| Message::QuickLookImageLoaded {
+                    request_id,
+                    path,
+                    decoded,
+                },
+            );
+        }
+
+        Task::perform(
+            async move {
+                let decoded = fm_preview::decode_quicklook_image(&path, max_px, cancel).await;
+                (req_id, path, decoded)
+            },
+            |(request_id, path, decoded)| Message::QuickLookImageLoaded {
+                request_id,
+                path,
+                decoded,
+            },
+        )
+    }
+
+    fn switch_quicklook_text_index(&mut self, next_index: usize) -> Task<Message> {
+        let Some((path, title, playlist)) = self.quicklook_text.as_ref().and_then(|t| {
+            t.playlist
+                .get(next_index)
+                .map(|(p, name)| (p.clone(), name.clone(), t.playlist.clone()))
+        }) else {
+            return Task::none();
+        };
+
+        self.sync_active_tab_selection_to_path(&path);
+        self.load_quicklook_text_session(path, title, playlist, next_index)
+    }
+
+    fn load_quicklook_text_session(
+        &mut self,
+        path: PathBuf,
+        title: String,
+        playlist: Vec<(PathBuf, String)>,
+        current_index: usize,
+    ) -> Task<Message> {
+        if let Some(prev) = self.preview_cancel.take() {
+            prev.cancel();
+        }
+        self.preview_request_id += 1;
+        let req_id = self.preview_request_id;
+        let cancel = CancellationToken::new();
+        self.preview_cancel = Some(cancel.clone());
+
+        self.quicklook_editor = text_editor::Content::new();
+        self.quicklook_extension = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_else(|| "txt".to_owned());
+        self.quicklook_text = Some(QuickLookTextState {
+            path: path.clone(),
+            title,
+            original_editor_text: String::new(),
+            had_crlf: false,
+            had_trailing_newline: false,
+            dirty: false,
+            saving: false,
+            saved_feedback: false,
+            loading: true,
+            is_binary: false,
+            read_only_reason: None,
+            save_error: None,
+            pending_action: None,
+            playlist,
+            current_index,
+        });
+
+        let is_in_archive = fm_fs::archive::is_inside_archive_path(&path);
+        let is_in_vault = self.active_vault_root_for_path(&path).is_some()
+            || fm_core::is_inside_vault_path(&path);
+        let max_bytes = fm_preview::MAX_TEXT_PREVIEW_BYTES;
+        if is_in_archive || is_in_vault {
+            let vfs = Arc::clone(&self.vfs);
+            return Task::perform(
+                async move {
+                    let data = match vfs.read_bytes(&path, max_bytes + 1, cancel).await {
+                        Ok(bytes) => fm_preview::decode_text_preview_bytes(&bytes, max_bytes),
+                        Err(_) => None,
+                    };
+                    (req_id, path, data, true)
+                },
+                |(request_id, path, data, read_only_file)| Message::TextPreviewLoaded {
+                    request_id,
+                    path,
+                    data,
+                    read_only_file,
+                },
+            );
+        }
+
+        Task::perform(
+            async move {
+                let meta_path = path.clone();
+                let read_only_file = tokio::task::spawn_blocking(move || {
+                    std::fs::metadata(&meta_path).is_ok_and(|m| m.permissions().readonly())
+                })
+                .await
+                .unwrap_or(false);
+                let data =
+                    fm_preview::read_text_preview_detailed(&path, max_bytes, cancel).await;
+                (req_id, path, data, read_only_file)
+            },
+            |(request_id, path, data, read_only_file)| Message::TextPreviewLoaded {
+                request_id,
+                path,
+                data,
+                read_only_file,
+            },
+        )
+    }
+
     fn maybe_load_preview(&mut self, entry: Option<&FileEntry>) -> Task<Message> {
         self.stop_quicklook_audio();
         if let Some(prev) = self.preview_cancel.take() {
             prev.cancel();
         }
         self.quicklook_image = None;
+        self.quicklook_image_view = None;
+        self.quicklook_text = None;
         self.quicklook_pdf = None;
         self.quicklook_editor = text_editor::Content::new();
         self.quicklook_extension.clear();
@@ -10359,6 +10971,73 @@ impl App {
                 current_index,
             );
         }
+
+        if self.quicklook_open && fm_preview::is_image_extension(entry.extension.as_deref()) {
+            let playlist: Vec<(PathBuf, String)> = self
+                .current_tab()
+                .map(|t| {
+                    t.visible_entries
+                        .iter()
+                        .filter(|e| {
+                            !e.kind.is_dir_like()
+                                && fm_preview::is_image_extension(e.extension.as_deref())
+                        })
+                        .map(|e| (e.path.clone(), e.name.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let current_index = playlist
+                .iter()
+                .position(|(p, _)| *p == entry.path)
+                .unwrap_or(0);
+            let playlist = if playlist.is_empty() {
+                vec![(entry.path.clone(), entry.name.to_string())]
+            } else {
+                playlist
+            };
+            return Task::batch([
+                self.load_quicklook_image_session(
+                    entry.path.clone(),
+                    entry.name.to_string(),
+                    playlist,
+                    current_index,
+                ),
+                operation::snap_to(quicklook_image_scroll_id(), RelativeOffset::START),
+            ]);
+        }
+
+        if self.quicklook_open && !fm_preview::is_pdf_extension(entry.extension.as_deref()) {
+            let mut playlist: Vec<(PathBuf, String)> = self
+                .current_tab()
+                .map(|t| {
+                    t.visible_entries
+                        .iter()
+                        .filter(|e| {
+                            !e.kind.is_dir_like()
+                                && fm_preview::is_likely_text_file(
+                                    e.name.as_str(),
+                                    e.extension.as_deref(),
+                                )
+                        })
+                        .map(|e| (e.path.clone(), e.name.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let current_index = if let Some(idx) = playlist.iter().position(|(p, _)| *p == entry.path)
+            {
+                idx
+            } else {
+                playlist.push((entry.path.clone(), entry.name.to_string()));
+                playlist.len() - 1
+            };
+            return self.load_quicklook_text_session(
+                entry.path.clone(),
+                entry.name.to_string(),
+                playlist,
+                current_index,
+            );
+        }
+
         self.preview_request_id += 1;
         let req_id = self.preview_request_id;
         let cancel = CancellationToken::new();
@@ -10426,7 +11105,7 @@ impl App {
         }
 
         if fm_preview::is_image_extension(entry.extension.as_deref()) {
-            let max_px = if self.quicklook_open { 560 } else { 160 };
+            let max_px = 160;
             if is_in_archive || is_in_vault {
                 let vfs = Arc::clone(&self.vfs);
                 let is_svg = entry
@@ -10435,64 +11114,65 @@ impl App {
                     .is_some_and(|e| e.eq_ignore_ascii_case("svg"));
                 return Task::perform(
                     async move {
-                        let rgba =
+                        let decoded =
                             match vfs.read_bytes(&path, 8 * 1024 * 1024, cancel.clone()).await {
-                                Ok(bytes) => fm_preview::decode_thumbnail_from_bytes(
+                                Ok(bytes) => fm_preview::decode_quicklook_image_from_bytes(
                                     &bytes, is_svg, max_px, &cancel,
                                 ),
                                 Err(_) => None,
                             };
-                        (req_id, path, rgba)
+                        (req_id, path, decoded)
                     },
-                    |(request_id, path, rgba)| Message::QuickLookImageLoaded {
+                    |(request_id, path, decoded)| Message::QuickLookImageLoaded {
                         request_id,
                         path,
-                        rgba,
+                        decoded,
                     },
                 );
             }
             return Task::perform(
                 async move {
-                    let rgba = fm_preview::generate_thumbnail(&path, max_px, cancel).await;
-                    (req_id, path, rgba)
+                    let decoded = fm_preview::decode_quicklook_image(&path, max_px, cancel).await;
+                    (req_id, path, decoded)
                 },
-                |(request_id, path, rgba)| Message::QuickLookImageLoaded {
+                |(request_id, path, decoded)| Message::QuickLookImageLoaded {
                     request_id,
                     path,
-                    rgba,
+                    decoded,
                 },
             );
         }
 
+        let max_bytes = fm_preview::MAX_TEXT_PREVIEW_BYTES;
         if is_in_archive || is_in_vault {
             let vfs = Arc::clone(&self.vfs);
             return Task::perform(
                 async move {
-                    let snippet = match vfs.read_bytes(&path, 512 * 1024, cancel).await {
-                        Ok(bytes) if !bytes.contains(&0) => {
-                            Some(String::from_utf8_lossy(&bytes).into_owned())
-                        }
-                        _ => None,
+                    let data = match vfs.read_bytes(&path, max_bytes + 1, cancel).await {
+                        Ok(bytes) => fm_preview::decode_text_preview_bytes(&bytes, max_bytes),
+                        Err(_) => None,
                     };
-                    (req_id, path, snippet)
+                    (req_id, path, data, true)
                 },
-                |(request_id, path, snippet)| Message::TextPreviewLoaded {
+                |(request_id, path, data, read_only_file)| Message::TextPreviewLoaded {
                     request_id,
                     path,
-                    snippet,
+                    data,
+                    read_only_file,
                 },
             );
         }
 
         Task::perform(
             async move {
-                let snippet = fm_preview::read_text_preview(&path, 512 * 1024, cancel).await;
-                (req_id, path, snippet)
+                let data = fm_preview::read_text_preview_detailed(&path, max_bytes, cancel).await;
+                (req_id, path, data, false)
             },
-            |(request_id, path, snippet)| Message::TextPreviewLoaded {
+            |(request_id, path, data, read_only_file)| Message::TextPreviewLoaded {
                 request_id,
                 path,
-                snippet,
+                data,
+                read_only_file,
             },
         )
     }
@@ -11169,6 +11849,59 @@ impl App {
             return Task::none();
         }
 
+        if self.quicklook_open && self.quicklook_text.is_some() {
+            return match key.as_ref() {
+                keyboard::Key::Character(c)
+                    if c.eq_ignore_ascii_case("s")
+                        && modifiers.control()
+                        && !modifiers.alt() =>
+                {
+                    self.update(Message::QuickLookTextSave)
+                }
+                keyboard::Key::Named(Named::ArrowLeft) if modifiers.alt() => {
+                    self.update(Message::QuickLookTextStep(-1))
+                }
+                keyboard::Key::Named(Named::ArrowRight) if modifiers.alt() => {
+                    self.update(Message::QuickLookTextStep(1))
+                }
+                keyboard::Key::Named(Named::PageUp) if modifiers.control() => {
+                    self.update(Message::QuickLookTextStep(-1))
+                }
+                keyboard::Key::Named(Named::PageDown) if modifiers.control() => {
+                    self.update(Message::QuickLookTextStep(1))
+                }
+                keyboard::Key::Named(Named::Escape) => {
+                    if self
+                        .quicklook_text
+                        .as_ref()
+                        .is_some_and(|t| t.pending_action.is_some())
+                    {
+                        self.update(Message::QuickLookTextCancelPending)
+                    } else {
+                        self.update(Message::CloseQuickLook)
+                    }
+                }
+                // Quando o editor de texto NÃO está focado, Espaço fecha (se não houver edições)
+                // e setas esquerda/direita alternam entre arquivos de texto da pasta.
+                keyboard::Key::Named(Named::Space)
+                    if !modifiers.control() && !modifiers.alt() =>
+                {
+                    self.update(Message::CloseQuickLook)
+                }
+                keyboard::Key::Named(Named::ArrowLeft)
+                    if !modifiers.control() && !modifiers.alt() =>
+                {
+                    self.update(Message::QuickLookTextStep(-1))
+                }
+                keyboard::Key::Named(Named::ArrowRight)
+                    if !modifiers.control() && !modifiers.alt() =>
+                {
+                    self.update(Message::QuickLookTextStep(1))
+                }
+                _ => Task::none(),
+            };
+        }
+
         match key.as_ref() {
             keyboard::Key::Character("t") if modifiers.control() && modifiers.shift() => {
                 self.update(Message::OpenTerminal)
@@ -11370,6 +12103,8 @@ impl App {
             keyboard::Key::Character("=" | "+") if modifiers.control() => {
                 if self.quicklook_open && self.quicklook_pdf.is_some() {
                     self.update(Message::QuickLookPdfZoom(0.25))
+                } else if self.quicklook_open && self.quicklook_image_view.is_some() {
+                    self.update(Message::QuickLookImageZoom(0.25))
                 } else {
                     self.update(Message::StepGridCardWidth(16.0))
                 }
@@ -11377,6 +12112,8 @@ impl App {
             keyboard::Key::Character("-") if modifiers.control() => {
                 if self.quicklook_open && self.quicklook_pdf.is_some() {
                     self.update(Message::QuickLookPdfZoom(-0.25))
+                } else if self.quicklook_open && self.quicklook_image_view.is_some() {
+                    self.update(Message::QuickLookImageZoom(-0.25))
                 } else {
                     self.update(Message::StepGridCardWidth(-16.0))
                 }
@@ -11384,6 +12121,8 @@ impl App {
             keyboard::Key::Character("0") if modifiers.control() => {
                 if self.quicklook_open && self.quicklook_pdf.is_some() {
                     self.update(Message::QuickLookPdfZoom(0.0))
+                } else if self.quicklook_open && self.quicklook_image_view.is_some() {
+                    self.update(Message::QuickLookImageZoom(0.0))
                 } else {
                     self.update(Message::ResetGridCardWidth)
                 }
@@ -11391,6 +12130,8 @@ impl App {
             keyboard::Key::Named(Named::PageDown) if self.quicklook_open => {
                 if self.quicklook_pdf.is_some() {
                     self.update(Message::QuickLookPdfStepPage(1))
+                } else if self.quicklook_image_view.is_some() {
+                    self.update(Message::QuickLookImageStep(1))
                 } else {
                     Task::none()
                 }
@@ -11398,6 +12139,8 @@ impl App {
             keyboard::Key::Named(Named::PageUp) if self.quicklook_open => {
                 if self.quicklook_pdf.is_some() {
                     self.update(Message::QuickLookPdfStepPage(-1))
+                } else if self.quicklook_image_view.is_some() {
+                    self.update(Message::QuickLookImageStep(-1))
                 } else {
                     Task::none()
                 }
@@ -11425,6 +12168,8 @@ impl App {
             keyboard::Key::Named(Named::ArrowRight) => {
                 if self.quicklook_open && self.quicklook_pdf.is_some() {
                     self.update(Message::QuickLookPdfStepPage(1))
+                } else if self.quicklook_open && self.quicklook_image_view.is_some() {
+                    self.update(Message::QuickLookImageStep(1))
                 } else {
                     self.navigate_selection_arrow(1, 0, modifiers)
                 }
@@ -11432,6 +12177,8 @@ impl App {
             keyboard::Key::Named(Named::ArrowLeft) => {
                 if self.quicklook_open && self.quicklook_pdf.is_some() {
                     self.update(Message::QuickLookPdfStepPage(-1))
+                } else if self.quicklook_open && self.quicklook_image_view.is_some() {
+                    self.update(Message::QuickLookImageStep(-1))
                 } else {
                     self.navigate_selection_arrow(-1, 0, modifiers)
                 }
@@ -11443,6 +12190,9 @@ impl App {
                     let delta = -(pdf.current_page as isize);
                     return self.update(Message::QuickLookPdfStepPage(delta));
                 }
+                if self.quicklook_open && self.quicklook_image_view.is_some() {
+                    return self.update(Message::QuickLookImageJump(0));
+                }
                 self.navigate_selection_edge(false, modifiers)
             }
             keyboard::Key::Named(Named::End) if !modifiers.alt() => {
@@ -11451,6 +12201,12 @@ impl App {
                 {
                     let delta = pdf.total_pages as isize;
                     return self.update(Message::QuickLookPdfStepPage(delta));
+                }
+                if let Some(img) = self.quicklook_image_view.as_ref()
+                    && self.quicklook_open
+                    && !img.playlist.is_empty()
+                {
+                    return self.update(Message::QuickLookImageJump(img.playlist.len() - 1));
                 }
                 self.navigate_selection_edge(true, modifiers)
             }
@@ -12429,6 +13185,29 @@ fn wheel_zoom_delta(delta: mouse::ScrollDelta) -> f32 {
     }
 }
 
+/// Navegação circular em carrossel (`0..len`): última volta para a primeira e vice-versa.
+fn carousel_step_index(current: usize, len: usize, delta: isize) -> Option<usize> {
+    if len <= 1 {
+        return None;
+    }
+    let next = ((current as isize + delta).rem_euclid(len as isize)) as usize;
+    Some(next)
+}
+
+/// Normaliza o texto retornado por `text_editor::Content::text()` preservando quebra final e CRLF originais.
+fn normalize_editor_text_for_save(
+    editor_text: &str,
+    _had_trailing_newline: bool,
+    had_crlf: bool,
+) -> String {
+    let normalized = editor_text.replace("\r\n", "\n");
+    if had_crlf {
+        normalized.replace('\n', "\r\n")
+    } else {
+        normalized
+    }
+}
+
 fn pdf_wheel_zoom_delta(delta: mouse::ScrollDelta) -> f32 {
     match delta {
         mouse::ScrollDelta::Lines { y, .. } => {
@@ -13212,6 +13991,33 @@ mod tests {
         assert_eq!(
             super::clamp_properties_modal_pos(-20.0, 500.0, 760.0, 560.0, win),
             (8.0, 132.0)
+        );
+    }
+
+    #[test]
+    fn quicklook_carousel_wraps_around_at_both_ends() {
+        assert_eq!(super::carousel_step_index(0, 0, 1), None);
+        assert_eq!(super::carousel_step_index(0, 1, 1), None);
+        assert_eq!(super::carousel_step_index(2, 3, 1), Some(0));
+        assert_eq!(super::carousel_step_index(0, 3, -1), Some(2));
+        assert_eq!(super::carousel_step_index(1, 3, 1), Some(2));
+        assert_eq!(super::carousel_step_index(1, 3, -1), Some(0));
+    }
+
+    #[test]
+    fn normalize_editor_text_preserves_crlf_and_trailing_newline() {
+        let content_no_nl: iced::widget::text_editor::Content<iced::Renderer> =
+            iced::widget::text_editor::Content::with_text("linha1\nlinha2");
+        assert_eq!(
+            super::normalize_editor_text_for_save(&content_no_nl.text(), false, false),
+            "linha1\nlinha2"
+        );
+
+        let content_with_nl: iced::widget::text_editor::Content<iced::Renderer> =
+            iced::widget::text_editor::Content::with_text("linha1\nlinha2\n");
+        assert_eq!(
+            super::normalize_editor_text_for_save(&content_with_nl.text(), true, true),
+            "linha1\r\nlinha2\r\n"
         );
     }
 

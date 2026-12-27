@@ -797,6 +797,89 @@ impl VfsProvider for LocalFs {
             message: err.to_string(),
         })?
     }
+
+    async fn write_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<(), FsError> {
+        if is_virtual_readonly_dir(path)
+            || archive::is_inside_archive_path(path)
+            || resolve_vault_subpath(path).is_some()
+            || fm_core::is_inside_vault_path(path)
+        {
+            return Err(FsError::PermissionDenied(path.to_path_buf()));
+        }
+        let target = path.to_path_buf();
+        tokio::task::spawn_blocking(move || write_local_file_atomic(&target, &bytes))
+            .await
+            .map_err(|err| FsError::Io {
+                path: path.to_path_buf(),
+                message: err.to_string(),
+            })?
+    }
+}
+
+fn write_local_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+    let existing_meta = std::fs::metadata(target).ok();
+    if let Some(meta) = &existing_meta {
+        if meta.is_dir() {
+            return Err(FsError::Io {
+                path: target.to_path_buf(),
+                message: "o destino é uma pasta".to_owned(),
+            });
+        }
+        if meta.permissions().readonly() {
+            return Err(FsError::PermissionDenied(target.to_path_buf()));
+        }
+    }
+
+    let Some(parent) = target.parent() else {
+        return Err(FsError::Io {
+            path: target.to_path_buf(),
+            message: "caminho sem diretório pai".to_owned(),
+        });
+    };
+
+    let nonce = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".vagnarok_ql_tmp_{}_{}", std::process::id(), nonce);
+    let tmp_path = parent.join(tmp_name);
+
+    let write_tmp_res = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_tmp_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(map_io_err(target, err));
+    }
+
+    #[cfg(unix)]
+    if let Some(meta) = &existing_meta {
+        let _ = std::fs::set_permissions(&tmp_path, meta.permissions());
+    }
+
+    if let Err(_rename_err) = std::fs::rename(&tmp_path, target) {
+        let _ = std::fs::remove_file(&tmp_path);
+        // Fallback seguro para sistemas de arquivos (ex.: FUSE/NTFS/FAT32) onde rename sobre destino existente falha.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .create(true)
+            .open(target)
+            .map_err(|e| map_io_err(target, e))?;
+        file.write_all(bytes).map_err(|e| map_io_err(target, e))?;
+        file.sync_all().map_err(|e| map_io_err(target, e))?;
+    }
+
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1670,6 +1753,47 @@ mod tests {
                 .await
                 .expect("delete empty unlocked vault");
             assert!(!vault_root.exists());
+        });
+    }
+
+    #[test]
+    fn write_bytes_updates_local_file_and_rejects_vault_or_archive() {
+        block_on(async {
+            let root = TestDir::new();
+            let fs = LocalFs::new();
+
+            let file_path = root.0.join("notas.txt");
+            std::fs::write(&file_path, b"versao 1").expect("seed file");
+
+            fs.write_bytes(&file_path, b"versao 2\neditada".to_vec())
+                .await
+                .expect("atomic local write succeeds");
+            let content = std::fs::read_to_string(&file_path).expect("read back");
+            assert_eq!(content, "versao 2\neditada");
+
+            // Dentro de cofre .vault deve ser sempre recusado (somente leitura no QuickLook).
+            let vault_root = root.0.join("MeuCofre.vault");
+            fs.vaults
+                .create_vault(
+                    &vault_root,
+                    "Vault#Key123",
+                    fm_core::VaultAutoLock::Minutes5,
+                )
+                .expect("create vault");
+            let vault_inner = vault_root.join("segredo.txt");
+            assert!(matches!(
+                fs.write_bytes(&vault_inner, b"nao pode".to_vec()).await,
+                Err(FsError::PermissionDenied(_))
+            ));
+
+            // Dentro de compactado (.zip) deve ser recusado.
+            let zip_file = root.0.join("pacote.zip");
+            std::fs::write(&zip_file, b"PK\x05\x06").expect("seed zip file");
+            let zip_inner = zip_file.join("readme.txt");
+            assert!(matches!(
+                fs.write_bytes(&zip_inner, b"nao pode".to_vec()).await,
+                Err(FsError::PermissionDenied(_))
+            ));
         });
     }
 }

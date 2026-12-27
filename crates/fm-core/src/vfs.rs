@@ -87,4 +87,6 @@ pub trait VfsProvider: Send + Sync {
         max_bytes: usize,
         cancel: CancellationToken,
     ) -> Result<Vec<u8>, FsError>;
+
+    async fn write_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<(), FsError>;
 }

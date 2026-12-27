@@ -12,15 +12,15 @@ use iced::widget::{
 };
 use iced::{ContentFit, Element, Length, Padding, Point, Radians, Rectangle, Renderer, Theme};
 use lucide_icons::iced::{
-    icon_chevron_left, icon_chevron_right, icon_external_link, icon_file_text, icon_folder,
-    icon_minus, icon_music, icon_pause, icon_play, icon_plus, icon_search, icon_skip_back,
-    icon_skip_forward, icon_x,
+    icon_check, icon_chevron_left, icon_chevron_right, icon_external_link, icon_file_text,
+    icon_folder, icon_image, icon_lock, icon_minus, icon_music, icon_pause, icon_play, icon_plus,
+    icon_rotate_ccw, icon_save, icon_search, icon_skip_back, icon_skip_forward, icon_x,
 };
 
 use crate::app::{
-    App, Message, TextInputTarget, command_palette_input_id, deep_search_content_input_id,
-    deep_search_input_id, note_tag_input_id, quick_jump_input_id, quicklook_pdf_scroll_id,
-    thumbnail_key_for_entry,
+    App, Message, QuickLookTextReadOnly, TextInputTarget, command_palette_input_id,
+    deep_search_content_input_id, deep_search_input_id, note_tag_input_id, quick_jump_input_id,
+    quicklook_image_scroll_id, quicklook_pdf_scroll_id, thumbnail_key_for_entry,
 };
 use crate::views::canvas::{wrap_ctrl_wheel_zoom, wrap_drag_pan};
 use crate::views::{
@@ -513,17 +513,37 @@ pub fn quicklook_modal<'a>(
     });
     let pdf_state = entry.and_then(|e| app.quicklook_pdf.as_ref().filter(|pdf| pdf.path == e.path));
     let audio_state = app.quicklook_audio.as_ref();
+    let image_view_state = app.quicklook_image_view.as_ref();
+    let text_view_state = app.quicklook_text.as_ref();
 
     if let Some(audio) = audio_state {
         return audio_quicklook_card(audio, palette, strings);
     }
 
+    let title = if let Some(img_view) = image_view_state {
+        sanitize_single_line(img_view.title.as_str())
+    } else if let Some(txt_view) = text_view_state {
+        let base = sanitize_single_line(txt_view.title.as_str());
+        if txt_view.dirty {
+            format!("• {base}")
+        } else {
+            base
+        }
+    } else {
+        title
+    };
+
     let modal_w = if pdf_state.is_some() {
         (app.window_size.width - 96.0).clamp(520.0, 820.0)
+    } else if image_view_state.is_some() {
+        (app.window_size.width - 96.0).clamp(540.0, 900.0)
+    } else if text_view_state.is_some() {
+        (app.window_size.width - 96.0).clamp(560.0, 860.0)
     } else {
         680.0
     };
     let pdf_view_h = (app.window_size.height - 210.0).clamp(360.0, 680.0);
+    let text_view_h = (app.window_size.height - 250.0).clamp(360.0, 620.0);
 
     let body: Element<'a, Message> = if let Some(pdf) = pdf_state {
         if let Some(err) = pdf.error {
@@ -757,6 +777,479 @@ pub fn quicklook_modal<'a>(
             .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
             .into()
         }
+    } else if let Some(img_view) = image_view_state {
+        let view_img_handle = app
+            .quicklook_image
+            .as_ref()
+            .filter(|(p, _)| *p == img_view.path)
+            .map(|(_, h)| h);
+
+        let viewport_el: Element<'a, Message> = if img_view.loading {
+            container(
+                column![
+                    icon_image().size(36).color(palette.accent_primary),
+                    text(strings.quicklook_loading)
+                        .size(13)
+                        .color(palette.text_secondary),
+                ]
+                .spacing(10)
+                .align_x(Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(pdf_view_h))
+            .align_x(Center)
+            .align_y(Center)
+            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
+            .into()
+        } else if img_view.error || view_img_handle.is_none() {
+            container(
+                column![
+                    icon_image().size(36).color(palette.status_error),
+                    text(strings.quicklook_image_error)
+                        .size(13)
+                        .color(palette.text_secondary),
+                ]
+                .spacing(10)
+                .align_x(Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(pdf_view_h))
+            .align_x(Center)
+            .align_y(Center)
+            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
+            .into()
+        } else if let Some(handle) = view_img_handle {
+            let zoom = img_view.zoom_scale;
+            let min_w = (modal_w - 4.0).max(320.0);
+            let min_h = (pdf_view_h - 2.0).max(200.0);
+            let avail_w = (min_w - 20.0).max(200.0);
+            let avail_h = (min_h - 20.0).max(200.0);
+            let aspect = img_view.aspect.clamp(0.1, 10.0);
+            let fit_w = (avail_h * aspect).min(avail_w);
+            let fit_h = fit_w / aspect;
+            let disp_w = (fit_w * zoom).max(96.0);
+            let disp_h = (fit_h * zoom).max(96.0);
+            let needs_horizontal = disp_w + 20.0 > min_w;
+            let needs_vertical = disp_h + 20.0 > min_h;
+            let can_pan = needs_horizontal || needs_vertical;
+
+            let img_box = container(
+                image(handle.clone())
+                    .width(Length::Fixed(disp_w))
+                    .height(Length::Fixed(disp_h))
+                    .content_fit(ContentFit::Contain),
+            )
+            .width(if needs_horizontal {
+                Length::Fixed(disp_w + 20.0)
+            } else {
+                Length::Fill
+            })
+            .height(Length::Fixed((disp_h + 20.0).max(min_h)))
+            .padding(10)
+            .align_x(Center)
+            .align_y(if needs_vertical {
+                iced::alignment::Vertical::Top
+            } else {
+                iced::alignment::Vertical::Center
+            });
+
+            let img_content: Element<'a, Message> = if can_pan {
+                mouse_area(img_box)
+                    .interaction(iced::mouse::Interaction::Grab)
+                    .into()
+            } else {
+                img_box.into()
+            };
+
+            let direction = if needs_horizontal {
+                scrollable::Direction::Both {
+                    vertical: scrollable::Scrollbar::default(),
+                    horizontal: scrollable::Scrollbar::default(),
+                }
+            } else {
+                scrollable::Direction::Vertical(scrollable::Scrollbar::default())
+            };
+
+            let scroll = scrollable(img_content)
+                .id(quicklook_image_scroll_id())
+                .direction(direction)
+                .width(Length::Fill)
+                .height(Length::Fixed(pdf_view_h));
+
+            let pannable = wrap_drag_pan(scroll.into(), can_pan, |dx, dy| {
+                Message::QuickLookImagePan { dx, dy }
+            });
+
+            let zoomable: Element<'a, Message> = wrap_ctrl_wheel_zoom(
+                pannable,
+                true,
+                app.current_modifiers.control(),
+                Message::QuickLookImageWheelZoom,
+            );
+
+            container(zoomable)
+                .width(Length::Fill)
+                .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
+                .into()
+        } else {
+            Space::new().height(Length::Fixed(pdf_view_h)).into()
+        };
+
+        let mut controls = row![].spacing(8).align_y(Center);
+        if img_view.playlist.len() > 1 {
+            controls = controls
+                .push(
+                    button(icon_chevron_left().size(14).color(palette.text_primary))
+                        .padding([5, 8])
+                        .style(styles::pill_secondary_button(palette))
+                        .on_press(Message::QuickLookImageStep(-1)),
+                )
+                .push(
+                    text(format!(
+                        "{} / {}",
+                        img_view.current_index + 1,
+                        img_view.playlist.len()
+                    ))
+                    .size(12)
+                    .font(FONT_MONO)
+                    .color(palette.text_primary),
+                )
+                .push(
+                    button(icon_chevron_right().size(14).color(palette.text_primary))
+                        .padding([5, 8])
+                        .style(styles::pill_secondary_button(palette))
+                        .on_press(Message::QuickLookImageStep(1)),
+                );
+        }
+
+        if img_view.natural_width > 0 && img_view.natural_height > 0 {
+            controls = controls.push(
+                text(format!(
+                    "{} × {}",
+                    img_view.natural_width, img_view.natural_height
+                ))
+                .size(11)
+                .font(FONT_MONO)
+                .color(palette.text_muted),
+            );
+        }
+
+        let zoom_pct = (img_view.zoom_scale * 100.0).round() as u32;
+        let zoom_controls = row![
+            button(icon_minus().size(12).color(palette.text_primary))
+                .padding([5, 7])
+                .style(styles::pill_secondary_button(palette))
+                .on_press(Message::QuickLookImageZoom(-0.25)),
+            button(
+                text(format!("{zoom_pct}%"))
+                    .size(11)
+                    .font(FONT_MONO)
+                    .color(palette.text_secondary),
+            )
+            .padding([5, 8])
+            .style(styles::pill_secondary_button(palette))
+            .on_press(Message::QuickLookImageZoom(0.0)),
+            button(icon_plus().size(12).color(palette.text_primary))
+                .padding([5, 7])
+                .style(styles::pill_secondary_button(palette))
+                .on_press(Message::QuickLookImageZoom(0.25)),
+        ]
+        .spacing(4)
+        .align_y(Center);
+
+        let open_ext_btn = button(
+            row![
+                icon_external_link().size(13).color(palette.text_secondary),
+                text(strings.pdf_open_external)
+                    .size(12)
+                    .color(palette.text_primary),
+            ]
+            .spacing(6)
+            .align_y(Center),
+        )
+        .padding([5, 10])
+        .style(styles::pill_secondary_button(palette))
+        .on_press(Message::QuickLookOpenExternal);
+
+        controls = controls
+            .push(space::horizontal())
+            .push(zoom_controls)
+            .push(open_ext_btn);
+
+        column![viewport_el, controls]
+            .spacing(10)
+            .width(Length::Fill)
+            .into()
+    } else if let Some(ql_text) = text_view_state {
+        let mut content_col = column![].spacing(10).width(Length::Fill);
+
+        if ql_text.pending_action.is_some() {
+            let prompt_bar = container(
+                row![
+                    text(strings.quicklook_unsaved_prompt)
+                        .size(12)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.text_primary),
+                    space::horizontal(),
+                    button(
+                        text(strings.cancel)
+                            .size(11)
+                            .color(palette.text_secondary),
+                    )
+                    .padding([4, 9])
+                    .style(styles::ghost_button(palette, 6.0))
+                    .on_press(Message::QuickLookTextCancelPending),
+                    button(
+                        text(strings.quicklook_discard)
+                            .size(11)
+                            .color(palette.text_primary),
+                    )
+                    .padding([4, 9])
+                    .style(styles::pill_secondary_button(palette))
+                    .on_press(Message::QuickLookTextConfirmPending { save: false }),
+                    button(
+                        row![
+                            icon_save().size(12).color(palette.on_accent),
+                            text(strings.quicklook_save_and_continue)
+                                .size(11)
+                                .font(FONT_UI_SEMIBOLD)
+                                .color(palette.on_accent),
+                        ]
+                        .spacing(5)
+                        .align_y(Center),
+                    )
+                    .padding([4, 10])
+                    .style(styles::pill_primary_button(palette))
+                    .on_press(Message::QuickLookTextConfirmPending { save: true }),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .width(Length::Fill)
+            .padding([8, 12])
+            .style(move |_| {
+                styles::panel_surface(palette.accent_surface, palette.accent_border, 8.0)
+            });
+            content_col = content_col.push(prompt_bar);
+        }
+
+        if let Some(err) = &ql_text.save_error {
+            let err_bar = container(
+                text(err.as_str())
+                    .size(11)
+                    .color(palette.status_error),
+            )
+            .width(Length::Fill)
+            .padding([6, 10])
+            .style(move |_| {
+                styles::panel_surface(palette.surface_low, palette.status_error, 8.0)
+            });
+            content_col = content_col.push(err_bar);
+        }
+
+        let editor_body: Element<'a, Message> = if ql_text.loading {
+            container(
+                column![
+                    icon_file_text().size(34).color(palette.accent_primary),
+                    text(strings.quicklook_loading)
+                        .size(13)
+                        .color(palette.text_secondary),
+                ]
+                .spacing(10)
+                .align_x(Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(text_view_h))
+            .align_x(Center)
+            .align_y(Center)
+            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
+            .into()
+        } else if ql_text.is_binary {
+            let icon_widget = entry
+                .map(|e| render_entry_icon(app, e, palette, 52.0))
+                .unwrap_or_else(|| icon_file_text().size(48).color(palette.text_muted).into());
+            let size_label = entry
+                .map(|e| format_bytes(e.size_bytes).to_string())
+                .unwrap_or_default();
+            container(
+                column![
+                    icon_widget,
+                    text(sanitize_single_line(ql_text.title.as_str()))
+                        .size(15)
+                        .font(FONT_UI_BOLD)
+                        .color(palette.text_primary),
+                    text(size_label)
+                        .size(12)
+                        .font(FONT_MONO)
+                        .color(palette.text_secondary),
+                    text(strings.binary_preview_hint)
+                        .size(12)
+                        .color(palette.text_muted),
+                ]
+                .spacing(8)
+                .align_x(Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(text_view_h))
+            .align_x(Center)
+            .align_y(Center)
+            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
+            .into()
+        } else {
+            let hl_theme = match app.config.theme {
+                ThemePreset::ObsidianFlow => iced::highlighter::Theme::Base16Ocean,
+                ThemePreset::AetherLight | ThemePreset::SilverMist => {
+                    iced::highlighter::Theme::InspiredGitHub
+                }
+            };
+            let syntax_token = if app.quicklook_extension.is_empty() {
+                "txt"
+            } else {
+                app.quicklook_extension.as_str()
+            };
+            container(
+                text_editor(&app.quicklook_editor)
+                    .highlight(syntax_token, hl_theme)
+                    .font(FONT_MONO)
+                    .size(12)
+                    .height(Length::Fixed(text_view_h))
+                    .on_action(Message::QuickLookEditorAction),
+            )
+            .width(Length::Fill)
+            .padding(8)
+            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
+            .into()
+        };
+
+        content_col = content_col.push(editor_body);
+
+        let mut controls = row![].spacing(8).align_y(Center);
+        if ql_text.playlist.len() > 1 {
+            controls = controls
+                .push(
+                    button(icon_chevron_left().size(14).color(palette.text_primary))
+                        .padding([5, 8])
+                        .style(styles::pill_secondary_button(palette))
+                        .on_press(Message::QuickLookTextStep(-1)),
+                )
+                .push(
+                    text(format!(
+                        "{} / {}",
+                        ql_text.current_index + 1,
+                        ql_text.playlist.len()
+                    ))
+                    .size(12)
+                    .font(FONT_MONO)
+                    .color(palette.text_primary),
+                )
+                .push(
+                    button(icon_chevron_right().size(14).color(palette.text_primary))
+                        .padding([5, 8])
+                        .style(styles::pill_secondary_button(palette))
+                        .on_press(Message::QuickLookTextStep(1)),
+                );
+        }
+
+        if let Some(reason) = ql_text.read_only_reason {
+            let ro_label = match reason {
+                QuickLookTextReadOnly::Vault => strings.quicklook_readonly_vault,
+                QuickLookTextReadOnly::Archive => strings.quicklook_readonly_archive,
+                QuickLookTextReadOnly::Truncated => strings.quicklook_readonly_truncated,
+                QuickLookTextReadOnly::NonUtf8 => strings.quicklook_readonly_encoding,
+                QuickLookTextReadOnly::Virtual | QuickLookTextReadOnly::ReadOnlyFile => {
+                    strings.quicklook_readonly_file
+                }
+            };
+            controls = controls.push(
+                row![
+                    icon_lock().size(12).color(palette.text_muted),
+                    text(ro_label).size(11).color(palette.text_muted),
+                ]
+                .spacing(5)
+                .align_y(Center),
+            );
+        } else if ql_text.dirty || ql_text.saving {
+            controls = controls.push(
+                text(format!("• {}", strings.quicklook_unsaved_badge))
+                    .size(11)
+                    .font(FONT_UI_SEMIBOLD)
+                    .color(palette.accent_primary),
+            );
+        } else if ql_text.saved_feedback {
+            controls = controls.push(
+                row![
+                    icon_check().size(13).color(palette.status_success),
+                    text(strings.quicklook_saved)
+                        .size(11)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.status_success),
+                ]
+                .spacing(4)
+                .align_y(Center),
+            );
+        }
+
+        controls = controls.push(space::horizontal());
+
+        if !ql_text.is_binary && ql_text.read_only_reason.is_none() && (ql_text.dirty || ql_text.saving) {
+            let mut discard_btn = button(
+                row![
+                    icon_rotate_ccw().size(12).color(palette.text_secondary),
+                    text(strings.quicklook_discard)
+                        .size(12)
+                        .color(palette.text_primary),
+                ]
+                .spacing(5)
+                .align_y(Center),
+            )
+            .padding([5, 10])
+            .style(styles::pill_secondary_button(palette));
+            if !ql_text.saving {
+                discard_btn = discard_btn.on_press(Message::QuickLookTextDiscard);
+            }
+
+            let save_label = if ql_text.saving {
+                strings.quicklook_saving
+            } else {
+                strings.quicklook_save
+            };
+            let mut save_btn = button(
+                row![
+                    icon_save().size(13).color(palette.on_accent),
+                    text(save_label)
+                        .size(12)
+                        .font(FONT_UI_SEMIBOLD)
+                        .color(palette.on_accent),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            )
+            .padding([5, 12])
+            .style(styles::pill_primary_button(palette));
+            if !ql_text.saving {
+                save_btn = save_btn.on_press(Message::QuickLookTextSave);
+            }
+
+            controls = controls.push(discard_btn).push(save_btn);
+        }
+
+        let open_ext_btn = button(
+            row![
+                icon_external_link().size(13).color(palette.text_secondary),
+                text(strings.pdf_open_external)
+                    .size(12)
+                    .color(palette.text_primary),
+            ]
+            .spacing(6)
+            .align_y(Center),
+        )
+        .padding([5, 10])
+        .style(styles::pill_secondary_button(palette))
+        .on_press(Message::QuickLookOpenExternal);
+
+        controls = controls.push(open_ext_btn);
+        content_col = content_col.push(controls);
+        content_col.into()
     } else if let Some(handle) = img_handle {
         container(
             image(handle.clone())

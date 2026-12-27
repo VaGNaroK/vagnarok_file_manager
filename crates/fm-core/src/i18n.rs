@@ -776,6 +776,20 @@ pub struct Strings {
     pub audio_loading: &'static str,
     pub audio_track_label: &'static str,
     pub audio_exit_hint: &'static str,
+    pub quicklook_unsaved_badge: &'static str,
+    pub quicklook_save: &'static str,
+    pub quicklook_saving: &'static str,
+    pub quicklook_saved: &'static str,
+    pub quicklook_discard: &'static str,
+    pub quicklook_unsaved_prompt: &'static str,
+    pub quicklook_save_and_continue: &'static str,
+    pub quicklook_readonly_vault: &'static str,
+    pub quicklook_readonly_archive: &'static str,
+    pub quicklook_readonly_truncated: &'static str,
+    pub quicklook_readonly_encoding: &'static str,
+    pub quicklook_readonly_file: &'static str,
+    pub quicklook_loading: &'static str,
+    pub quicklook_image_error: &'static str,
     pub tip_view_options: &'static str,
     pub tip_refresh: &'static str,
     pub theme_silver_mist: &'static str,
@@ -1755,6 +1769,20 @@ impl Strings {
         let audio_loading = resolve("audio-loading");
         let audio_track_label = resolve("audio-track-label");
         let audio_exit_hint = resolve("audio-exit-hint");
+        let quicklook_unsaved_badge = resolve("quicklook-unsaved-badge");
+        let quicklook_save = resolve("quicklook-save");
+        let quicklook_saving = resolve("quicklook-saving");
+        let quicklook_saved = resolve("quicklook-saved");
+        let quicklook_discard = resolve("quicklook-discard");
+        let quicklook_unsaved_prompt = resolve("quicklook-unsaved-prompt");
+        let quicklook_save_and_continue = resolve("quicklook-save-and-continue");
+        let quicklook_readonly_vault = resolve("quicklook-readonly-vault");
+        let quicklook_readonly_archive = resolve("quicklook-readonly-archive");
+        let quicklook_readonly_truncated = resolve("quicklook-readonly-truncated");
+        let quicklook_readonly_encoding = resolve("quicklook-readonly-encoding");
+        let quicklook_readonly_file = resolve("quicklook-readonly-file");
+        let quicklook_loading = resolve("quicklook-loading");
+        let quicklook_image_error = resolve("quicklook-image-error");
         let tip_view_options = resolve("tip-view-options");
         let tip_refresh = resolve("tip-refresh");
         let theme_silver_mist = resolve("theme-silver-mist");
@@ -2503,6 +2531,20 @@ impl Strings {
             audio_loading,
             audio_track_label,
             audio_exit_hint,
+            quicklook_unsaved_badge,
+            quicklook_save,
+            quicklook_saving,
+            quicklook_saved,
+            quicklook_discard,
+            quicklook_unsaved_prompt,
+            quicklook_save_and_continue,
+            quicklook_readonly_vault,
+            quicklook_readonly_archive,
+            quicklook_readonly_truncated,
+            quicklook_readonly_encoding,
+            quicklook_readonly_file,
+            quicklook_loading,
+            quicklook_image_error,
             tip_view_options,
             tip_refresh,
             theme_silver_mist,
