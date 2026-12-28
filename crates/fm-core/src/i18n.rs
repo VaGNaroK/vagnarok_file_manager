@@ -800,6 +800,16 @@ pub struct Strings {
     pub delete_completed_notice: &'static str,
     pub delete_cancelled_notice: &'static str,
     pub delete_cancelling: &'static str,
+    pub quicklook_minimize: &'static str,
+    pub quicklook_restore: &'static str,
+    pub video_prev_clip: &'static str,
+    pub video_next_clip: &'static str,
+    pub video_label: &'static str,
+    pub video_loading: &'static str,
+    pub video_mute: &'static str,
+    pub video_unmute: &'static str,
+    pub video_ffmpeg_missing: &'static str,
+    pub video_external_hint: &'static str,
     pub tip_view_options: &'static str,
     pub tip_refresh: &'static str,
     pub theme_silver_mist: &'static str,
@@ -1803,6 +1813,16 @@ impl Strings {
         let delete_completed_notice = resolve("delete-completed-notice");
         let delete_cancelled_notice = resolve("delete-cancelled-notice");
         let delete_cancelling = resolve("delete-cancelling");
+        let quicklook_minimize = resolve("quicklook-minimize");
+        let quicklook_restore = resolve("quicklook-restore");
+        let video_prev_clip = resolve("video-prev-clip");
+        let video_next_clip = resolve("video-next-clip");
+        let video_label = resolve("video-label");
+        let video_loading = resolve("video-loading");
+        let video_mute = resolve("video-mute");
+        let video_unmute = resolve("video-unmute");
+        let video_ffmpeg_missing = resolve("video-ffmpeg-missing");
+        let video_external_hint = resolve("video-external-hint");
         let tip_view_options = resolve("tip-view-options");
         let tip_refresh = resolve("tip-refresh");
         let theme_silver_mist = resolve("theme-silver-mist");
@@ -2575,6 +2595,16 @@ impl Strings {
             delete_completed_notice,
             delete_cancelled_notice,
             delete_cancelling,
+            quicklook_minimize,
+            quicklook_restore,
+            video_prev_clip,
+            video_next_clip,
+            video_label,
+            video_loading,
+            video_mute,
+            video_unmute,
+            video_ffmpeg_missing,
+            video_external_hint,
             tip_view_options,
             tip_refresh,
             theme_silver_mist,

@@ -710,6 +710,10 @@ pub enum Message {
     ToggleHeroCard,
     ToggleQuickLook,
     CloseQuickLook,
+    MinimizeQuickLook,
+    RestoreQuickLook,
+    StartDragQuickLook,
+    StartResizeQuickLook,
     QuickLookAudioLoaded {
         request_id: u64,
         path: PathBuf,
@@ -720,6 +724,17 @@ pub enum Message {
     QuickLookAudioPrevTrack,
     QuickLookAudioNextTrack,
     QuickLookAudioTick,
+    QuickLookVideoLoaded {
+        request_id: u64,
+        path: PathBuf,
+        result: Result<Arc<fm_preview::VideoPreviewPlayer>, fm_preview::VideoPreviewError>,
+    },
+    QuickLookVideoTogglePlayPause,
+    QuickLookVideoToggleMute,
+    QuickLookVideoSeek(f32),
+    QuickLookVideoPrevClip,
+    QuickLookVideoNextClip,
+    QuickLookVideoTick,
     CanvasScrolled {
         pane: SplitPane,
         offset_y: f32,
@@ -1332,6 +1347,31 @@ pub struct QuickLookPdfState {
     pub error: Option<fm_preview::PdfPreviewError>,
 }
 
+/// Dimensões mínimas para redimensionamento de qualquer janela QuickLook flutuante.
+pub const QUICKLOOK_MIN_W: f32 = 380.0;
+pub const QUICKLOOK_MIN_H: f32 = 260.0;
+
+/// Estado transitório do player de vídeo no QuickLook (`Space`), compartilhando a UI do player de áudio.
+#[derive(Debug)]
+pub struct QuickLookVideoState {
+    pub path: PathBuf,
+    pub title: String,
+    pub playlist: Vec<(PathBuf, String)>,
+    pub current_index: usize,
+    pub player: Option<Arc<fm_preview::VideoPreviewPlayer>>,
+    pub frame_handle: Option<image::Handle>,
+    pub last_frame_seq: u64,
+    pub position_secs: f32,
+    pub duration_secs: f32,
+    pub is_playing: bool,
+    pub is_muted: bool,
+    pub width: u32,
+    pub height: u32,
+    pub format_label: &'static str,
+    pub loading: bool,
+    pub error: Option<fm_preview::VideoPreviewError>,
+}
+
 /// Estado transitório do mini player de áudio no QuickLook (`Space`).
 #[derive(Debug)]
 pub struct QuickLookAudioState {
@@ -1463,6 +1503,12 @@ pub struct App {
     pub quicklook_text: Option<QuickLookTextState>,
     pub quicklook_pdf: Option<QuickLookPdfState>,
     pub quicklook_audio: Option<QuickLookAudioState>,
+    pub quicklook_video: Option<QuickLookVideoState>,
+    pub quicklook_minimized: bool,
+    pub quicklook_modal_size: Option<(f32, f32)>,
+    pub quicklook_modal_offset: Option<(f32, f32)>,
+    pub dragging_quicklook_modal: Option<(Point, f32, f32)>,
+    pub resizing_quicklook_modal: Option<(Point, f32, f32, f32, f32)>,
     pub drives: Vec<DriveInfo>,
     pub home_subdirs: Vec<PathBuf>,
     pub sidebar_home_expanded: bool,
@@ -1721,6 +1767,12 @@ impl App {
             quicklook_text: None,
             quicklook_pdf: None,
             quicklook_audio: None,
+            quicklook_video: None,
+            quicklook_minimized: false,
+            quicklook_modal_size: None,
+            quicklook_modal_offset: None,
+            dragging_quicklook_modal: None,
+            resizing_quicklook_modal: None,
             drives: Vec::new(),
             home_subdirs: Vec::new(),
             sidebar_home_expanded: false,
@@ -3461,11 +3513,38 @@ impl App {
                     .current_tab()
                     .and_then(|t| t.selection.single_selected(&t.visible_entries))
                     .cloned();
-                if self.quicklook_open {
+                if self.quicklook_open && !self.quicklook_minimized {
                     return self.update(Message::CloseQuickLook);
+                }
+                if self.quicklook_open && self.quicklook_minimized {
+                    let same_or_none = single.as_ref().is_none_or(|e| {
+                        self.active_quicklook_path()
+                            .is_some_and(|p| p == e.path.as_path())
+                    });
+                    if same_or_none {
+                        return self.update(Message::RestoreQuickLook);
+                    }
+                    // Se o minimizado for texto com edições não salvas, restaura para confirmação segura.
+                    if self.quicklook_text.as_ref().is_some_and(|t| t.dirty) {
+                        self.quicklook_minimized = false;
+                        if let Some(t) = &mut self.quicklook_text {
+                            t.pending_action = Some(QuickLookPendingAction::Close);
+                        }
+                        return Task::none();
+                    }
+                    if let Some(entry) = single {
+                        self.force_close_quicklook();
+                        self.quicklook_open = true;
+                        self.quicklook_minimized = false;
+                        return self.maybe_load_preview(Some(&entry));
+                    }
+                    return self.update(Message::RestoreQuickLook);
                 }
                 if let Some(entry) = single {
                     self.quicklook_open = true;
+                    self.quicklook_minimized = false;
+                    self.quicklook_modal_size = None;
+                    self.quicklook_modal_offset = None;
                     return self.maybe_load_preview(Some(&entry));
                 }
                 Task::none()
@@ -3474,10 +3553,182 @@ impl App {
                 if let Some(ql_text) = &mut self.quicklook_text
                     && ql_text.dirty
                 {
+                    self.quicklook_minimized = false;
                     ql_text.pending_action = Some(QuickLookPendingAction::Close);
                     return Task::none();
                 }
                 self.force_close_quicklook();
+                Task::none()
+            }
+            Message::MinimizeQuickLook => {
+                if self.quicklook_open {
+                    self.quicklook_minimized = true;
+                    self.dragging_quicklook_modal = None;
+                    self.resizing_quicklook_modal = None;
+                    if let Some(video) = &self.quicklook_video
+                        && let Some(player) = &video.player
+                    {
+                        player.set_minimized(true);
+                    }
+                }
+                Task::none()
+            }
+            Message::RestoreQuickLook => {
+                if self.quicklook_open {
+                    self.quicklook_minimized = false;
+                    if let Some(video) = &self.quicklook_video
+                        && let Some(player) = &video.player
+                    {
+                        player.set_minimized(false);
+                    }
+                }
+                Task::none()
+            }
+            Message::StartDragQuickLook => {
+                if self.quicklook_open && !self.quicklook_minimized {
+                    let (x, y, _, _) = self.effective_quicklook_rect();
+                    self.dragging_quicklook_modal = Some((self.cursor_position, x, y));
+                }
+                Task::none()
+            }
+            Message::StartResizeQuickLook => {
+                if self.quicklook_open && !self.quicklook_minimized {
+                    let (x, y, w, h) = self.effective_quicklook_rect();
+                    self.resizing_quicklook_modal = Some((self.cursor_position, x, y, w, h));
+                }
+                Task::none()
+            }
+            Message::QuickLookVideoLoaded {
+                request_id,
+                path,
+                result,
+            } => {
+                if request_id != self.preview_request_id || !self.quicklook_open {
+                    if let Ok(player) = result {
+                        player.stop();
+                    }
+                    return Task::none();
+                }
+                let Some(video) = &mut self.quicklook_video else {
+                    if let Ok(player) = result {
+                        player.stop();
+                    }
+                    return Task::none();
+                };
+                if video.path != path {
+                    if let Ok(player) = result {
+                        player.stop();
+                    }
+                    return Task::none();
+                }
+                video.loading = false;
+                match result {
+                    Ok(player) => {
+                        let meta = player.meta();
+                        video.duration_secs = meta.duration_secs;
+                        video.width = meta.width;
+                        video.height = meta.height;
+                        video.format_label = meta.format_label;
+                        video.is_playing = true;
+                        video.is_muted = false;
+                        video.position_secs = 0.0;
+                        video.error = None;
+                        player.set_minimized(self.quicklook_minimized);
+                        video.player = Some(player);
+                    }
+                    Err(err) => {
+                        video.is_playing = false;
+                        video.error = Some(err);
+                    }
+                }
+                Task::none()
+            }
+            Message::QuickLookVideoTogglePlayPause => {
+                if let Some(video) = &mut self.quicklook_video
+                    && let Some(player) = &video.player
+                {
+                    player.toggle_play_pause();
+                    video.is_playing = !video.is_playing;
+                }
+                Task::none()
+            }
+            Message::QuickLookVideoToggleMute => {
+                if let Some(video) = &mut self.quicklook_video
+                    && let Some(player) = &video.player
+                {
+                    player.toggle_mute();
+                    video.is_muted = !video.is_muted;
+                }
+                Task::none()
+            }
+            Message::QuickLookVideoSeek(target_secs) => {
+                if let Some(video) = &mut self.quicklook_video
+                    && let Some(player) = &video.player
+                {
+                    let clamped = target_secs.clamp(0.0, video.duration_secs.max(0.0));
+                    video.position_secs = clamped;
+                    player.seek(clamped);
+                }
+                Task::none()
+            }
+            Message::QuickLookVideoPrevClip => {
+                let restart_only = self
+                    .quicklook_video
+                    .as_ref()
+                    .is_some_and(|v| v.position_secs > 3.0 && v.player.is_some());
+                if restart_only {
+                    return self.update(Message::QuickLookVideoSeek(0.0));
+                }
+                let next_idx = self
+                    .quicklook_video
+                    .as_ref()
+                    .and_then(|v| carousel_step_index(v.current_index, v.playlist.len(), -1));
+                if let Some(idx) = next_idx {
+                    return self.switch_quicklook_video_clip(idx);
+                }
+                Task::none()
+            }
+            Message::QuickLookVideoNextClip => {
+                let next_idx = self
+                    .quicklook_video
+                    .as_ref()
+                    .and_then(|v| carousel_step_index(v.current_index, v.playlist.len(), 1));
+                if let Some(idx) = next_idx {
+                    return self.switch_quicklook_video_clip(idx);
+                }
+                Task::none()
+            }
+            Message::QuickLookVideoTick => {
+                let mut auto_advance = false;
+                if let Some(video) = &mut self.quicklook_video
+                    && let Some(player) = &video.player
+                {
+                    let snap = player.snapshot(video.last_frame_seq);
+                    video.position_secs = snap.position_secs;
+                    if snap.duration_secs > 0.0 {
+                        video.duration_secs = snap.duration_secs;
+                    }
+                    video.is_playing = snap.is_playing;
+                    video.is_muted = snap.is_muted;
+                    if let Some((seq, rgba)) = snap.frame {
+                        video.last_frame_seq = seq;
+                        video.frame_handle = Some(image::Handle::from_rgba(
+                            rgba.width,
+                            rgba.height,
+                            rgba.pixels.clone(),
+                        ));
+                    }
+                    if snap.finished {
+                        if video.current_index + 1 < video.playlist.len() {
+                            auto_advance = true;
+                        } else {
+                            video.is_playing = false;
+                        }
+                    }
+                }
+                if auto_advance {
+                    return self.update(Message::QuickLookVideoNextClip);
+                }
                 Task::none()
             }
             Message::QuickLookAudioLoaded {
@@ -7375,6 +7626,8 @@ impl App {
                 self.resizing_col = None;
                 self.resizing_properties_modal = None;
                 self.dragging_properties_modal = None;
+                self.dragging_quicklook_modal = None;
+                self.resizing_quicklook_modal = None;
                 if let Some(split) = &mut self.split_view {
                     split.resizing = None;
                 }
@@ -7569,6 +7822,29 @@ impl App {
                     split.ratio = compute_split_ratio(initial_ratio, start_x, pos.x, avail);
                     split.right_viewport_width = None;
                     self.canvas_viewport_width = None;
+                }
+                if let Some((start, start_x, start_y)) = self.dragging_quicklook_modal {
+                    let (_, _, w, h) = self.effective_quicklook_rect();
+                    self.quicklook_modal_offset = Some(crate::bulk_rename::clamp_modal_pos(
+                        start_x + (pos.x - start.x),
+                        start_y + (pos.y - start.y),
+                        w,
+                        h,
+                        self.window_size,
+                    ));
+                }
+                if let Some((start, anchor_x, anchor_y, initial_w, initial_h)) =
+                    self.resizing_quicklook_modal
+                {
+                    self.quicklook_modal_size =
+                        Some(crate::bulk_rename::compute_dragged_modal_size(
+                            (anchor_x, anchor_y),
+                            (initial_w, initial_h),
+                            (QUICKLOOK_MIN_W, QUICKLOOK_MIN_H),
+                            start,
+                            pos,
+                            self.window_size,
+                        ));
                 }
                 if let Some((win_id, start, start_x, start_y)) = self.dragging_properties_modal {
                     let win_size = self.window_size;
@@ -8077,6 +8353,14 @@ impl App {
                 iced::time::every(Duration::from_millis(200)).map(|_| Message::QuickLookAudioTick),
             );
         }
+        if self.quicklook_open && self.quicklook_video.is_some() {
+            let interval = if self.quicklook_minimized {
+                Duration::from_millis(200)
+            } else {
+                Duration::from_millis(33)
+            };
+            subs.push(iced::time::every(interval).map(|_| Message::QuickLookVideoTick));
+        }
         if self.active_delete.is_some() {
             subs.push(
                 iced::time::every(Duration::from_millis(40)).map(|_| Message::DeleteAnimTick),
@@ -8376,10 +8660,6 @@ impl App {
             ))
         } else if self.prefs_open {
             Some(views::modals::preferences_modal(self, palette, strings))
-        } else if self.quicklook_open {
-            Some(views::inspector::quicklook_modal(
-                self, tab, palette, strings,
-            ))
         } else if self.command_palette_open {
             Some(views::inspector::command_palette_modal(
                 self, palette, strings,
@@ -8434,6 +8714,11 @@ impl App {
                     self, prop_id, props, is_topmost, palette, strings,
                 ));
             }
+        }
+        if self.quicklook_open && !self.quicklook_minimized {
+            layers.push(views::inspector::quicklook_modal(
+                self, tab, palette, strings,
+            ));
         }
         if let Some(layer) = overlay {
             layers.push(layer);
@@ -9375,14 +9660,15 @@ impl App {
         request_id: u64,
     ) -> Task<Message> {
         self.path_editing = false;
-        self.quicklook_open = false;
         self.context_menu = None;
-        self.quicklook_image = None;
-        self.quicklook_image_view = None;
-        self.quicklook_text = None;
-        self.quicklook_pdf = None;
-        self.quicklook_editor = text_editor::Content::new();
-        self.quicklook_extension.clear();
+        if !self.quicklook_open {
+            self.quicklook_image = None;
+            self.quicklook_image_view = None;
+            self.quicklook_text = None;
+            self.quicklook_pdf = None;
+            self.quicklook_editor = text_editor::Content::new();
+            self.quicklook_extension.clear();
+        }
         if let Some(cancel) = self.breadcrumb_menu_cancel.take() {
             cancel.cancel();
         }
@@ -9923,7 +10209,7 @@ impl App {
     fn dispatch_selection_side_effects(&mut self, entry: Option<&FileEntry>) -> Task<Message> {
         self.sync_note_editor_to_entry(entry);
         let tel_task = self.maybe_load_selection_telemetry(entry);
-        let preview_task = if self.quicklook_open || self.config.show_inspector {
+        let preview_task = if !self.quicklook_open && self.config.show_inspector {
             self.maybe_load_preview(entry)
         } else {
             Task::none()
@@ -10959,6 +11245,157 @@ impl App {
         }
     }
 
+    fn stop_quicklook_video(&mut self) {
+        if let Some(video) = self.quicklook_video.take()
+            && let Some(player) = video.player
+        {
+            player.stop();
+        }
+    }
+
+    /// Retorna o caminho do arquivo atualmente carregado na sessão QuickLook (aberta ou minimizada).
+    #[must_use]
+    pub fn active_quicklook_path(&self) -> Option<&std::path::Path> {
+        if let Some(a) = &self.quicklook_audio {
+            return Some(a.path.as_path());
+        }
+        if let Some(v) = &self.quicklook_video {
+            return Some(v.path.as_path());
+        }
+        if let Some(img) = &self.quicklook_image_view {
+            return Some(img.path.as_path());
+        }
+        if let Some(txt) = &self.quicklook_text {
+            return Some(txt.path.as_path());
+        }
+        if let Some(pdf) = &self.quicklook_pdf {
+            return Some(pdf.path.as_path());
+        }
+        self.quicklook_image.as_ref().map(|(p, _)| p.as_path())
+    }
+
+    /// Calcula retângulo efetivo `(x, y, width, height)` da janela flutuante do QuickLook,
+    /// respeitando tamanho padrão por mídia, redimensionamento do usuário e limites da janela principal.
+    #[must_use]
+    pub fn effective_quicklook_rect(&self) -> (f32, f32, f32, f32) {
+        let win = self.window_size;
+        let (def_w, def_h) = if self.quicklook_audio.is_some() {
+            (440.0, 340.0)
+        } else if self.quicklook_video.is_some() {
+            (
+                (win.width - 120.0).clamp(520.0, 820.0),
+                (win.height - 150.0).clamp(380.0, 560.0),
+            )
+        } else if self.quicklook_pdf.is_some() {
+            (
+                (win.width - 96.0).clamp(540.0, 840.0),
+                (win.height - 130.0).clamp(460.0, 760.0),
+            )
+        } else if self.quicklook_image_view.is_some() {
+            (
+                (win.width - 96.0).clamp(560.0, 900.0),
+                (win.height - 140.0).clamp(440.0, 740.0),
+            )
+        } else if self.quicklook_text.is_some() {
+            (
+                (win.width - 96.0).clamp(560.0, 860.0),
+                (win.height - 150.0).clamp(440.0, 720.0),
+            )
+        } else {
+            (520.0, 340.0)
+        };
+        let (req_w, req_h) = self.quicklook_modal_size.unwrap_or((def_w, def_h));
+        let (w, h) = crate::bulk_rename::clamp_modal_size(
+            req_w,
+            req_h,
+            QUICKLOOK_MIN_W,
+            QUICKLOOK_MIN_H,
+            win,
+        );
+        let default_pos = (
+            ((win.width - w) * 0.5).max(8.0),
+            ((win.height - h) * 0.5).max(8.0),
+        );
+        let (req_x, req_y) = self.quicklook_modal_offset.unwrap_or(default_pos);
+        let (x, y) = crate::bulk_rename::clamp_modal_pos(req_x, req_y, w, h, win);
+        (x, y, w, h)
+    }
+
+    fn switch_quicklook_video_clip(&mut self, next_index: usize) -> Task<Message> {
+        let Some((path, title, playlist)) = self.quicklook_video.as_ref().and_then(|v| {
+            v.playlist
+                .get(next_index)
+                .map(|(p, t)| (p.clone(), t.clone(), v.playlist.clone()))
+        }) else {
+            return Task::none();
+        };
+        self.sync_active_tab_selection_to_path(&path);
+        self.start_quicklook_video_session(path, title, playlist, next_index)
+    }
+
+    fn start_quicklook_video_session(
+        &mut self,
+        path: PathBuf,
+        title: String,
+        playlist: Vec<(PathBuf, String)>,
+        current_index: usize,
+    ) -> Task<Message> {
+        self.stop_quicklook_audio();
+        self.stop_quicklook_video();
+        if let Some(prev) = self.preview_cancel.take() {
+            prev.cancel();
+        }
+        self.preview_request_id += 1;
+        let req_id = self.preview_request_id;
+
+        let ext_owned = path.extension().and_then(|e| e.to_str()).map(str::to_owned);
+        let format_label = fm_preview::video_format_label(ext_owned.as_deref());
+        let is_in_archive = fm_fs::archive::is_inside_archive_path(&path);
+        let is_in_vault = self.active_vault_root_for_path(&path).is_some()
+            || fm_core::is_inside_vault_path(&path);
+
+        self.quicklook_video = Some(QuickLookVideoState {
+            path: path.clone(),
+            title,
+            playlist,
+            current_index,
+            player: None,
+            frame_handle: None,
+            last_frame_seq: 0,
+            position_secs: 0.0,
+            duration_secs: 0.0,
+            is_playing: false,
+            is_muted: false,
+            width: 0,
+            height: 0,
+            format_label,
+            loading: !is_in_archive && !is_in_vault,
+            error: if is_in_archive || is_in_vault {
+                Some(fm_preview::VideoPreviewError::UnsupportedSource)
+            } else {
+                None
+            },
+        });
+
+        if is_in_archive || is_in_vault {
+            return Task::none();
+        }
+
+        Task::perform(
+            async move {
+                let res = fm_preview::VideoPreviewPlayer::start(path.clone())
+                    .await
+                    .map(Arc::new);
+                (req_id, path, res)
+            },
+            |(request_id, path, result)| Message::QuickLookVideoLoaded {
+                request_id,
+                path,
+                result,
+            },
+        )
+    }
+
     fn switch_quicklook_audio_track(&mut self, next_index: usize) -> Task<Message> {
         let Some((path, title, playlist)) = self.quicklook_audio.as_ref().and_then(|a| {
             a.playlist
@@ -11049,7 +11486,13 @@ impl App {
 
     fn force_close_quicklook(&mut self) {
         self.stop_quicklook_audio();
+        self.stop_quicklook_video();
         self.quicklook_open = false;
+        self.quicklook_minimized = false;
+        self.quicklook_modal_size = None;
+        self.quicklook_modal_offset = None;
+        self.dragging_quicklook_modal = None;
+        self.resizing_quicklook_modal = None;
         self.quicklook_image = None;
         self.quicklook_image_view = None;
         self.quicklook_text = None;
@@ -11060,13 +11503,16 @@ impl App {
     }
 
     fn open_quicklook_external_now(&mut self) -> Task<Message> {
-        let selected_idx = self.current_tab().and_then(|t| {
-            let single = t.selection.single_selected(&t.visible_entries)?;
-            t.visible_entries.iter().position(|e| e.id == single.id)
-        });
+        let target_path = self.active_quicklook_path().map(PathBuf::from);
         self.force_close_quicklook();
-        if let Some(idx) = selected_idx {
-            return self.update(Message::ActivateEntry(idx));
+        if let Some(path) = target_path {
+            let vfs = Arc::clone(&self.vfs);
+            return Task::perform(async move { vfs.open_default(&path).await }, |result| {
+                Message::FileOpFinished {
+                    result,
+                    select_after: None,
+                }
+            });
         }
         Task::none()
     }
@@ -11287,6 +11733,7 @@ impl App {
 
     fn maybe_load_preview(&mut self, entry: Option<&FileEntry>) -> Task<Message> {
         self.stop_quicklook_audio();
+        self.stop_quicklook_video();
         if let Some(prev) = self.preview_cancel.take() {
             prev.cancel();
         }
@@ -11302,6 +11749,37 @@ impl App {
         };
         if entry.kind.is_dir_like() {
             return Task::none();
+        }
+
+        if self.quicklook_open && fm_preview::is_video_extension(entry.extension.as_deref()) {
+            let playlist: Vec<(PathBuf, String)> = self
+                .current_tab()
+                .map(|t| {
+                    t.visible_entries
+                        .iter()
+                        .filter(|e| {
+                            !e.kind.is_dir_like()
+                                && fm_preview::is_video_extension(e.extension.as_deref())
+                        })
+                        .map(|e| (e.path.clone(), e.name.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let current_index = playlist
+                .iter()
+                .position(|(p, _)| *p == entry.path)
+                .unwrap_or(0);
+            let playlist = if playlist.is_empty() {
+                vec![(entry.path.clone(), entry.name.to_string())]
+            } else {
+                playlist
+            };
+            return self.start_quicklook_video_session(
+                entry.path.clone(),
+                entry.name.to_string(),
+                playlist,
+                current_index,
+            );
         }
 
         if self.quicklook_open && fm_preview::is_audio_extension(entry.extension.as_deref()) {
@@ -12212,7 +12690,8 @@ impl App {
             return Task::none();
         }
 
-        if self.quicklook_open && self.quicklook_text.is_some() {
+        let quicklook_visible = self.quicklook_open && !self.quicklook_minimized;
+        if quicklook_visible && self.quicklook_text.is_some() {
             return match key.as_ref() {
                 keyboard::Key::Character(c)
                     if c.eq_ignore_ascii_case("s") && modifiers.control() && !modifiers.alt() =>
@@ -12363,22 +12842,62 @@ impl App {
             keyboard::Key::Named(Named::ArrowUp) if modifiers.alt() => {
                 self.update(Message::NavigateUp)
             }
-            keyboard::Key::Named(Named::Backspace) if !self.quicklook_open => {
+            keyboard::Key::Named(Named::Backspace) if !quicklook_visible => {
                 self.update(Message::NavigateUp)
             }
             keyboard::Key::Named(Named::Space) if !modifiers.control() && !modifiers.alt() => {
                 self.update(Message::ToggleQuickLook)
             }
             keyboard::Key::Character("p" | "P" | "k" | "K")
-                if self.quicklook_open
-                    && self.quicklook_audio.is_some()
+                if quicklook_visible
+                    && (self.quicklook_audio.is_some() || self.quicklook_video.is_some())
                     && !modifiers.control()
                     && !modifiers.alt() =>
             {
-                self.update(Message::QuickLookAudioTogglePlayPause)
+                if self.quicklook_video.is_some() {
+                    self.update(Message::QuickLookVideoTogglePlayPause)
+                } else {
+                    self.update(Message::QuickLookAudioTogglePlayPause)
+                }
+            }
+            keyboard::Key::Character("m" | "M")
+                if quicklook_visible
+                    && self.quicklook_video.is_some()
+                    && !modifiers.control()
+                    && !modifiers.alt() =>
+            {
+                self.update(Message::QuickLookVideoToggleMute)
             }
             keyboard::Key::Named(Named::ArrowLeft)
-                if self.quicklook_open && self.quicklook_audio.is_some() && !modifiers.alt() =>
+                if quicklook_visible && self.quicklook_video.is_some() && !modifiers.alt() =>
+            {
+                if modifiers.shift() {
+                    self.update(Message::QuickLookVideoPrevClip)
+                } else {
+                    let cur = self
+                        .quicklook_video
+                        .as_ref()
+                        .map(|v| v.position_secs)
+                        .unwrap_or(0.0);
+                    self.update(Message::QuickLookVideoSeek((cur - 5.0).max(0.0)))
+                }
+            }
+            keyboard::Key::Named(Named::ArrowRight)
+                if quicklook_visible && self.quicklook_video.is_some() && !modifiers.alt() =>
+            {
+                if modifiers.shift() {
+                    self.update(Message::QuickLookVideoNextClip)
+                } else {
+                    let cur = self
+                        .quicklook_video
+                        .as_ref()
+                        .map(|v| v.position_secs)
+                        .unwrap_or(0.0);
+                    self.update(Message::QuickLookVideoSeek(cur + 5.0))
+                }
+            }
+            keyboard::Key::Named(Named::ArrowLeft)
+                if quicklook_visible && self.quicklook_audio.is_some() && !modifiers.alt() =>
             {
                 if modifiers.shift() {
                     self.update(Message::QuickLookAudioPrevTrack)
@@ -12392,7 +12911,7 @@ impl App {
                 }
             }
             keyboard::Key::Named(Named::ArrowRight)
-                if self.quicklook_open && self.quicklook_audio.is_some() && !modifiers.alt() =>
+                if quicklook_visible && self.quicklook_audio.is_some() && !modifiers.alt() =>
             {
                 if modifiers.shift() {
                     self.update(Message::QuickLookAudioNextTrack)
@@ -12423,7 +12942,7 @@ impl App {
                     self.update(Message::CloseContextMenu)
                 } else if self.breadcrumb_menu.is_some() {
                     self.update(Message::CloseBreadcrumbMenu)
-                } else if self.quicklook_open {
+                } else if quicklook_visible {
                     self.update(Message::CloseQuickLook)
                 } else {
                     self.clipboard = None;
@@ -12460,33 +12979,33 @@ impl App {
                 }
             }
             keyboard::Key::Character("=" | "+") if modifiers.control() => {
-                if self.quicklook_open && self.quicklook_pdf.is_some() {
+                if quicklook_visible && self.quicklook_pdf.is_some() {
                     self.update(Message::QuickLookPdfZoom(0.25))
-                } else if self.quicklook_open && self.quicklook_image_view.is_some() {
+                } else if quicklook_visible && self.quicklook_image_view.is_some() {
                     self.update(Message::QuickLookImageZoom(0.25))
                 } else {
                     self.update(Message::StepGridCardWidth(16.0))
                 }
             }
             keyboard::Key::Character("-") if modifiers.control() => {
-                if self.quicklook_open && self.quicklook_pdf.is_some() {
+                if quicklook_visible && self.quicklook_pdf.is_some() {
                     self.update(Message::QuickLookPdfZoom(-0.25))
-                } else if self.quicklook_open && self.quicklook_image_view.is_some() {
+                } else if quicklook_visible && self.quicklook_image_view.is_some() {
                     self.update(Message::QuickLookImageZoom(-0.25))
                 } else {
                     self.update(Message::StepGridCardWidth(-16.0))
                 }
             }
             keyboard::Key::Character("0") if modifiers.control() => {
-                if self.quicklook_open && self.quicklook_pdf.is_some() {
+                if quicklook_visible && self.quicklook_pdf.is_some() {
                     self.update(Message::QuickLookPdfZoom(0.0))
-                } else if self.quicklook_open && self.quicklook_image_view.is_some() {
+                } else if quicklook_visible && self.quicklook_image_view.is_some() {
                     self.update(Message::QuickLookImageZoom(0.0))
                 } else {
                     self.update(Message::ResetGridCardWidth)
                 }
             }
-            keyboard::Key::Named(Named::PageDown) if self.quicklook_open => {
+            keyboard::Key::Named(Named::PageDown) if quicklook_visible => {
                 if self.quicklook_pdf.is_some() {
                     self.update(Message::QuickLookPdfStepPage(1))
                 } else if self.quicklook_image_view.is_some() {
@@ -12495,7 +13014,7 @@ impl App {
                     Task::none()
                 }
             }
-            keyboard::Key::Named(Named::PageUp) if self.quicklook_open => {
+            keyboard::Key::Named(Named::PageUp) if quicklook_visible => {
                 if self.quicklook_pdf.is_some() {
                     self.update(Message::QuickLookPdfStepPage(-1))
                 } else if self.quicklook_image_view.is_some() {
@@ -12504,7 +13023,7 @@ impl App {
                     Task::none()
                 }
             }
-            keyboard::Key::Named(Named::PageDown) if !self.quicklook_open => {
+            keyboard::Key::Named(Named::PageDown) if !quicklook_visible => {
                 let (_, vh, _) = self.pane_scroll_metrics(self.active_pane());
                 let page = (vh * 0.85).max(200.0);
                 operation::scroll_by(
@@ -12512,7 +13031,7 @@ impl App {
                     AbsoluteOffset { x: 0.0, y: page },
                 )
             }
-            keyboard::Key::Named(Named::PageUp) if !self.quicklook_open => {
+            keyboard::Key::Named(Named::PageUp) if !quicklook_visible => {
                 let (_, vh, _) = self.pane_scroll_metrics(self.active_pane());
                 let page = (vh * 0.85).max(200.0);
                 operation::scroll_by(
@@ -12525,18 +13044,18 @@ impl App {
             }
             keyboard::Key::Named(Named::ArrowUp) => self.navigate_selection_arrow(0, -1, modifiers),
             keyboard::Key::Named(Named::ArrowRight) => {
-                if self.quicklook_open && self.quicklook_pdf.is_some() {
+                if quicklook_visible && self.quicklook_pdf.is_some() {
                     self.update(Message::QuickLookPdfStepPage(1))
-                } else if self.quicklook_open && self.quicklook_image_view.is_some() {
+                } else if quicklook_visible && self.quicklook_image_view.is_some() {
                     self.update(Message::QuickLookImageStep(1))
                 } else {
                     self.navigate_selection_arrow(1, 0, modifiers)
                 }
             }
             keyboard::Key::Named(Named::ArrowLeft) => {
-                if self.quicklook_open && self.quicklook_pdf.is_some() {
+                if quicklook_visible && self.quicklook_pdf.is_some() {
                     self.update(Message::QuickLookPdfStepPage(-1))
-                } else if self.quicklook_open && self.quicklook_image_view.is_some() {
+                } else if quicklook_visible && self.quicklook_image_view.is_some() {
                     self.update(Message::QuickLookImageStep(-1))
                 } else {
                     self.navigate_selection_arrow(-1, 0, modifiers)
@@ -12544,25 +13063,25 @@ impl App {
             }
             keyboard::Key::Named(Named::Home) if !modifiers.alt() => {
                 if let Some(pdf) = self.quicklook_pdf.as_ref()
-                    && self.quicklook_open
+                    && quicklook_visible
                 {
                     let delta = -(pdf.current_page as isize);
                     return self.update(Message::QuickLookPdfStepPage(delta));
                 }
-                if self.quicklook_open && self.quicklook_image_view.is_some() {
+                if quicklook_visible && self.quicklook_image_view.is_some() {
                     return self.update(Message::QuickLookImageJump(0));
                 }
                 self.navigate_selection_edge(false, modifiers)
             }
             keyboard::Key::Named(Named::End) if !modifiers.alt() => {
                 if let Some(pdf) = self.quicklook_pdf.as_ref()
-                    && self.quicklook_open
+                    && quicklook_visible
                 {
                     let delta = pdf.total_pages as isize;
                     return self.update(Message::QuickLookPdfStepPage(delta));
                 }
                 if let Some(img) = self.quicklook_image_view.as_ref()
-                    && self.quicklook_open
+                    && quicklook_visible
                     && !img.playlist.is_empty()
                 {
                     return self.update(Message::QuickLookImageJump(img.playlist.len() - 1));
@@ -14407,6 +14926,23 @@ mod tests {
         let mut progressed = fresh.clone();
         progressed.progress.items_done = 25;
         assert!(progressed.should_display());
+    }
+
+    #[test]
+    fn quicklook_window_size_and_pos_clamp_cleanly_within_viewport() {
+        let win = Size::new(1000.0, 700.0);
+        let (w, h) = crate::bulk_rename::clamp_modal_size(
+            180.0,
+            120.0,
+            super::QUICKLOOK_MIN_W,
+            super::QUICKLOOK_MIN_H,
+            win,
+        );
+        assert_eq!((w, h), (super::QUICKLOOK_MIN_W, super::QUICKLOOK_MIN_H));
+
+        let (x, y) = crate::bulk_rename::clamp_modal_pos(900.0, 650.0, w, h, win);
+        assert!(x + w <= win.width);
+        assert!(y + h <= win.height);
     }
 
     #[test]

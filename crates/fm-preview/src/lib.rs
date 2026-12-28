@@ -5,10 +5,15 @@ pub mod disk_cache;
 pub mod icons;
 pub mod pdf;
 pub mod thumbs;
+pub mod video;
 
 pub use audio::{
     AudioPlaybackSnapshot, AudioPreviewPlayer, AudioProbeMeta, AudioSourceInput,
     MAX_AUDIO_MEMORY_BYTES, audio_format_label, format_audio_time, is_audio_extension,
+};
+pub use video::{
+    VideoPlaybackSnapshot, VideoPreviewError, VideoPreviewPlayer, VideoProbeMeta,
+    compute_scaled_video_dims, detect_ffmpeg_tools, is_video_extension, video_format_label,
 };
 
 pub use disk_cache::DiskThumbnailCache;
@@ -91,7 +96,11 @@ pub fn decode_text_preview_bytes(bytes: &[u8], max_bytes: usize) -> Option<TextP
 /// Retorna `true` se o nome/extensão indica um arquivo provavelmente textual (para navegação `‹`/`›` no QuickLook).
 #[must_use]
 pub fn is_likely_text_file(name: &str, ext: Option<&str>) -> bool {
-    if is_image_extension(ext) || is_pdf_extension(ext) || is_audio_extension(ext) {
+    if is_image_extension(ext)
+        || is_pdf_extension(ext)
+        || is_audio_extension(ext)
+        || is_video_extension(ext)
+    {
         return false;
     }
     if let Some(ext) = ext {

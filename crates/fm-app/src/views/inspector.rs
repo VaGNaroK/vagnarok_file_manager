@@ -7,14 +7,15 @@ use fm_theme::{
 use iced::Alignment::Center;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, stroke};
 use iced::widget::{
-    Space, button, column, container, image, mouse_area, pick_list, row, scrollable, slider, space,
-    text, text_editor, text_input,
+    Space, button, column, container, image, mouse_area, opaque, pick_list, row, scrollable,
+    slider, space, stack, text, text_editor, text_input,
 };
 use iced::{ContentFit, Element, Length, Padding, Point, Radians, Rectangle, Renderer, Theme};
 use lucide_icons::iced::{
     icon_check, icon_chevron_left, icon_chevron_right, icon_external_link, icon_file_text,
-    icon_folder, icon_image, icon_lock, icon_minus, icon_music, icon_pause, icon_play, icon_plus,
-    icon_rotate_ccw, icon_save, icon_search, icon_skip_back, icon_skip_forward, icon_x,
+    icon_film, icon_folder, icon_image, icon_lock, icon_maximize_2, icon_minus, icon_music,
+    icon_pause, icon_play, icon_plus, icon_rotate_ccw, icon_save, icon_search, icon_skip_back,
+    icon_skip_forward, icon_volume_2, icon_volume_x, icon_x,
 };
 
 use crate::app::{
@@ -513,11 +514,37 @@ pub fn quicklook_modal<'a>(
     });
     let pdf_state = entry.and_then(|e| app.quicklook_pdf.as_ref().filter(|pdf| pdf.path == e.path));
     let audio_state = app.quicklook_audio.as_ref();
+    let video_state = app.quicklook_video.as_ref();
     let image_view_state = app.quicklook_image_view.as_ref();
     let text_view_state = app.quicklook_text.as_ref();
 
+    let (win_x, win_y, win_w, win_h) = app.effective_quicklook_rect();
+    let is_dragging = app.dragging_quicklook_modal.is_some();
+
     if let Some(audio) = audio_state {
-        return audio_quicklook_card(audio, palette, strings);
+        return audio_quicklook_card(
+            audio,
+            win_x,
+            win_y,
+            win_w,
+            win_h,
+            is_dragging,
+            palette,
+            strings,
+        );
+    }
+
+    if let Some(video) = video_state {
+        return video_quicklook_card(
+            video,
+            win_x,
+            win_y,
+            win_w,
+            win_h,
+            is_dragging,
+            palette,
+            strings,
+        );
     }
 
     let title = if let Some(img_view) = image_view_state {
@@ -529,21 +556,18 @@ pub fn quicklook_modal<'a>(
         } else {
             base
         }
+    } else if let Some(pdf) = pdf_state {
+        pdf.path
+            .file_name()
+            .map(|n| sanitize_single_line(&n.to_string_lossy()))
+            .unwrap_or(title)
     } else {
         title
     };
 
-    let modal_w = if pdf_state.is_some() {
-        (app.window_size.width - 96.0).clamp(520.0, 820.0)
-    } else if image_view_state.is_some() {
-        (app.window_size.width - 96.0).clamp(540.0, 900.0)
-    } else if text_view_state.is_some() {
-        (app.window_size.width - 96.0).clamp(560.0, 860.0)
-    } else {
-        680.0
-    };
-    let pdf_view_h = (app.window_size.height - 210.0).clamp(360.0, 680.0);
-    let text_view_h = (app.window_size.height - 250.0).clamp(360.0, 620.0);
+    let modal_w = (win_w - 32.0).max(320.0);
+    let pdf_view_h = (win_h - 126.0).max(150.0);
+    let text_view_h = (win_h - 148.0).max(140.0);
 
     let body: Element<'a, Message> = if let Some(pdf) = pdf_state {
         if let Some(err) = pdf.error {
@@ -1305,38 +1329,119 @@ pub fn quicklook_modal<'a>(
         text(strings.inspector_empty).into()
     };
 
-    let card = container(
-        column![
-            row![
-                text(format!("{} — {title}", strings.quicklook_title))
-                    .size(14)
-                    .font(FONT_UI_SEMIBOLD)
-                    .color(palette.text_primary),
-                space::horizontal(),
-                button(
-                    row![icon_x().size(14), text(strings.close).size(12)]
-                        .spacing(4)
-                        .align_y(Center),
-                )
-                .padding([4, 10])
-                .style(styles::pill_secondary_button(palette))
-                .on_press(Message::CloseQuickLook),
-            ]
-            .align_y(Center),
-            body,
+    let drag_title = mouse_area(
+        row![
+            text(format!("{} — {title}", strings.quicklook_title))
+                .size(13.5)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.text_primary),
+            space::horizontal(),
         ]
-        .spacing(14)
-        .width(Length::Fixed(modal_w)),
+        .width(Length::Fill)
+        .align_y(Center),
     )
-    .padding(20)
-    .style(styles::modal_card(palette));
+    .on_press(Message::StartDragQuickLook)
+    .interaction(if is_dragging {
+        iced::mouse::Interaction::Grabbing
+    } else {
+        iced::mouse::Interaction::Grab
+    });
 
-    modal_overlay_backdrop(card)
+    let header_bar = row![
+        drag_title,
+        button(icon_minus().size(14).color(palette.text_primary))
+            .padding([4, 8])
+            .style(styles::pill_secondary_button(palette))
+            .on_press(Message::MinimizeQuickLook),
+        button(
+            row![icon_x().size(14), text(strings.close).size(12)]
+                .spacing(4)
+                .align_y(Center),
+        )
+        .padding([4, 10])
+        .style(styles::pill_secondary_button(palette))
+        .on_press(Message::CloseQuickLook),
+    ]
+    .spacing(6)
+    .align_y(Center);
+
+    let card_inner = column![header_bar, body]
+        .spacing(12)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    floating_quicklook_frame(card_inner, win_x, win_y, win_w, win_h, palette)
 }
 
-/// Mini player compacto de áudio no QuickLook (`Space`), inspirado na pré-visualização limpa com disco e barra inferior.
+/// Moldura flutuante não-bloqueante para todas as janelas QuickLook (sem backdrop escuro,
+/// com borda destacada e alça de redimensionamento no canto inferior direito).
+fn floating_quicklook_frame<'a>(
+    content: impl Into<Element<'a, Message>>,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    palette: ThemePalette,
+) -> Element<'a, Message> {
+    let body = container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(16);
+
+    let resize_grip = container(
+        mouse_area(
+            container(text("◢").size(11).color(palette.text_muted))
+                .width(Length::Fixed(18.0))
+                .height(Length::Fixed(18.0))
+                .align_x(iced::alignment::Horizontal::Right)
+                .align_y(iced::alignment::Vertical::Bottom)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 3.0,
+                    bottom: 1.0,
+                    left: 0.0,
+                }),
+        )
+        .on_press(Message::StartResizeQuickLook)
+        .interaction(iced::mouse::Interaction::ResizingDiagonallyDown),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_x(iced::alignment::Horizontal::Right)
+    .align_y(iced::alignment::Vertical::Bottom);
+
+    let card = container(stack![body, resize_grip])
+        .width(Length::Fixed(w))
+        .height(Length::Fixed(h))
+        .clip(true)
+        .style(move |theme| {
+            let mut style = styles::modal_card(palette)(theme);
+            style.border.color = palette.accent_border;
+            style.border.width = 1.5;
+            style
+        });
+
+    container(opaque(card))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: y.max(0.0),
+            right: 0.0,
+            bottom: 0.0,
+            left: x.max(0.0),
+        })
+        .into()
+}
+
+/// Mini player compacto de áudio no QuickLook (`Space`), arrastável, redimensionável e minimizável.
+#[allow(clippy::too_many_arguments)]
 fn audio_quicklook_card<'a>(
     audio: &'a crate::app::QuickLookAudioState,
+    win_x: f32,
+    win_y: f32,
+    win_w: f32,
+    win_h: f32,
+    is_dragging: bool,
     palette: ThemePalette,
     strings: Strings,
 ) -> Element<'a, Message> {
@@ -1477,7 +1582,7 @@ fn audio_quicklook_card<'a>(
     .padding([8, 12])
     .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 12.0));
 
-    let mut content = column![
+    let drag_header = mouse_area(
         row![
             container(
                 text(track_badge)
@@ -1493,11 +1598,30 @@ fn audio_quicklook_card<'a>(
                 9999.0,
             )),
             space::horizontal(),
+        ]
+        .width(Length::Fill)
+        .align_y(Center),
+    )
+    .on_press(Message::StartDragQuickLook)
+    .interaction(if is_dragging {
+        iced::mouse::Interaction::Grabbing
+    } else {
+        iced::mouse::Interaction::Grab
+    });
+
+    let mut content = column![
+        row![
+            drag_header,
+            button(icon_minus().size(14).color(palette.text_primary))
+                .padding([4, 6])
+                .style(styles::ghost_button(palette, 8.0))
+                .on_press(Message::MinimizeQuickLook),
             button(icon_x().size(14).color(palette.text_primary))
                 .padding([4, 6])
                 .style(styles::ghost_button(palette, 8.0))
                 .on_press(Message::CloseQuickLook),
         ]
+        .spacing(4)
         .align_y(Center),
         text(title)
             .size(14.5)
@@ -1505,7 +1629,11 @@ fn audio_quicklook_card<'a>(
             .color(palette.text_primary)
             .width(Length::Fill)
             .align_x(Center),
-        disc_outer,
+        container(disc_outer)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Center)
+            .align_y(Center),
         text(tech_subtitle)
             .size(11)
             .font(FONT_MONO)
@@ -1515,6 +1643,7 @@ fn audio_quicklook_card<'a>(
     ]
     .spacing(8)
     .width(Length::Fill)
+    .height(Length::Fill)
     .align_x(Center);
 
     if let Some(err) = &audio.error {
@@ -1542,11 +1671,531 @@ fn audio_quicklook_card<'a>(
             .color(palette.text_muted),
     );
 
-    let card = container(content.width(Length::Fixed(440.0)))
-        .padding(18)
-        .style(styles::modal_card(palette));
+    floating_quicklook_frame(content, win_x, win_y, win_w, win_h, palette)
+}
 
-    modal_overlay_backdrop(card)
+/// Player de vídeo no QuickLook (`Space`) usando a mesma identidade visual do player de áudio,
+/// com quadro ao vivo responsivo, controles de transporte, mudo, minimizar e redimensionar.
+#[allow(clippy::too_many_arguments)]
+fn video_quicklook_card<'a>(
+    video: &'a crate::app::QuickLookVideoState,
+    win_x: f32,
+    win_y: f32,
+    win_w: f32,
+    win_h: f32,
+    is_dragging: bool,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    let title = sanitize_single_line(video.title.as_str());
+    let clip_badge = if video.playlist.len() > 1 {
+        format!(
+            "{} {} / {}",
+            strings.video_label,
+            video.current_index + 1,
+            video.playlist.len()
+        )
+    } else {
+        video.format_label.to_owned()
+    };
+
+    let res_badge = if video.width > 0 && video.height > 0 {
+        format!("{} · {}×{}", video.format_label, video.width, video.height)
+    } else {
+        video.format_label.to_owned()
+    };
+
+    let drag_header = mouse_area(
+        row![
+            container(
+                text(clip_badge)
+                    .size(10.5)
+                    .font(FONT_MONO)
+                    .color(palette.accent_primary),
+            )
+            .padding([3, 8])
+            .style(styles::badge_container(
+                palette.accent_surface,
+                palette.accent_primary,
+                palette.accent_border,
+                9999.0,
+            )),
+            text(title)
+                .size(13.5)
+                .font(FONT_UI_SEMIBOLD)
+                .color(palette.text_primary),
+            space::horizontal(),
+            text(res_badge)
+                .size(11)
+                .font(FONT_MONO)
+                .color(palette.text_muted),
+        ]
+        .spacing(8)
+        .width(Length::Fill)
+        .align_y(Center),
+    )
+    .on_press(Message::StartDragQuickLook)
+    .interaction(if is_dragging {
+        iced::mouse::Interaction::Grabbing
+    } else {
+        iced::mouse::Interaction::Grab
+    });
+
+    let header_bar = row![
+        drag_header,
+        button(icon_minus().size(14).color(palette.text_primary))
+            .padding([4, 6])
+            .style(styles::ghost_button(palette, 8.0))
+            .on_press(Message::MinimizeQuickLook),
+        button(icon_x().size(14).color(palette.text_primary))
+            .padding([4, 6])
+            .style(styles::ghost_button(palette, 8.0))
+            .on_press(Message::CloseQuickLook),
+    ]
+    .spacing(4)
+    .align_y(Center);
+
+    let stage: Element<'a, Message> = if let Some(handle) = &video.frame_handle {
+        container(
+            image(handle.clone())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .content_fit(ContentFit::Contain),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Center)
+        .align_y(Center)
+        .style(move |_| {
+            styles::panel_surface(iced::Color::from_rgb8(10, 12, 16), palette.border, 10.0)
+        })
+        .into()
+    } else if video.loading {
+        container(
+            column![
+                icon_film().size(34).color(palette.accent_primary),
+                text(strings.video_loading)
+                    .size(13)
+                    .color(palette.text_secondary),
+            ]
+            .spacing(10)
+            .align_x(Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Center)
+        .align_y(Center)
+        .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
+        .into()
+    } else if let Some(err) = &video.error {
+        let hint = match err {
+            fm_preview::VideoPreviewError::FfmpegNotFound => strings.video_ffmpeg_missing,
+            _ => strings.video_external_hint,
+        };
+        container(
+            column![
+                icon_film().size(40).color(palette.accent_primary),
+                text(hint)
+                    .size(12.5)
+                    .color(palette.text_secondary)
+                    .align_x(Center),
+                button(
+                    row![
+                        icon_external_link().size(13).color(palette.on_accent),
+                        text(strings.pdf_open_external)
+                            .size(12)
+                            .font(FONT_UI_SEMIBOLD)
+                            .color(palette.on_accent),
+                    ]
+                    .spacing(6)
+                    .align_y(Center),
+                )
+                .padding([7, 14])
+                .style(styles::pill_primary_button(palette))
+                .on_press(Message::QuickLookOpenExternal),
+            ]
+            .spacing(12)
+            .align_x(Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .padding(16)
+        .align_x(Center)
+        .align_y(Center)
+        .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
+        .into()
+    } else {
+        container(icon_film().size(36).color(palette.accent_primary))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Center)
+            .align_y(Center)
+            .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 10.0))
+            .into()
+    };
+
+    let has_multi = video.playlist.len() > 1;
+    let can_prev = has_multi || video.position_secs > 3.0;
+    let has_player = video.player.is_some();
+
+    let mut prev_btn = button(icon_skip_back().size(15).color(if can_prev {
+        palette.text_primary
+    } else {
+        palette.text_muted
+    }))
+    .padding([6, 8])
+    .style(styles::ghost_button(palette, 8.0));
+    if can_prev {
+        prev_btn = prev_btn.on_press(Message::QuickLookVideoPrevClip);
+    }
+
+    let play_icon = if video.is_playing {
+        icon_pause().size(16).color(palette.on_accent)
+    } else {
+        icon_play().size(16).color(palette.on_accent)
+    };
+    let mut play_btn = button(play_icon)
+        .padding([7, 10])
+        .style(styles::pill_primary_button(palette));
+    if has_player {
+        play_btn = play_btn.on_press(Message::QuickLookVideoTogglePlayPause);
+    }
+
+    let mut next_btn = button(icon_skip_forward().size(15).color(if has_multi {
+        palette.text_primary
+    } else {
+        palette.text_muted
+    }))
+    .padding([6, 8])
+    .style(styles::ghost_button(palette, 8.0));
+    if has_multi {
+        next_btn = next_btn.on_press(Message::QuickLookVideoNextClip);
+    }
+
+    let max_secs = video.duration_secs.max(1.0);
+    let cur_secs = video.position_secs.clamp(0.0, max_secs);
+    let elapsed_txt = fm_preview::format_audio_time(video.position_secs);
+    let total_txt = if video.duration_secs > 0.0 {
+        fm_preview::format_audio_time(video.duration_secs)
+    } else {
+        "--:--".to_owned()
+    };
+
+    let mute_icon = if video.is_muted {
+        icon_volume_x().size(14).color(palette.text_muted)
+    } else {
+        icon_volume_2().size(14).color(palette.text_primary)
+    };
+    let mut mute_btn = button(mute_icon)
+        .padding([6, 7])
+        .style(styles::ghost_button(palette, 8.0));
+    if has_player {
+        mute_btn = mute_btn.on_press(Message::QuickLookVideoToggleMute);
+    }
+
+    let open_ext_btn = button(icon_external_link().size(13).color(palette.text_secondary))
+        .padding([6, 7])
+        .style(styles::ghost_button(palette, 8.0))
+        .on_press(Message::QuickLookOpenExternal);
+
+    let controls_bar = container(
+        row![
+            prev_btn,
+            play_btn,
+            next_btn,
+            text(elapsed_txt)
+                .size(11.5)
+                .font(FONT_MONO)
+                .color(palette.text_primary),
+            slider(0.0..=max_secs, cur_secs, Message::QuickLookVideoSeek)
+                .step(0.5_f32)
+                .width(Length::Fill)
+                .style(styles::themed_slider_style(palette)),
+            text(total_txt)
+                .size(11.5)
+                .font(FONT_MONO)
+                .color(palette.text_secondary),
+            mute_btn,
+            open_ext_btn,
+        ]
+        .spacing(7)
+        .align_y(Center),
+    )
+    .width(Length::Fill)
+    .padding([8, 12])
+    .style(move |_| styles::panel_surface(palette.surface_low, palette.border, 12.0));
+
+    let content = column![header_bar, stage, controls_bar]
+        .spacing(10)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    floating_quicklook_frame(content, win_x, win_y, win_w, win_h, palette)
+}
+
+/// Pill compacta na barra inferior direita quando qualquer QuickLook está minimizado.
+/// Para áudio/vídeo, inclui controles inline (`⏮`, `▶/⏸`, `⏭`) e cronômetro ao vivo.
+pub fn quicklook_minimized_pill<'a>(
+    app: &'a App,
+    palette: ThemePalette,
+    strings: Strings,
+) -> Element<'a, Message> {
+    if let Some(audio) = &app.quicklook_audio {
+        let name = truncate_label(&sanitize_single_line(audio.title.as_str()), 24);
+        let time_str = format!(
+            "{} / {}",
+            fm_preview::format_audio_time(audio.position_secs),
+            if audio.duration_secs > 0.0 {
+                fm_preview::format_audio_time(audio.duration_secs)
+            } else {
+                "--:--".to_owned()
+            }
+        );
+        let play_ic = if audio.is_playing {
+            icon_pause().size(11).color(palette.accent_primary)
+        } else {
+            icon_play().size(11).color(palette.accent_primary)
+        };
+        let mut r = row![
+            icon_music().size(12).color(palette.accent_primary),
+            text(format!("{name} · {time_str}"))
+                .size(11)
+                .font(FONT_MONO)
+                .color(palette.text_primary),
+        ]
+        .spacing(6)
+        .align_y(Center);
+
+        if audio.playlist.len() > 1 || audio.position_secs > 3.0 {
+            r = r.push(
+                button(icon_skip_back().size(11).color(palette.text_primary))
+                    .padding([2, 4])
+                    .style(styles::ghost_button(palette, 4.0))
+                    .on_press(Message::QuickLookAudioPrevTrack),
+            );
+        }
+        if audio.player.is_some() {
+            r = r.push(
+                button(play_ic)
+                    .padding([2, 4])
+                    .style(styles::ghost_button(palette, 4.0))
+                    .on_press(Message::QuickLookAudioTogglePlayPause),
+            );
+        }
+        if audio.current_index + 1 < audio.playlist.len() {
+            r = r.push(
+                button(icon_skip_forward().size(11).color(palette.text_primary))
+                    .padding([2, 4])
+                    .style(styles::ghost_button(palette, 4.0))
+                    .on_press(Message::QuickLookAudioNextTrack),
+            );
+        }
+        r = r
+            .push(
+                button(icon_maximize_2().size(11).color(palette.accent_primary))
+                    .padding([2, 4])
+                    .style(styles::ghost_button(palette, 4.0))
+                    .on_press(Message::RestoreQuickLook),
+            )
+            .push(
+                button(icon_x().size(11).color(palette.status_error))
+                    .padding([2, 4])
+                    .style(styles::ghost_button(palette, 4.0))
+                    .on_press(Message::CloseQuickLook),
+            );
+
+        return container(r)
+            .padding([2, 8])
+            .style(move |_| {
+                styles::panel_surface(palette.accent_surface, palette.accent_border, 6.0)
+            })
+            .into();
+    }
+
+    if let Some(video) = &app.quicklook_video {
+        let name = truncate_label(&sanitize_single_line(video.title.as_str()), 22);
+        let time_str = format!(
+            "{} / {}",
+            fm_preview::format_audio_time(video.position_secs),
+            if video.duration_secs > 0.0 {
+                fm_preview::format_audio_time(video.duration_secs)
+            } else {
+                "--:--".to_owned()
+            }
+        );
+        let play_ic = if video.is_playing {
+            icon_pause().size(11).color(palette.accent_primary)
+        } else {
+            icon_play().size(11).color(palette.accent_primary)
+        };
+        let mut r = row![
+            icon_film().size(12).color(palette.accent_primary),
+            text(format!("{name} · {time_str}"))
+                .size(11)
+                .font(FONT_MONO)
+                .color(palette.text_primary),
+        ]
+        .spacing(6)
+        .align_y(Center);
+
+        if video.playlist.len() > 1 || video.position_secs > 3.0 {
+            r = r.push(
+                button(icon_skip_back().size(11).color(palette.text_primary))
+                    .padding([2, 4])
+                    .style(styles::ghost_button(palette, 4.0))
+                    .on_press(Message::QuickLookVideoPrevClip),
+            );
+        }
+        if video.player.is_some() {
+            r = r.push(
+                button(play_ic)
+                    .padding([2, 4])
+                    .style(styles::ghost_button(palette, 4.0))
+                    .on_press(Message::QuickLookVideoTogglePlayPause),
+            );
+        }
+        if video.playlist.len() > 1 {
+            r = r.push(
+                button(icon_skip_forward().size(11).color(palette.text_primary))
+                    .padding([2, 4])
+                    .style(styles::ghost_button(palette, 4.0))
+                    .on_press(Message::QuickLookVideoNextClip),
+            );
+        }
+        r = r
+            .push(
+                button(icon_maximize_2().size(11).color(palette.accent_primary))
+                    .padding([2, 4])
+                    .style(styles::ghost_button(palette, 4.0))
+                    .on_press(Message::RestoreQuickLook),
+            )
+            .push(
+                button(icon_x().size(11).color(palette.status_error))
+                    .padding([2, 4])
+                    .style(styles::ghost_button(palette, 4.0))
+                    .on_press(Message::CloseQuickLook),
+            );
+
+        return container(r)
+            .padding([2, 8])
+            .style(move |_| {
+                styles::panel_surface(palette.accent_surface, palette.accent_border, 6.0)
+            })
+            .into();
+    }
+
+    let (icon_el, label, highlight): (Element<'a, Message>, String, bool) =
+        if let Some(txt) = &app.quicklook_text {
+            let clean = truncate_label(&sanitize_single_line(txt.title.as_str()), 24);
+            let lbl = if txt.dirty {
+                format!("• {clean}")
+            } else {
+                clean
+            };
+            (
+                icon_file_text()
+                    .size(12)
+                    .color(if txt.dirty {
+                        palette.accent_primary
+                    } else {
+                        palette.text_secondary
+                    })
+                    .into(),
+                lbl,
+                txt.dirty,
+            )
+        } else if let Some(img) = &app.quicklook_image_view {
+            let clean = truncate_label(&sanitize_single_line(img.title.as_str()), 22);
+            let lbl = if img.playlist.len() > 1 {
+                format!("{clean} ({}/{})", img.current_index + 1, img.playlist.len())
+            } else {
+                clean
+            };
+            (
+                icon_image().size(12).color(palette.accent_primary).into(),
+                lbl,
+                false,
+            )
+        } else if let Some(pdf) = &app.quicklook_pdf {
+            let name = pdf
+                .path
+                .file_name()
+                .map(|n| truncate_label(&sanitize_single_line(&n.to_string_lossy()), 20))
+                .unwrap_or_else(|| "PDF".to_owned());
+            let lbl = if pdf.total_pages > 1 {
+                format!("{name} ({}/{})", pdf.current_page + 1, pdf.total_pages)
+            } else {
+                name
+            };
+            (
+                icon_file_text()
+                    .size(12)
+                    .color(palette.accent_primary)
+                    .into(),
+                lbl,
+                false,
+            )
+        } else {
+            (
+                icon_file_text()
+                    .size(12)
+                    .color(palette.text_secondary)
+                    .into(),
+                strings.quicklook_title.to_owned(),
+                false,
+            )
+        };
+
+    container(
+        row![
+            icon_el,
+            text(label).size(11).font(FONT_MONO).color(if highlight {
+                palette.accent_primary
+            } else {
+                palette.text_primary
+            }),
+            button(
+                row![
+                    icon_maximize_2().size(11).color(palette.accent_primary),
+                    text(strings.quicklook_restore)
+                        .size(11)
+                        .font(FONT_UI)
+                        .color(palette.accent_primary),
+                ]
+                .spacing(4)
+                .align_y(Center),
+            )
+            .padding([2, 6])
+            .style(styles::ghost_button(palette, 4.0))
+            .on_press(Message::RestoreQuickLook),
+            button(icon_x().size(11).color(palette.status_error))
+                .padding([2, 4])
+                .style(styles::ghost_button(palette, 4.0))
+                .on_press(Message::CloseQuickLook),
+        ]
+        .spacing(6)
+        .align_y(Center),
+    )
+    .padding([2, 8])
+    .style(move |_| {
+        if highlight {
+            styles::panel_surface(palette.accent_surface, palette.accent_border, 6.0)
+        } else {
+            styles::panel_surface(palette.surface_low, palette.border, 6.0)
+        }
+    })
+    .into()
+}
+
+fn truncate_label(raw: &str, max_chars: usize) -> String {
+    let count = raw.chars().count();
+    if count <= max_chars {
+        raw.to_owned()
+    } else {
+        let mut s: String = raw.chars().take(max_chars.saturating_sub(1)).collect();
+        s.push('…');
+        s
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
