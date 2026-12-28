@@ -167,7 +167,7 @@ pub fn view<'a>(
         && app.active_dialog.is_none()
         && app.context_menu.is_none()
         && app.breadcrumb_menu.is_none()
-        && !app.quicklook_open
+        && !app.is_quicklook_visible()
         && !app.prefs_open;
 
     Element::new(CtrlWheelZoom {
@@ -2309,9 +2309,9 @@ fn wrap_draggable_entry<'a>(
     let enabled = app.active_dialog.is_none()
         && app.context_menu.is_none()
         && app.breadcrumb_menu.is_none()
-        && !app.quicklook_open
+        && !app.is_quicklook_visible()
         && !app.prefs_open
-        && !app.deep_search_open;
+        && !(app.deep_search_open && !app.deep_search_minimized);
     Element::new(DraggableEntry {
         content,
         pane,
@@ -2513,9 +2513,9 @@ fn wrap_marquee<'a>(
         && app.context_menu.is_none()
         && app.breadcrumb_menu.is_none()
         && app.entry_drag.is_none()
-        && !app.quicklook_open
+        && !app.is_quicklook_visible()
         && !app.prefs_open
-        && !app.deep_search_open;
+        && !(app.deep_search_open && !app.deep_search_minimized);
     Element::new(MarqueeSelect {
         content,
         pane,

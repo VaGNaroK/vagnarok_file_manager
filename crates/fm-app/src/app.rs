@@ -2038,7 +2038,6 @@ impl App {
         {
             split.active_pane = pane;
             self.path_editing = false;
-            self.quicklook_open = false;
             self.breadcrumb_menu = None;
             self.last_entry_click = None;
         }
@@ -2071,7 +2070,6 @@ impl App {
         self.canvas_viewport_width = None;
         if promoted_scroll_y.is_some() {
             self.active_sidebar = None;
-            self.quicklook_open = false;
         }
         self.record_active_last_visited_dir();
 
@@ -2316,7 +2314,6 @@ impl App {
                     self.active_tab = id;
                     self.focus_split_pane(SplitPane::Left);
                     self.path_editing = false;
-                    self.quicklook_open = false;
                     self.canvas_scroll_y = 0.0;
                     if fm_core::is_virtual_telegram_path(&tg_path) {
                         return self.activate_telegram_tab(id, &tg_path);
@@ -11253,6 +11250,12 @@ impl App {
         }
     }
 
+    /// Retorna `true` somente quando o QuickLook está aberto e visível (não minimizado).
+    #[must_use]
+    pub fn is_quicklook_visible(&self) -> bool {
+        self.quicklook_open && !self.quicklook_minimized
+    }
+
     /// Retorna o caminho do arquivo atualmente carregado na sessão QuickLook (aberta ou minimizada).
     #[must_use]
     pub fn active_quicklook_path(&self) -> Option<&std::path::Path> {
@@ -12531,7 +12534,7 @@ impl App {
             if self.active_dialog.is_some() {
                 return self.update(Message::CloseDialog);
             }
-            if self.quicklook_open {
+            if self.is_quicklook_visible() {
                 return self.update(Message::CloseQuickLook);
             }
             return self.update(Message::WindowClose);
@@ -12549,7 +12552,7 @@ impl App {
             && self.breadcrumb_menu.is_none()
             && self.active_dialog.is_none()
             && !self.prefs_open
-            && !self.quicklook_open
+            && !self.is_quicklook_visible()
             && !(self.deep_search_open && !self.deep_search_minimized)
             && let Some(&top_prop_id) = self.properties_z_order.last()
         {
@@ -13156,7 +13159,6 @@ impl App {
             self.focus_split_pane(SplitPane::Left);
         }
         self.path_editing = false;
-        self.quicklook_open = false;
         tasks.push(operation::snap_to(
             canvas_scroll_id(),
             RelativeOffset::START,
