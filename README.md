@@ -9,7 +9,7 @@
   </p>
 
   <p>
-    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/versão-v0.2.0--beta.4-blue?style=flat-square" alt="Versão v0.2.0-beta.4" /></a>
+    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/versão-v0.2.0--beta.5-blue?style=flat-square" alt="Versão v0.2.0-beta.5" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/licença-GPL--3.0--or--later-green?style=flat-square" alt="Licença GPL-3.0-or-later" /></a>
     <img src="https://img.shields.io/badge/rust-1.92%2B%20(edition%202024)-orange?style=flat-square" alt="Rust 1.92+" />
     <img src="https://img.shields.io/badge/plataformas-Linux%20%7C%20Windows-lightgrey?style=flat-square" alt="Linux e Windows" />
@@ -26,7 +26,7 @@
 
 O **Vagnarok File Manager** (`dev.vagnarok.FileManager`) combina interface reativa acelerada por GPU (`wgpu` via Vulkan/DirectX 12) e drivers nativos de sistema de arquivos para manter a thread de UI sempre livre, mesmo em diretórios com dezenas de milhares de itens.
 
-* **Estágio atual**: `v0.2.0-beta.4` (**Beta** — feature-complete com suporte nativo a Linux Wayland/X11 e Windows, QuickLook completo com edição/salvamento seguro de textos, zoom + mãozinha 2D + carrossel circular em imagens/textos, Mini Player de áudio 100% Rust e leitor nativo de PDF, **Editor Visual de Layout da GUI** com arrastar-e-soltar ao vivo, ícones até `260px` na Tabela de Detalhes, drag-and-drop sobre abas abertas, aba **Aparência**, detecção nativa de arquivos em uso, cofres `.vault` com backup `.vgnkey` e Telegram Drive).
+* **Estágio atual**: `v0.2.0-beta.5` (**Beta** — feature-complete com suporte nativo a Linux Wayland/X11 e Windows, QuickLook flutuante/redimensionável/minimizável para o rodapé com edição de textos, zoom + mãozinha 2D + carrossel em imagens, Mini Player de áudio e vídeo sincronizado e leitor de PDF, banner/pill de progresso ao vivo para exclusões (`Delete`/`Shift+Delete`), auto-seleção e scroll até itens copiados/movidos, **Editor Visual de Layout da GUI**, ícones até `260px` na Tabela de Detalhes, aba **Aparência**, detecção nativa de arquivos em uso, cofres `.vault` com backup `.vgnkey` e Telegram Drive).
 * **Requisitos de GPU**: exige placa gráfica com suporte a **Vulkan** (Linux/Windows) ou **DirectX 12** (Windows). **Hardware legado sem suporte a Vulkan/DX12** (ex.: Intel HD Graphics 2000/3000 e GPUs equivalentes da geração D3D10/OpenGL 3.x) **não é suportado no momento**, pois drivers legados e o modo de software (`tiny-skia`) apresentam artefatos visuais em sombras, transparências e overlays.
 * **Temas e Personalização**: **Aether Light** (Claro), **Silver Mist** (Cinza Claro) e **Obsidian Flow** (Escuro — com estilos *Obsidian*, *Meia-Noite* e *OLED*), **10 cores de destaque** WCAG AA, matiz de fundo, imagem de plano de fundo no canvas, fonte, escala vetorial (`90%`–`130%`) e densidade da lista, além de sincronização automática com o tema do sistema operacional.
 * **Arquitetura estrita**: toda leitura de disco, geração de miniaturas, cálculo de hash, busca profunda e telemetria Git roda em workers assíncronos canceláveis (`tokio` + `rayon`).
@@ -65,7 +65,8 @@ O **Vagnarok File Manager** (`dev.vagnarok.FileManager`) combina interface reati
 * **QuickLook (`Space`) e Thumbnails (`fm-preview`)**:
   * **Textos editáveis**: syntax highlighting (`syntect`), edição direta em pastas comuns com salvamento atômico (`Ctrl+S`), confirmação contra perda de alterações e carrossel circular (`‹`/`›`) entre arquivos de texto da pasta (estritamente somente leitura dentro de cofres `.vault` e compactados).
   * **Imagens interativas**: decodificação nítida até `2048px`, zoom proporcional (`50%`–`400%` via botões, `Ctrl++`/`-`/`0` e `Ctrl + Scroll`), mãozinha 2D (`Grab`/`Grabbing`) e carrossel circular (`‹`/`›`, `←`/`→`) entre fotos da pasta.
-  * **Mini Player de Áudio 100% Rust (`rodio` + `symphonia`)**: reprodução imediata de `.mp3`, `.ogg`, `.flac`, `.wav`, `.m4a` e `.aac` com Play/Pause (`P`/`K`), barra de progresso arrastável, faixa anterior/próxima e suporte a arquivos dentro de compactados e cofres `.vault`.
+  * **Janelas flutuantes, redimensionáveis e minimizáveis**: todas as visualizações QuickLook abrem sem backdrop escuro bloqueador, podem ser arrastadas/redimensionadas livremente e minimizadas (`─`) para uma pill interativa no rodapé (permitindo ouvir música/áudio e navegar entre pastas e abas normalmente).
+  * **Mini Player de Áudio e Vídeo (`rodio` + `symphonia` + vídeo sob demanda)**: reprodução imediata de `.mp3`, `.ogg`, `.flac`, `.wav`, `.m4a`, `.aac` e vídeos `.mp4`, `.mkv`, `.webm`, `.mov`, `.avi` com Play/Pause (`P`/`K`), mudo (`M`), barra arrastável, faixa/vídeo anterior/próximo em filas separadas e controles inline no rodapé quando minimizado.
   * **Visualizador nativo de PDF 100% Rust (`hayro`)**: paginação, retorno automático ao topo da página, zoom proporcional (`50%`–`250%`), arraste 2D com mãozinha e suporte a PDFs dentro de compactados e cofres `.vault`.
   * **Thumbnails SIMD**: SVG (`resvg`), redimensionamento SIMD (`fast_image_resize`), escala até `260px` também na Tabela de Detalhes e cache LRU + disco (`redb`).
 * **Editor Visual de Layout da GUI**: modo transacional acessível pela barra superior ou em **Preferências → Aparência → Layout**, permitindo arrastar ícones/blocos entre barras e reposicionar Acesso Rápido, Inspetor, Barra de Abas e Barra de Ações com confirmação ao vivo.
