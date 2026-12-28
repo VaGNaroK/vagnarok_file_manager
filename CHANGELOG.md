@@ -57,6 +57,8 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
   - **Banner não-bloqueante no topo do canvas + pill compacta no rodapé** exibindo as fases *Verificando arquivos em uso*, *Excluindo permanentemente*, *Movendo para a Lixeira* e *Esvaziando Lixeira* com barra animada fluida, contador de itens e tempo decorrido (com debounce anti-flicker de `150 ms` para arquivos únicos instantâneos), pausa automática do watcher `notify` durante a remoção e bloqueio contra exclusões duplicadas concorrentes; traduzido nos 6 idiomas `.ftl`.
 
 ### Corrigido
+- **Seleção e rolagem automática até o item copiado/movido ao concluir transferências (`fm-app`)**:
+  - Ao finalizar qualquer cópia ou movimentação (`Ctrl+V`, arraste no Split View ou arraste sobre uma aba aberta no topo), o diretório de destino seleciona automaticamente os itens recém-copiados/movidos (inclusive quando houve auto-renomeação por conflito `nome (1).ext`) e rola a barra diretamente até eles — tanto no painel ativo/dividido quanto ao clicar em uma aba de fundo que recebeu o arraste.
 - **Seleção em caixa (*marquee*), arraste de itens, zoom e troca de abas com QuickLook minimizado (`fm-app`)**:
   - Corrigidas as verificações no canvas (`wrap_marquee`, `wrap_draggable_entry`, `CtrlWheelZoom`) e atalhos (`Ctrl+Q`/`Esc`) para checar `is_quicklook_visible()` em vez de `quicklook_open`, além de preservar a sessão QuickLook minimizada ao alternar abas ou painéis no Split View.
 

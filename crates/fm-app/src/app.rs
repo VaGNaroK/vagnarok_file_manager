@@ -1474,6 +1474,7 @@ pub struct App {
     pub next_job_id: u64,
     pub active_transfer: Option<JobProgress>,
     pub active_transfer_dest: Option<PathBuf>,
+    pub active_transfer_expected_paths: Vec<PathBuf>,
     pub transfer_cancel: Option<CancellationToken>,
     pub active_delete: Option<ActiveDeleteState>,
     pub delete_cancel: Option<CancellationToken>,
@@ -1481,6 +1482,8 @@ pub struct App {
     pub device_sync_seq: u64,
     pub pending_select_path: Option<PathBuf>,
     pub pending_select_paths: Vec<PathBuf>,
+    pub pending_tab_select_paths: HashMap<TabId, Vec<PathBuf>>,
+    pub pending_tab_scroll_to_focus: HashSet<TabId>,
     pub marquee_base_selection: HashSet<EntryId>,
     pub marquee_auto_scroll: Option<MarqueeAutoScrollState>,
     pub metadata_cache: Option<Arc<DiskMetadataCache>>,
@@ -1738,6 +1741,7 @@ impl App {
             next_job_id: 1,
             active_transfer: None,
             active_transfer_dest: None,
+            active_transfer_expected_paths: Vec::new(),
             transfer_cancel: None,
             active_delete: None,
             delete_cancel: None,
@@ -1745,6 +1749,8 @@ impl App {
             device_sync_seq: 0,
             pending_select_path: None,
             pending_select_paths: Vec::new(),
+            pending_tab_select_paths: HashMap::new(),
+            pending_tab_scroll_to_focus: HashSet::new(),
             marquee_base_selection: HashSet::new(),
             marquee_auto_scroll: None,
             metadata_cache: None,
@@ -2314,15 +2320,24 @@ impl App {
                     self.active_tab = id;
                     self.focus_split_pane(SplitPane::Left);
                     self.path_editing = false;
-                    self.canvas_scroll_y = 0.0;
                     if fm_core::is_virtual_telegram_path(&tg_path) {
+                        self.canvas_scroll_y = 0.0;
                         return self.activate_telegram_tab(id, &tg_path);
                     }
+                    let scroll_task = if self.pending_tab_scroll_to_focus.remove(&id)
+                        && let Some(idx) = self
+                            .tabs
+                            .iter()
+                            .find(|t| t.id == id)
+                            .and_then(|t| t.selection.focused)
+                    {
+                        self.scroll_pane_entry_into_view(SplitPane::Left, idx, true)
+                    } else {
+                        self.canvas_scroll_y = 0.0;
+                        operation::snap_to(canvas_scroll_id(), RelativeOffset::START)
+                    };
                     let thumb_task = self.queue_visible_thumbnails();
-                    return Task::batch([
-                        operation::snap_to(canvas_scroll_id(), RelativeOffset::START),
-                        thumb_task,
-                    ]);
+                    return Task::batch([scroll_task, thumb_task]);
                 }
                 Task::none()
             }
@@ -3895,12 +3910,20 @@ impl App {
             } => {
                 let mut tasks = Vec::new();
                 let mut pending_selected_entry = None;
+                let mut scroll_to_pane_idx: Option<(SplitPane, usize)> = None;
                 let active_id = self.active_tab_id();
-                let is_visible_pane = tab_id == self.active_tab
-                    || self
-                        .split_view
-                        .as_ref()
-                        .is_some_and(|s| s.right_tab.id == tab_id);
+                let loaded_pane: Option<SplitPane> = if tab_id == self.active_tab {
+                    Some(SplitPane::Left)
+                } else if self
+                    .split_view
+                    .as_ref()
+                    .is_some_and(|s| s.right_tab.id == tab_id)
+                {
+                    Some(SplitPane::Right)
+                } else {
+                    None
+                };
+                let is_visible_pane = loaded_pane.is_some();
 
                 let mut sync_vaults = false;
                 if let Some(tab) = find_tab_mut_parts(&mut self.tabs, &mut self.split_view, tab_id)
@@ -3935,7 +3958,39 @@ impl App {
                             apply_tab_filter(tab);
                             tab.title = display_tab_title(&tab.current_path);
 
-                            if tab_id == active_id {
+                            let tab_pending_batch = self
+                                .pending_tab_select_paths
+                                .remove(&tab_id)
+                                .unwrap_or_default();
+                            if !tab_pending_batch.is_empty() {
+                                let matched_indices = match_transferred_entries(
+                                    &tab.visible_entries,
+                                    &tab_pending_batch,
+                                );
+                                if !matched_indices.is_empty() {
+                                    tab.selection.selected_ids.clear();
+                                    for &idx in &matched_indices {
+                                        tab.selection
+                                            .selected_ids
+                                            .insert(tab.visible_entries[idx].id);
+                                    }
+                                    let first_idx = matched_indices[0];
+                                    tab.selection.anchor = Some(first_idx);
+                                    tab.selection.focused = Some(first_idx);
+                                    let single = (matched_indices.len() == 1)
+                                        .then(|| tab.visible_entries[first_idx].clone());
+                                    tab.selected_telemetry =
+                                        single.as_ref().map(basic_file_telemetry);
+                                    if tab_id == active_id {
+                                        pending_selected_entry = single;
+                                    }
+                                    if let Some(pane) = loaded_pane {
+                                        scroll_to_pane_idx = Some((pane, first_idx));
+                                    } else {
+                                        self.pending_tab_scroll_to_focus.insert(tab_id);
+                                    }
+                                }
+                            } else if tab_id == active_id {
                                 let pending_batch = std::mem::take(&mut self.pending_select_paths);
                                 if !pending_batch.is_empty() {
                                     let target_set: HashSet<&PathBuf> =
@@ -3958,6 +4013,9 @@ impl App {
                                         tab.selected_telemetry =
                                             single.as_ref().map(basic_file_telemetry);
                                         pending_selected_entry = single;
+                                        if let Some(pane) = loaded_pane {
+                                            scroll_to_pane_idx = Some((pane, idx));
+                                        }
                                     }
                                     self.pending_select_path = None;
                                 } else if let Some(target_path) = self.pending_select_path.take()
@@ -3974,6 +4032,9 @@ impl App {
                                     tab.selected_telemetry =
                                         single.as_ref().map(basic_file_telemetry);
                                     pending_selected_entry = single;
+                                    if let Some(pane) = loaded_pane {
+                                        scroll_to_pane_idx = Some((pane, idx));
+                                    }
                                 }
                             }
 
@@ -4093,6 +4154,10 @@ impl App {
                 }
                 if sync_vaults {
                     self.sync_unlocked_vaults_cache();
+                }
+
+                if let Some((pane, idx)) = scroll_to_pane_idx {
+                    tasks.push(self.scroll_pane_entry_into_view(pane, idx, true));
                 }
 
                 if pending_selected_entry.is_some() {
@@ -5814,18 +5879,66 @@ impl App {
                         self.transfer_cancel = None;
                         self.status_notice = None;
                         let dest = self.active_transfer_dest.take();
+                        let expected_paths =
+                            std::mem::take(&mut self.active_transfer_expected_paths);
+                        let mut extra_bg_reloads = Vec::new();
+                        if let Some(dest_dir) = dest.as_deref()
+                            && !expected_paths.is_empty()
+                        {
+                            let mut visible_ids = vec![self.active_tab];
+                            if let Some(split) = &self.split_view {
+                                visible_ids.push(split.right_tab.id);
+                            }
+                            let matching_tab_ids: Vec<TabId> = self
+                                .tabs
+                                .iter()
+                                .filter(|t| t.current_path == dest_dir)
+                                .map(|t| t.id)
+                                .chain(
+                                    self.split_view
+                                        .as_ref()
+                                        .filter(|s| s.right_tab.current_path == dest_dir)
+                                        .map(|s| s.right_tab.id),
+                                )
+                                .collect();
+                            for tab_id in matching_tab_ids {
+                                self.pending_tab_select_paths
+                                    .insert(tab_id, expected_paths.clone());
+                                if !visible_ids.contains(&tab_id) {
+                                    let req = self.alloc_request_id();
+                                    let target_path = self.find_tab_mut(tab_id).map(|tab| {
+                                        prepare_tab_for_in_place_reload(tab, req);
+                                        tab.current_path.clone()
+                                    });
+                                    if let Some(path) = target_path {
+                                        let cancel = self.reset_tab_cancel(tab_id);
+                                        extra_bg_reloads.push(spawn_list_task(
+                                            Arc::clone(&self.vfs),
+                                            tab_id,
+                                            path,
+                                            req,
+                                            cancel,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
                         let sync_task = self.set_device_synced_notice(dest.as_deref());
-                        Task::batch([self.refresh_visible_panes(), sync_task])
+                        let mut batch = vec![self.refresh_visible_panes(), sync_task];
+                        batch.extend(extra_bg_reloads);
+                        Task::batch(batch)
                     }
                     JobState::Cancelled => {
                         self.active_transfer = None;
                         self.active_transfer_dest = None;
+                        self.active_transfer_expected_paths.clear();
                         self.transfer_cancel = None;
                         self.refresh_visible_panes()
                     }
                     JobState::Failed(msg) => {
                         self.active_transfer = None;
                         self.active_transfer_dest = None;
+                        self.active_transfer_expected_paths.clear();
                         self.transfer_cancel = None;
                         self.status_notice = Some(msg.clone());
                         self.refresh_visible_panes()
@@ -10979,6 +11092,10 @@ impl App {
 
         self.device_sync_notice = None;
         self.active_transfer_dest = Some(dest_dir.clone());
+        self.active_transfer_expected_paths = sources
+            .iter()
+            .filter_map(|s| s.file_name().map(|name| dest_dir.join(name)))
+            .collect();
         self.active_transfer = Some(JobProgress {
             job_id,
             mode,
@@ -13427,16 +13544,32 @@ impl App {
         Task::batch([side_task, scroll_task])
     }
 
-    fn scroll_entry_into_view(&self, idx: usize) -> Task<Message> {
-        let Some(tab) = self.current_tab() else {
+    fn scroll_entry_into_view(&mut self, idx: usize) -> Task<Message> {
+        let pane = self.active_pane();
+        self.scroll_pane_entry_into_view(pane, idx, false)
+    }
+
+    fn scroll_pane_entry_into_view(
+        &mut self,
+        pane: SplitPane,
+        idx: usize,
+        center_if_outside: bool,
+    ) -> Task<Message> {
+        let Some(tab) = (match pane {
+            SplitPane::Left => self.left_tab(),
+            SplitPane::Right => self.split_view.as_ref().map(|s| &s.right_tab),
+        }) else {
             return Task::none();
         };
+        if idx >= tab.visible_entries.len() {
+            return Task::none();
+        }
         let (top_y, bottom_y) = match tab.view_mode {
             ViewMode::Grid => {
                 let card_w = views::virtualized::clamp_grid_card_width(self.config.grid_card_width);
                 let row_h = views::virtualized::grid_card_height(card_w);
                 let cols = views::virtualized::grid_columns_for_width(
-                    self.effective_canvas_width(),
+                    self.effective_pane_width(pane),
                     card_w,
                 );
                 let bands = views::virtualized::build_tab_grid_bands(
@@ -13464,23 +13597,34 @@ impl App {
             }
         };
 
-        let (scroll_y, viewport_h, _) = self.pane_scroll_metrics(self.active_pane());
+        let (scroll_y, viewport_h, _) = self.pane_scroll_metrics(pane);
         let vh = viewport_h.max(120.0);
-        let scroll_id = self.active_canvas_scroll_id();
-        if top_y < scroll_y {
-            operation::scroll_to(
-                scroll_id,
-                AbsoluteOffset {
-                    x: None,
-                    y: Some(top_y.max(0.0)),
-                },
-            )
+        let scroll_id = pane_scroll_id(pane);
+        let outside = top_y < scroll_y || bottom_y > scroll_y + vh;
+        let target_y = if center_if_outside && outside {
+            Some(((top_y + bottom_y) * 0.5 - vh * 0.45).max(0.0))
+        } else if top_y < scroll_y {
+            Some(top_y.max(0.0))
         } else if bottom_y > scroll_y + vh {
+            Some((bottom_y - vh).max(0.0))
+        } else {
+            None
+        };
+
+        if let Some(y) = target_y {
+            match pane {
+                SplitPane::Left => self.canvas_scroll_y = y,
+                SplitPane::Right => {
+                    if let Some(split) = &mut self.split_view {
+                        split.right_scroll_y = y;
+                    }
+                }
+            }
             operation::scroll_to(
                 scroll_id,
                 AbsoluteOffset {
                     x: None,
-                    y: Some((bottom_y - vh).max(0.0)),
+                    y: Some(y),
                 },
             )
         } else {
@@ -14072,6 +14216,50 @@ fn carousel_step_index(current: usize, len: usize, delta: isize) -> Option<usize
     }
     let next = ((current as isize + delta).rem_euclid(len as isize)) as usize;
     Some(next)
+}
+
+/// Localiza na listagem do diretório destino os índices correspondentes aos arquivos recém-copiados/movidos
+/// (incluindo fallback para auto-renomeação por conflito como `nome (1).ext`).
+fn match_transferred_entries(visible: &[FileEntry], expected_paths: &[PathBuf]) -> Vec<usize> {
+    let mut matched = Vec::new();
+    for target in expected_paths {
+        if let Some(idx) = visible.iter().position(|e| e.path == *target) {
+            if !matched.contains(&idx) {
+                matched.push(idx);
+            }
+            continue;
+        }
+        // Fallback quando houve conflito com AutoRename (`arquivo (1).ext`).
+        let stem = target
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase());
+        let ext = target
+            .extension()
+            .map(|s| s.to_string_lossy().to_ascii_lowercase());
+        if let Some(stem_lower) = stem {
+            let prefix = format!("{stem_lower} (");
+            let best = visible
+                .iter()
+                .enumerate()
+                .filter(|(idx, e)| {
+                    !matched.contains(idx)
+                        && e.path
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                            .is_some_and(|s| s.starts_with(&prefix))
+                        && e.path
+                            .extension()
+                            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                            == ext
+                })
+                .max_by_key(|(_, e)| e.modified_at)
+                .map(|(idx, _)| idx);
+            if let Some(idx) = best {
+                matched.push(idx);
+            }
+        }
+    }
+    matched
 }
 
 /// Normaliza o texto retornado por `text_editor::Content::text()` preservando quebra final e CRLF originais.
@@ -14945,6 +15133,34 @@ mod tests {
         let (x, y) = crate::bulk_rename::clamp_modal_pos(900.0, 650.0, w, h, win);
         assert!(x + w <= win.width);
         assert!(y + h <= win.height);
+    }
+
+    #[test]
+    fn match_transferred_entries_finds_exact_and_auto_renamed_targets() {
+        let mk = |name: &str| fm_core::FileEntry {
+            id: fm_core::compute_entry_id(std::path::Path::new(&format!("/dst/{name}"))),
+            name: compact_str::CompactString::new(name),
+            path: std::path::PathBuf::from(format!("/dst/{name}")),
+            kind: fm_core::EntryKind::File,
+            size_bytes: 10,
+            modified_at: None,
+            created_at: None,
+            permissions: fm_core::PermissionsMeta::PosixMode(0o644),
+            extension: std::path::Path::new(name)
+                .extension()
+                .map(|e| compact_str::CompactString::new(e.to_string_lossy())),
+            is_hidden: false,
+            is_vault: false,
+            child_count: None,
+            mime_badge: None,
+        };
+        let visible = vec![mk("aaa.txt"), mk("foto (1).png"), mk("zzz.pdf")];
+        let expected = vec![
+            std::path::PathBuf::from("/dst/zzz.pdf"),
+            std::path::PathBuf::from("/dst/foto.png"),
+        ];
+        let matched = super::match_transferred_entries(&visible, &expected);
+        assert_eq!(matched, vec![2, 1]);
     }
 
     #[test]
