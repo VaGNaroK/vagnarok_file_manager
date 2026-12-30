@@ -171,6 +171,24 @@ pub struct Strings {
     pub vault_ram_session_note: &'static str,
     pub tg_drive_title: &'static str,
     pub tg_cloud_section: &'static str,
+    pub p2p_title: &'static str,
+    pub p2p_ctx_send: &'static str,
+    pub p2p_tab_lan: &'static str,
+    pub p2p_tab_code: &'static str,
+    pub p2p_tab_session: &'static str,
+    pub p2p_tab_history: &'static str,
+    pub p2p_lan_visible: &'static str,
+    pub p2p_lan_no_peers: &'static str,
+    pub p2p_send_code_title: &'static str,
+    pub p2p_receive_code_title: &'static str,
+    pub p2p_generate_code: &'static str,
+    pub p2p_copy_code: &'static str,
+    pub p2p_connect_code: &'static str,
+    pub p2p_accept_receive: &'static str,
+    pub p2p_decline: &'static str,
+    pub p2p_disconnect: &'static str,
+    pub p2p_show_in_folder: &'static str,
+    pub p2p_footer_return: &'static str,
     pub tg_new_btn: &'static str,
     pub tg_my_drive: &'static str,
     pub tg_recent: &'static str,
@@ -1184,6 +1202,24 @@ impl Strings {
         let vault_ram_session_note = resolve("vault-ram-session-note");
         let tg_drive_title = resolve("tg-drive-title");
         let tg_cloud_section = resolve("tg-cloud-section");
+        let p2p_title = resolve("p2p-title");
+        let p2p_ctx_send = resolve("p2p-ctx-send");
+        let p2p_tab_lan = resolve("p2p-tab-lan");
+        let p2p_tab_code = resolve("p2p-tab-code");
+        let p2p_tab_session = resolve("p2p-tab-session");
+        let p2p_tab_history = resolve("p2p-tab-history");
+        let p2p_lan_visible = resolve("p2p-lan-visible");
+        let p2p_lan_no_peers = resolve("p2p-lan-no-peers");
+        let p2p_send_code_title = resolve("p2p-send-code-title");
+        let p2p_receive_code_title = resolve("p2p-receive-code-title");
+        let p2p_generate_code = resolve("p2p-generate-code");
+        let p2p_copy_code = resolve("p2p-copy-code");
+        let p2p_connect_code = resolve("p2p-connect-code");
+        let p2p_accept_receive = resolve("p2p-accept-receive");
+        let p2p_decline = resolve("p2p-decline");
+        let p2p_disconnect = resolve("p2p-disconnect");
+        let p2p_show_in_folder = resolve("p2p-show-in-folder");
+        let p2p_footer_return = resolve("p2p-footer-return");
         let tg_new_btn = resolve("tg-new-btn");
         let tg_my_drive = resolve("tg-my-drive");
         let tg_recent = resolve("tg-recent");
@@ -1966,6 +2002,24 @@ impl Strings {
             vault_ram_session_note,
             tg_drive_title,
             tg_cloud_section,
+            p2p_title,
+            p2p_ctx_send,
+            p2p_tab_lan,
+            p2p_tab_code,
+            p2p_tab_session,
+            p2p_tab_history,
+            p2p_lan_visible,
+            p2p_lan_no_peers,
+            p2p_send_code_title,
+            p2p_receive_code_title,
+            p2p_generate_code,
+            p2p_copy_code,
+            p2p_connect_code,
+            p2p_accept_receive,
+            p2p_decline,
+            p2p_disconnect,
+            p2p_show_in_folder,
+            p2p_footer_return,
             tg_new_btn,
             tg_my_drive,
             tg_recent,

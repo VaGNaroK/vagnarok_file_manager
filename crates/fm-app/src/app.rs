@@ -43,6 +43,7 @@ pub use crate::bulk_rename::{
 };
 use crate::disk_analyzer::{DiskAnalyzerMsg, DiskAnalyzerState};
 use crate::duplicate_finder::{DuplicateFinderMsg, DuplicateFinderState};
+use crate::p2p_share::{P2pSection, P2pShareMsg, P2pShareState};
 use crate::telegram_drive::{TelegramDriveMsg, TelegramDriveState, TelegramPhase};
 use crate::updater::UpdateCheckState;
 use crate::views;
@@ -513,6 +514,7 @@ pub enum SidebarTarget {
     Home,
     Recent,
     TelegramDrive,
+    P2pShare,
     Desktop,
     Documents,
     Downloads,
@@ -530,6 +532,7 @@ impl SidebarTarget {
             Self::Home => Some(places.home.clone()),
             Self::Recent => Some(PathBuf::from(fm_core::VIRTUAL_RECENT_PATH)),
             Self::TelegramDrive => Some(PathBuf::from(fm_core::VIRTUAL_TELEGRAM_DRIVE_PATH)),
+            Self::P2pShare => Some(PathBuf::from(fm_core::VIRTUAL_P2P_LAN_PATH)),
             Self::Desktop => places.desktop.clone(),
             Self::Documents => places.documents.clone(),
             Self::Downloads => places.downloads.clone(),
@@ -1125,6 +1128,8 @@ pub enum Message {
     DuplicateFinder(DuplicateFinderMsg),
     DiskAnalyzer(DiskAnalyzerMsg),
     Telegram(TelegramDriveMsg),
+    P2p(P2pShareMsg),
+    SendSelectionToP2p,
     OpenNewMenu,
     OpenFilterMenu,
     SetExtensionFilter(Option<CompactString>),
@@ -1468,6 +1473,7 @@ pub struct App {
     pub duplicate_finder: Option<DuplicateFinderState>,
     pub disk_analyzer: Option<DiskAnalyzerState>,
     pub telegram_drive: TelegramDriveState,
+    pub p2p_share: P2pShareState,
     pub prefs_open: bool,
     pub prefs_tab: PreferencesTab,
     pub clipboard: Option<ClipboardTransfer>,
@@ -1735,6 +1741,7 @@ impl App {
             duplicate_finder: None,
             disk_analyzer: None,
             telegram_drive: TelegramDriveState::default(),
+            p2p_share: P2pShareState::default(),
             prefs_open: false,
             prefs_tab: PreferencesTab::General,
             clipboard: None,
@@ -1824,6 +1831,13 @@ impl App {
             layout_drag: None,
             layout_drop_target: None,
         };
+
+        let p2p_default_dir = app
+            .places
+            .downloads
+            .clone()
+            .unwrap_or_else(|| app.places.home.clone());
+        app.p2p_share.init_from_config(&app.config, p2p_default_dir);
 
         let wallpaper_task = app
             .config
@@ -2324,6 +2338,10 @@ impl App {
                         self.canvas_scroll_y = 0.0;
                         return self.activate_telegram_tab(id, &tg_path);
                     }
+                    if fm_core::is_virtual_p2p_path(&tg_path) {
+                        self.canvas_scroll_y = 0.0;
+                        return self.activate_p2p_tab(id, &tg_path);
+                    }
                     let scroll_task = if self.pending_tab_scroll_to_focus.remove(&id)
                         && let Some(idx) = self
                             .tabs
@@ -2357,6 +2375,7 @@ impl App {
                         self.canvas_scroll_y = 0.0;
                     }
                 }
+                self.maybe_shutdown_idle_p2p();
                 Task::none()
             }
             Message::NavigateTo(path) => {
@@ -5721,6 +5740,15 @@ impl App {
                 }
                 task
             }
+            Message::SendSelectionToP2p => {
+                self.context_menu = None;
+                let paths = self.selected_paths();
+                if paths.is_empty() {
+                    return Task::none();
+                }
+                self.open_or_focus_p2p_with_paths(paths)
+            }
+            Message::P2p(msg) => self.handle_p2p_message(msg),
             Message::RequestDelete(permanent) => {
                 self.context_menu = None;
                 if self
@@ -8435,6 +8463,8 @@ impl App {
             .map(|t| t.current_path.clone())
             .filter(|p| {
                 !fm_core::is_virtual_readonly_dir(p)
+                    && !fm_core::is_virtual_telegram_path(p)
+                    && !fm_core::is_virtual_p2p_path(p)
                     && self.active_vault_root_for_path(p).is_none()
                     && !self.tab_locked_vaults.contains_key(&self.active_tab)
             })
@@ -8474,6 +8504,12 @@ impl App {
         if self.active_delete.is_some() {
             subs.push(
                 iced::time::every(Duration::from_millis(40)).map(|_| Message::DeleteAnimTick),
+            );
+        }
+        if self.p2p_share.is_engine_running() {
+            subs.push(
+                iced::time::every(Duration::from_millis(50))
+                    .map(|_| Message::P2p(P2pShareMsg::PollEvents)),
             );
         }
         Subscription::batch(subs)
@@ -9805,6 +9841,9 @@ impl App {
         if fm_core::is_virtual_telegram_path(&path) {
             return self.activate_telegram_tab(tab_id, &path);
         }
+        if fm_core::is_virtual_p2p_path(&path) {
+            return self.activate_p2p_tab(tab_id, &path);
+        }
         Task::batch([
             spawn_list_task(Arc::clone(&self.vfs), tab_id, path, request_id, cancel),
             operation::snap_to(scroll_id, RelativeOffset::START),
@@ -9837,6 +9876,294 @@ impl App {
         self.telegram_drive
             .update(TelegramDriveMsg::EnsureBootstrapped, download_dir)
             .map(Message::Telegram)
+    }
+
+    fn activate_p2p_tab(&mut self, tab_id: TabId, path: &std::path::Path) -> Task<Message> {
+        let tab_opt = if let Some(split) = self.split_view.as_mut()
+            && split.right_tab.id == tab_id
+        {
+            Some(&mut split.right_tab)
+        } else {
+            self.tabs.iter_mut().find(|t| t.id == tab_id)
+        };
+        if let Some(tab) = tab_opt {
+            tab.is_loading = false;
+            tab.last_error = None;
+            tab.title = display_tab_title(path);
+            tab.raw_entries.clear();
+            tab.visible_entries.clear();
+        }
+        self.p2p_share.sync_from_virtual_path(path);
+        self.p2p_share.ensure_started();
+        Task::none()
+    }
+
+    fn maybe_shutdown_idle_p2p(&mut self) {
+        let has_p2p_tab = self
+            .tabs
+            .iter()
+            .any(|t| fm_core::is_virtual_p2p_path(&t.current_path))
+            || self
+                .split_view
+                .as_ref()
+                .is_some_and(|s| fm_core::is_virtual_p2p_path(&s.right_tab.current_path));
+        if !has_p2p_tab {
+            self.p2p_share.shutdown_if_idle();
+        }
+    }
+
+    fn open_or_focus_p2p_with_paths(&mut self, paths: Vec<PathBuf>) -> Task<Message> {
+        self.p2p_share.ensure_started();
+        let added = self.p2p_share.enqueue_paths(paths);
+        if self.p2p_share.active_session.is_some() {
+            self.p2p_share.section = P2pSection::Session;
+            if added > 0 {
+                let files = std::mem::take(&mut self.p2p_share.send_queue);
+                self.p2p_share
+                    .send_cmd(fm_p2p::P2pCommand::SendFilesInSession { files });
+            }
+        } else if !self.p2p_share.lan_peers.is_empty() {
+            self.p2p_share.section = P2pSection::Lan;
+        } else {
+            self.p2p_share.section = P2pSection::Code;
+        }
+
+        let target_path = self.p2p_share.current_virtual_path();
+
+        if let Some(existing_id) = self
+            .tabs
+            .iter()
+            .find(|t| fm_core::is_virtual_p2p_path(&t.current_path))
+            .map(|t| t.id)
+        {
+            self.active_tab = existing_id;
+            self.focus_split_pane(SplitPane::Left);
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == existing_id) {
+                tab.current_path = target_path.clone();
+                tab.title = display_tab_title(&target_path);
+            }
+            return self.activate_p2p_tab(existing_id, &target_path);
+        }
+        if let Some(split) = self.split_view.as_mut()
+            && fm_core::is_virtual_p2p_path(&split.right_tab.current_path)
+        {
+            split.active_pane = SplitPane::Right;
+            split.right_tab.current_path = target_path.clone();
+            split.right_tab.title = display_tab_title(&target_path);
+            let right_id = split.right_tab.id;
+            return self.activate_p2p_tab(right_id, &target_path);
+        }
+
+        let id = TabId(self.next_tab_id);
+        self.next_tab_id += 1;
+        let tab = TabState::new(id, target_path.clone());
+        self.tabs.push(tab);
+        self.active_tab = id;
+        self.focus_split_pane(SplitPane::Left);
+        self.activate_p2p_tab(id, &target_path)
+    }
+
+    fn handle_p2p_message(&mut self, msg: P2pShareMsg) -> Task<Message> {
+        match msg {
+            P2pShareMsg::PollEvents => {
+                let completed_receives = self.p2p_share.drain_events();
+                let vpath = self.p2p_share.current_virtual_path();
+                if let Some(tab) = self.current_tab_mut()
+                    && fm_core::is_virtual_p2p_path(&tab.current_path)
+                    && tab.current_path != vpath
+                {
+                    tab.current_path = vpath;
+                    tab.title = display_tab_title(&tab.current_path);
+                }
+                if completed_receives.is_empty() {
+                    return Task::none();
+                }
+                let mut tasks = Vec::new();
+                for (dir, saved_paths) in completed_receives {
+                    if !saved_paths.is_empty() {
+                        for tab in self
+                            .tabs
+                            .iter()
+                            .chain(self.split_view.iter().map(|s| &s.right_tab))
+                        {
+                            if tab.current_path == dir {
+                                self.pending_tab_select_paths
+                                    .insert(tab.id, saved_paths.clone());
+                                self.pending_tab_scroll_to_focus.insert(tab.id);
+                            }
+                        }
+                    }
+                    tasks.push(self.reload_matching_dir_tabs(&dir));
+                }
+                Task::batch(tasks)
+            }
+            P2pShareMsg::SelectSection(sec) => {
+                self.p2p_share.section = sec;
+                let vpath = sec.virtual_path();
+                if let Some(tab) = self.current_tab_mut()
+                    && fm_core::is_virtual_p2p_path(&tab.current_path)
+                {
+                    tab.current_path = vpath;
+                    tab.title = display_tab_title(&tab.current_path);
+                }
+                Task::none()
+            }
+            P2pShareMsg::ToggleLanDiscoverable => {
+                self.p2p_share.lan_discoverable = !self.p2p_share.lan_discoverable;
+                self.config.p2p_lan_discoverable = self.p2p_share.lan_discoverable;
+                self.p2p_share
+                    .send_cmd(fm_p2p::P2pCommand::SetLanDiscoverable(
+                        self.p2p_share.lan_discoverable,
+                    ));
+                self.persist_config_task()
+            }
+            P2pShareMsg::ToggleInternetEnabled => {
+                self.p2p_share.internet_enabled = !self.p2p_share.internet_enabled;
+                Task::none()
+            }
+            P2pShareMsg::ToggleSettingsPanel => {
+                self.p2p_share.settings_expanded = !self.p2p_share.settings_expanded;
+                Task::none()
+            }
+            P2pShareMsg::DeviceNameChanged(val) => {
+                self.p2p_share.device_name = val;
+                Task::none()
+            }
+            P2pShareMsg::RelayAddrChanged(val) => {
+                self.p2p_share.relay_addr_input = val;
+                Task::none()
+            }
+            P2pShareMsg::SaveNetworkSettings => {
+                let clean_name = self.p2p_share.device_name.trim().to_owned();
+                if !clean_name.is_empty() {
+                    self.config.p2p_device_name = Some(clean_name);
+                } else {
+                    self.config.p2p_device_name = None;
+                    self.p2p_share.device_name = fm_p2p::types::default_device_name();
+                }
+                self.config.p2p_lan_discoverable = self.p2p_share.lan_discoverable;
+                self.config.p2p_internet_enabled = self.p2p_share.internet_enabled;
+                let clean_relay = self.p2p_share.relay_addr_input.trim().to_owned();
+                self.config.p2p_relay_addr = (!clean_relay.is_empty()).then_some(clean_relay);
+                let cfg = self.p2p_share.current_engine_config();
+                self.p2p_share
+                    .send_cmd(fm_p2p::P2pCommand::UpdateConfig(cfg));
+                self.p2p_share.settings_expanded = false;
+                self.p2p_share.last_info = Some("Configurações de rede P2P aplicadas.".to_owned());
+                self.persist_config_task()
+            }
+            P2pShareMsg::RemoveQueuedPath(idx) => {
+                if idx < self.p2p_share.send_queue.len() {
+                    self.p2p_share.send_queue.remove(idx);
+                }
+                Task::none()
+            }
+            P2pShareMsg::ClearQueue => {
+                self.p2p_share.send_queue.clear();
+                Task::none()
+            }
+            P2pShareMsg::StartCodeShare => {
+                self.p2p_share.ensure_started();
+                let files = self.p2p_share.send_queue.clone();
+                self.p2p_share.send_cmd(fm_p2p::P2pCommand::StartCodeShare {
+                    files,
+                    forced_code: None,
+                });
+                Task::none()
+            }
+            P2pShareMsg::CancelCodeShare => {
+                self.p2p_share.send_cmd(fm_p2p::P2pCommand::CancelCodeShare);
+                Task::none()
+            }
+            P2pShareMsg::CopyShareCode => {
+                if let Some((code, _, _)) = &self.p2p_share.active_code {
+                    self.p2p_share.last_info = Some(format!(
+                        "Código \"{code}\" copiado para a área de transferência."
+                    ));
+                    return clipboard::write(code.clone());
+                }
+                Task::none()
+            }
+            P2pShareMsg::ReceiveCodeChanged(val) => {
+                self.p2p_share.receive_code_input = val;
+                Task::none()
+            }
+            P2pShareMsg::SaveDirInputChanged(val) => {
+                self.p2p_share.save_dir_input = val.clone();
+                let candidate = PathBuf::from(val.trim());
+                if !candidate.as_os_str().is_empty() {
+                    self.p2p_share.save_dir = candidate;
+                }
+                Task::none()
+            }
+            P2pShareMsg::ConnectWithCode => {
+                self.p2p_share.ensure_started();
+                let code = self.p2p_share.receive_code_input.trim().to_owned();
+                let save_dir = self.p2p_share.save_dir.clone();
+                self.p2p_share
+                    .send_cmd(fm_p2p::P2pCommand::ConnectWithCode { code, save_dir });
+                Task::none()
+            }
+            P2pShareMsg::SendToLanPeer(peer_id) => {
+                self.p2p_share.ensure_started();
+                let files = self.p2p_share.send_queue.clone();
+                self.p2p_share
+                    .send_cmd(fm_p2p::P2pCommand::ConnectLanPeer { peer_id, files });
+                Task::none()
+            }
+            P2pShareMsg::OpenLanSession(peer_id) => {
+                self.p2p_share.ensure_started();
+                self.p2p_share.send_cmd(fm_p2p::P2pCommand::ConnectLanPeer {
+                    peer_id,
+                    files: Vec::new(),
+                });
+                Task::none()
+            }
+            P2pShareMsg::RespondIncoming { request_id, accept } => {
+                let save_dir = self.p2p_share.save_dir.clone();
+                self.p2p_share.incoming_request = None;
+                self.p2p_share
+                    .send_cmd(fm_p2p::P2pCommand::RespondIncoming {
+                        request_id,
+                        accept,
+                        save_dir,
+                    });
+                Task::none()
+            }
+            P2pShareMsg::SendQueuedInSession => {
+                let files = std::mem::take(&mut self.p2p_share.send_queue);
+                if !files.is_empty() {
+                    self.p2p_share
+                        .send_cmd(fm_p2p::P2pCommand::SendFilesInSession { files });
+                }
+                Task::none()
+            }
+            P2pShareMsg::CancelTransfer(transfer_id) => {
+                self.p2p_share
+                    .send_cmd(fm_p2p::P2pCommand::CancelTransfer { transfer_id });
+                Task::none()
+            }
+            P2pShareMsg::DisconnectSession => {
+                self.p2p_share
+                    .send_cmd(fm_p2p::P2pCommand::DisconnectSession);
+                Task::none()
+            }
+            P2pShareMsg::OpenSavedFolder { dir, highlight } => {
+                let target_tab_id = self.active_tab_id();
+                if !highlight.is_empty() {
+                    self.pending_tab_select_paths
+                        .insert(target_tab_id, highlight);
+                    self.pending_tab_scroll_to_focus.insert(target_tab_id);
+                }
+                self.navigate_active_tab(dir)
+            }
+            P2pShareMsg::OpenMountedShare(path) => self.navigate_active_tab(path),
+            P2pShareMsg::DismissBanner => {
+                self.p2p_share.last_error = None;
+                self.p2p_share.last_info = None;
+                Task::none()
+            }
+        }
     }
 
     fn record_last_visited_dir(&mut self, path: &std::path::Path) {
@@ -10781,6 +11108,9 @@ impl App {
         let on_telegram = self
             .current_tab()
             .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path));
+        let on_p2p = self
+            .current_tab()
+            .is_some_and(|t| fm_core::is_virtual_p2p_path(&t.current_path));
         if on_telegram && self.telegram_drive.clipboard.is_some() {
             return self.update(Message::Telegram(TelegramDriveMsg::PasteTelegramClipboard));
         }
@@ -10792,6 +11122,10 @@ impl App {
             return self.update(Message::Telegram(TelegramDriveMsg::UploadLocalPaths(
                 transfer.paths,
             )));
+        }
+        if on_p2p {
+            self.clipboard = None;
+            return self.open_or_focus_p2p_with_paths(transfer.paths);
         }
         let task = self.start_transfer_with_conflict_check(transfer.mode, transfer.paths);
         if !matches!(self.active_dialog, Some(ActiveDialog::Conflict { .. })) {
@@ -10850,6 +11184,12 @@ impl App {
                 sources,
             )));
         }
+        if drop_dest
+            .as_deref()
+            .is_some_and(fm_core::is_virtual_p2p_path)
+        {
+            return self.open_or_focus_p2p_with_paths(sources);
+        }
         if let Some(dest_dir) = drop_dest {
             return self.start_transfer_with_conflict_check_to(CopyMode::Copy, sources, dest_dir);
         }
@@ -10880,6 +11220,9 @@ impl App {
             return self.update(Message::Telegram(TelegramDriveMsg::UploadLocalPaths(
                 sources,
             )));
+        }
+        if fm_core::is_virtual_p2p_path(&dest_dir) {
+            return self.open_or_focus_p2p_with_paths(sources);
         }
 
         let dest_entries: Option<&[FileEntry]> = self
@@ -13772,6 +14115,9 @@ fn display_tab_title(path: &std::path::Path) -> CompactString {
     if fm_core::is_virtual_telegram_path(path) {
         return CompactString::from("Telegram Drive");
     }
+    if fm_core::is_virtual_p2p_path(path) {
+        return CompactString::from("Rede & P2P");
+    }
     let raw = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -14316,6 +14662,7 @@ fn sanitize_last_visited_dir(path: &std::path::Path) -> Option<PathBuf> {
     if path.as_os_str().is_empty()
         || fm_core::is_virtual_readonly_dir(path)
         || fm_core::is_virtual_telegram_path(path)
+        || fm_core::is_virtual_p2p_path(path)
     {
         return None;
     }
@@ -14690,7 +15037,9 @@ pub(crate) fn resolve_internal_drop_destination(
         .paths
         .iter()
         .any(|p| fm_fs::archive::is_inside_archive_path(p));
-    if from_archive && fm_core::is_virtual_telegram_path(&dest) {
+    if from_archive
+        && (fm_core::is_virtual_telegram_path(&dest) || fm_core::is_virtual_p2p_path(&dest))
+    {
         return None;
     }
 

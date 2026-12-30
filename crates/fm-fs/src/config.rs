@@ -140,6 +140,10 @@ mod tests {
             session_tabs: vec![PathBuf::from("/tmp/last")],
             session_active_tab: 0,
             session_split_right_dir: None,
+            p2p_device_name: Some("Desktop-VaGNaroK".to_owned()),
+            p2p_lan_discoverable: false,
+            p2p_internet_enabled: true,
+            p2p_relay_addr: Some("/ip4/1.2.3.4/udp/4001/quic-v1".to_owned()),
         };
 
         save_config_to(&path, &cfg).expect("save config ok");
@@ -147,6 +151,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(loaded.theme, ThemePreset::ObsidianFlow);
+        assert_eq!(loaded.p2p_device_name.as_deref(), Some("Desktop-VaGNaroK"));
+        assert!(!loaded.p2p_lan_discoverable);
+        assert!(loaded.p2p_internet_enabled);
+        assert_eq!(
+            loaded.p2p_relay_addr.as_deref(),
+            Some("/ip4/1.2.3.4/udp/4001/quic-v1")
+        );
         assert!(!loaded.check_updates_on_startup);
         assert_eq!(loaded.dismissed_update_tag.as_deref(), Some("v1.0.0"));
         assert_eq!(loaded.last_update_check_unix, Some(1_700_000_000));

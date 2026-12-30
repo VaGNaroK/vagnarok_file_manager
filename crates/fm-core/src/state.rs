@@ -779,6 +779,14 @@ pub struct AppConfig {
     pub session_active_tab: usize,
     #[serde(default)]
     pub session_split_right_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub p2p_device_name: Option<String>,
+    #[serde(default = "default_true")]
+    pub p2p_lan_discoverable: bool,
+    #[serde(default = "default_true")]
+    pub p2p_internet_enabled: bool,
+    #[serde(default)]
+    pub p2p_relay_addr: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -826,6 +834,10 @@ impl Default for AppConfig {
             session_tabs: Vec::new(),
             session_active_tab: 0,
             session_split_right_dir: None,
+            p2p_device_name: None,
+            p2p_lan_discoverable: true,
+            p2p_internet_enabled: true,
+            p2p_relay_addr: None,
         }
     }
 }

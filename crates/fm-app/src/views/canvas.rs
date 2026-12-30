@@ -59,6 +59,9 @@ pub fn view<'a>(
     if !is_split && fm_core::is_virtual_telegram_path(&tab.current_path) {
         return crate::views::telegram_drive::view(app, palette, strings);
     }
+    if !is_split && fm_core::is_virtual_p2p_path(&tab.current_path) {
+        return crate::views::p2p_share::view(app, palette, strings);
+    }
     let action_bar_pos = app.active_layout().action_bar_position;
     let mut header_stack = column![].spacing(14);
     if action_bar_pos == ActionBarPosition::TopOfCanvas
@@ -298,6 +301,10 @@ fn split_pane_panel<'a>(
     let header = split_pane_header(pane, tab, is_active, palette, strings);
     let body_content = if fm_core::is_virtual_telegram_path(&tab.current_path) {
         mouse_area(crate::views::telegram_drive::view(app, palette, strings))
+            .on_press(Message::FocusSplitPane(pane))
+            .into()
+    } else if fm_core::is_virtual_p2p_path(&tab.current_path) {
+        mouse_area(crate::views::p2p_share::view(app, palette, strings))
             .on_press(Message::FocusSplitPane(pane))
             .into()
     } else {
@@ -2859,6 +2866,9 @@ fn friendly_drop_destination_name(
 ) -> String {
     if fm_core::is_virtual_telegram_path(dest_dir) {
         return strings.tg_drive_title.to_owned();
+    }
+    if fm_core::is_virtual_p2p_path(dest_dir) {
+        return strings.p2p_title.to_owned();
     }
     if dest_dir == app.places.home.as_path() {
         return strings.home.to_owned();

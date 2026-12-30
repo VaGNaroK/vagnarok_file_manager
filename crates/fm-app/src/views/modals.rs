@@ -5479,6 +5479,16 @@ pub fn context_menu_overlay<'a>(
                             close_sub_on_hover,
                         ));
                 }
+                if can_compress && !*is_vault {
+                    items = items.push(ctx_entry_item(
+                        icon_send().size(14).color(ctx_icon_color).into(),
+                        strings.p2p_ctx_send,
+                        palette.text_primary,
+                        Message::SendSelectionToP2p,
+                        palette,
+                        close_sub_on_hover,
+                    ));
+                }
                 if *is_dir {
                     items = items.push(ctx_entry_item(
                         icon_search().size(14).color(ctx_icon_color).into(),

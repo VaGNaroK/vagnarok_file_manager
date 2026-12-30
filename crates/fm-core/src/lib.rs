@@ -49,12 +49,14 @@ pub use domain::{
     NtfsPermissionKind, NtfsPrincipalAcl, NtfsSecurityInfo, OpenWithApp, OpenWithAssociation,
     OpenWithCatalog, PermissionsMeta, RecursiveSize, SelectedFileTelemetry, SortDirection,
     SortField, SortSpec, SystemIconBucket, SystemIconKey, SystemIconPayload, SystemPlaceKind,
-    UserPlaces, VIRTUAL_RECENT_PATH, VIRTUAL_TELEGRAM_DRIVE_PATH, VIRTUAL_TELEGRAM_SCHEME,
-    VIRTUAL_TRASH_PATH, ViewMode, VolumeSpace, compute_entry_id, drive_needs_disambiguation,
-    drive_short_device_name, format_bytes, format_grouped_u64, is_mountable_disk_image,
-    is_posix_executable, is_virtual_readonly_dir, is_virtual_recent_path, is_virtual_telegram_path,
-    is_virtual_trash_path, local_timestamp_kind, open_with_type_key, parse_posix_octal_mode,
-    sort_drives_for_display, suggest_shortcut_name, toggle_posix_executable_mode,
+    UserPlaces, VIRTUAL_P2P_CODE_PATH, VIRTUAL_P2P_HISTORY_PATH, VIRTUAL_P2P_LAN_PATH,
+    VIRTUAL_P2P_SCHEME, VIRTUAL_P2P_SESSION_PATH, VIRTUAL_RECENT_PATH, VIRTUAL_TELEGRAM_DRIVE_PATH,
+    VIRTUAL_TELEGRAM_SCHEME, VIRTUAL_TRASH_PATH, ViewMode, VolumeSpace, compute_entry_id,
+    drive_needs_disambiguation, drive_short_device_name, format_bytes, format_grouped_u64,
+    is_mountable_disk_image, is_posix_executable, is_virtual_p2p_path, is_virtual_readonly_dir,
+    is_virtual_recent_path, is_virtual_telegram_path, is_virtual_trash_path, local_timestamp_kind,
+    open_with_type_key, parse_posix_octal_mode, sort_drives_for_display, suggest_shortcut_name,
+    toggle_posix_executable_mode,
 };
 pub use i18n::Strings;
 pub use layout::{

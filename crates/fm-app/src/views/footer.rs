@@ -161,6 +161,14 @@ pub fn view<'a>(
             app, palette, strings,
         ));
     }
+    let viewing_p2p = tab.is_some_and(|t| fm_core::is_virtual_p2p_path(&t.current_path));
+    if app.p2p_share.has_background_activity() && !viewing_p2p {
+        right = right.push(crate::views::p2p_share::p2p_footer_pill(
+            &app.p2p_share,
+            palette,
+            strings,
+        ));
+    }
     if app.deep_search_open && app.deep_search_minimized {
         right = right.push(crate::views::inspector::deep_search_minimized_pill(
             app, palette, strings,

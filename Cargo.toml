@@ -7,6 +7,7 @@ members = [
     "crates/fm-telemetry",
     "crates/fm-preview",
     "crates/fm-telegram",
+    "crates/fm-p2p",
     "crates/fm-theme",
     "crates/fm-app",
 ]
@@ -24,6 +25,7 @@ rust-version = "1.92"
 argon2 = "0.5"
 async-trait = "0.1"
 base64 = "0.22"
+blake3 = "1.8"
 bzip2 = "0.6"
 chacha20poly1305 = "0.10"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -47,6 +49,8 @@ ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
 infer = "0.22"
 kamadak-exif = "0.6.2"
+libp2p = { version = "0.57", features = ["quic", "mdns", "identify", "autonat", "relay", "dcutr", "kad", "ping", "dns", "ed25519", "tokio", "macros", "rendezvous", "noise", "yamux"] }
+libp2p-stream = "0.5.0-alpha"
 lru = "0.16"
 lucide-icons = { version = "1.72", features = ["iced"] }
 lzma-rust2 = { version = "0.16", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
@@ -68,6 +72,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sevenz-rust2 = { version = "0.30", features = ["deflate"] }
 sha2 = "0.11"
+spake2 = "0.4"
 sys-locale = "0.3"
 tar = "0.4"
 thiserror = "2.0"
@@ -92,6 +97,7 @@ fm-index = { path = "crates/fm-index" }
 fm-telemetry = { path = "crates/fm-telemetry" }
 fm-preview = { path = "crates/fm-preview" }
 fm-telegram = { path = "crates/fm-telegram" }
+fm-p2p = { path = "crates/fm-p2p" }
 fm-theme = { path = "crates/fm-theme" }
 
 [profile.dev.package."*"]

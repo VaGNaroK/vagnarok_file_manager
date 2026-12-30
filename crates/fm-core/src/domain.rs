@@ -31,6 +31,15 @@ pub const VIRTUAL_TELEGRAM_SCHEME: &str = "telegram://";
 /// Caminho virtual padrão da raiz do Vagnarok Telegram Drive.
 pub const VIRTUAL_TELEGRAM_DRIVE_PATH: &str = "telegram://drive/";
 
+/// Prefixo de esquema virtual da aba Rede & P2P via QUIC (`p2p://lan`, `p2p://code`, etc.).
+pub const VIRTUAL_P2P_SCHEME: &str = "p2p://";
+
+/// Caminhos virtuais das subseções da aba Rede & P2P (`p2p://...`).
+pub const VIRTUAL_P2P_LAN_PATH: &str = "p2p://lan";
+pub const VIRTUAL_P2P_CODE_PATH: &str = "p2p://code";
+pub const VIRTUAL_P2P_SESSION_PATH: &str = "p2p://session";
+pub const VIRTUAL_P2P_HISTORY_PATH: &str = "p2p://history";
+
 /// Indica se `path` aponta para a raiz virtual da Lixeira.
 pub fn is_virtual_trash_path(path: &Path) -> bool {
     path == Path::new(VIRTUAL_TRASH_PATH)
@@ -44,6 +53,11 @@ pub fn is_virtual_recent_path(path: &Path) -> bool {
 /// Indica se `path` pertence ao Vagnarok Telegram Drive (`telegram://...`).
 pub fn is_virtual_telegram_path(path: &Path) -> bool {
     path.to_string_lossy().starts_with(VIRTUAL_TELEGRAM_SCHEME)
+}
+
+/// Indica se `path` pertence à aba virtual Rede & P2P (`p2p://...`).
+pub fn is_virtual_p2p_path(path: &Path) -> bool {
+    path.to_string_lossy().starts_with(VIRTUAL_P2P_SCHEME)
 }
 
 /// Indica se `path` é um diretório virtual somente leitura (`trash://` ou `recent://`).

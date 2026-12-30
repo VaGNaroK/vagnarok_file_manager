@@ -13,8 +13,8 @@ use iced::{Background, Border, Color, Element, Length, Padding};
 use lucide_icons::iced::{
     icon_arrow_up_from_line, icon_chevron_down, icon_chevron_right, icon_clock, icon_cloud,
     icon_database, icon_disc_3, icon_download, icon_file_text, icon_folder, icon_hard_drive,
-    icon_home, icon_image, icon_monitor, icon_music, icon_panel_left, icon_plug, icon_refresh_cw,
-    icon_settings, icon_star, icon_trash_2, icon_video,
+    icon_home, icon_image, icon_monitor, icon_music, icon_panel_left, icon_plug, icon_radio,
+    icon_refresh_cw, icon_settings, icon_star, icon_trash_2, icon_video,
 };
 
 use crate::app::{App, Message, SidebarTarget};
@@ -362,7 +362,7 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
     }
     sections = sections.push(quick_col);
 
-    // Seção Nuvem — Vagnarok Telegram Drive (`telegram://drive/`)
+    // Seção Nuvem & Rede — Vagnarok Telegram Drive (`telegram://drive/`) + Rede & P2P (`p2p://lan`)
     if !collapsed {
         sections = sections.push(section_header(strings.tg_cloud_section, palette));
     }
@@ -370,21 +370,44 @@ pub fn view<'a>(app: &'a App, palette: ThemePalette, strings: Strings) -> Elemen
     let tg_active = app
         .current_tab()
         .is_some_and(|t| fm_core::is_virtual_telegram_path(&t.current_path));
-    let cloud_col = column![sidebar_btn_owned(
-        icon_cloud().size(16).color(palette.accent_primary).into(),
-        strings.tg_drive_title.to_owned(),
-        collapsed,
-        tg_active,
-        palette,
-        Message::SelectSidebar(SidebarTarget::TelegramDrive),
-        Some(Message::OpenSidebarContextMenu {
-            path: tg_path.clone(),
-            is_favorite: false,
-        }),
-        (!dragging_from_archive).then_some(tg_path),
-        is_dragging,
-        app.drag_hover_sidebar.as_ref(),
-    )]
+    let p2p_path = std::path::PathBuf::from(fm_core::VIRTUAL_P2P_LAN_PATH);
+    let p2p_active = app
+        .current_tab()
+        .is_some_and(|t| fm_core::is_virtual_p2p_path(&t.current_path));
+    let p2p_label = if !collapsed && !app.p2p_share.lan_peers.is_empty() {
+        format!("{} ({})", strings.p2p_title, app.p2p_share.lan_peers.len())
+    } else {
+        strings.p2p_title.to_owned()
+    };
+    let cloud_col = column![
+        sidebar_btn_owned(
+            icon_cloud().size(16).color(palette.accent_primary).into(),
+            strings.tg_drive_title.to_owned(),
+            collapsed,
+            tg_active,
+            palette,
+            Message::SelectSidebar(SidebarTarget::TelegramDrive),
+            Some(Message::OpenSidebarContextMenu {
+                path: tg_path.clone(),
+                is_favorite: false,
+            }),
+            (!dragging_from_archive).then_some(tg_path),
+            is_dragging,
+            app.drag_hover_sidebar.as_ref(),
+        ),
+        sidebar_btn_owned(
+            icon_radio().size(16).color(palette.accent_primary).into(),
+            p2p_label,
+            collapsed,
+            p2p_active,
+            palette,
+            Message::SelectSidebar(SidebarTarget::P2pShare),
+            None,
+            (!dragging_from_archive).then_some(p2p_path),
+            is_dragging,
+            app.drag_hover_sidebar.as_ref(),
+        ),
+    ]
     .spacing(4);
     sections = sections.push(cloud_col);
 

@@ -14,11 +14,11 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Shell::{
-    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
-    FOLDERID_Profile, FOLDERID_Public, FOLDERID_RecycleBinFolder, FOLDERID_Templates,
-    FOLDERID_Videos, ILFree, KF_FLAG_DEFAULT, SHFILEINFOW, SHGFI_FLAGS, SHGFI_ICON,
-    SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
-    SHGetKnownFolderIDList,
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
+    FOLDERID_NetworkFolder, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Public,
+    FOLDERID_RecycleBinFolder, FOLDERID_Templates, FOLDERID_Videos, ILFree, KF_FLAG_DEFAULT,
+    SHFILEINFOW, SHGFI_FLAGS, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL, SHGFI_SMALLICON,
+    SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetKnownFolderIDList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 use windows::core::PCWSTR;
@@ -236,7 +236,9 @@ fn sh_icon_for_drive(kind: DriveKind, size_flag: SHGFI_FLAGS) -> Option<OwnedHic
                 "C:\\".to_owned()
             }
         }
-        DriveKind::Network => return sh_icon_for_known_folder(SystemPlaceKind::Home, size_flag),
+        DriveKind::Network => {
+            return sh_icon_for_known_folder_id(&FOLDERID_NetworkFolder, size_flag);
+        }
     };
     let wide = to_wide_null(OsStr::new(&probe));
     let mut info = SHFILEINFOW::default();
@@ -270,6 +272,13 @@ fn sh_icon_for_known_folder(place: SystemPlaceKind, size_flag: SHGFI_FLAGS) -> O
         SystemPlaceKind::Trash => &FOLDERID_RecycleBinFolder,
     };
 
+    sh_icon_for_known_folder_id(folder_id, size_flag)
+}
+
+fn sh_icon_for_known_folder_id(
+    folder_id: &windows::core::GUID,
+    size_flag: SHGFI_FLAGS,
+) -> Option<OwnedHicon> {
     let pidl = unsafe { SHGetKnownFolderIDList(folder_id, KF_FLAG_DEFAULT.0 as u32, None).ok()? };
     if pidl.is_null() {
         return None;

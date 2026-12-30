@@ -8,6 +8,7 @@ pub mod header;
 pub mod inspector;
 pub mod layout_editor;
 pub mod modals;
+pub mod p2p_share;
 pub mod sidebar;
 pub mod telegram_drive;
 pub mod vault_modal;
