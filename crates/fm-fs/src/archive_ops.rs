@@ -879,7 +879,10 @@ fn write_sevenz_archive(
             entry.last_modified_date = nt;
         }
 
-        if item.is_dir {
+        if item.is_dir || item.size_bytes == 0 {
+            // Conforme a especificação 7z (`kEmptyStream` + `kEmptyFile`), pastas e arquivos
+            // de 0 bytes não devem gerar stream empacotado (além de evitar `compressed_crc == 0`
+            // no modo Armazenar que dispara bug em `sevenz-rust2::writer::pack_info`).
             writer
                 .push_archive_entry(entry, None::<std::io::Empty>)
                 .map_err(|e| FsError::Io {
@@ -888,19 +891,32 @@ fn write_sevenz_archive(
                 })?;
         } else {
             let src_file = open_shared_archive(&item.disk_path)?;
-            let buf_reader = BufReader::with_capacity(IO_BUF_BYTES, src_file);
-            let tracked = OwnedTrackedCancelReader {
-                inner: buf_reader,
-                tracker,
-            };
-            let push_res = writer.push_archive_entry(entry, Some(tracked));
-            if tracker.cancel.is_cancelled() {
-                return Err(FsError::Cancelled);
+            let actual_len = src_file
+                .metadata()
+                .map(|m| m.len())
+                .unwrap_or(item.size_bytes);
+            if actual_len == 0 {
+                writer
+                    .push_archive_entry(entry, None::<std::io::Empty>)
+                    .map_err(|e| FsError::Io {
+                        path: item.disk_path.clone(),
+                        message: e.to_string(),
+                    })?;
+            } else {
+                let buf_reader = BufReader::with_capacity(IO_BUF_BYTES, src_file);
+                let tracked = OwnedTrackedCancelReader {
+                    inner: buf_reader,
+                    tracker,
+                };
+                let push_res = writer.push_archive_entry(entry, Some(tracked));
+                if tracker.cancel.is_cancelled() {
+                    return Err(FsError::Cancelled);
+                }
+                push_res.map_err(|e| FsError::Io {
+                    path: item.disk_path.clone(),
+                    message: e.to_string(),
+                })?;
             }
-            push_res.map_err(|e| FsError::Io {
-                path: item.disk_path.clone(),
-                message: e.to_string(),
-            })?;
         }
         tracker.items_done += 1;
     }
@@ -2689,6 +2705,92 @@ mod tests {
             b"readme-content"
         );
         assert!(!drag_out_dir.join("engine.so").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sevenz_store_mode_with_empty_files_and_split_volumes_roundtrips() {
+        let root = temp_workspace("sevenz_store_empty_split");
+        let src_dir = root.join("src");
+        let sub_dir = src_dir.join("sub");
+        let out_dir = root.join("out");
+        let ext_dir = root.join("ext");
+        fs::create_dir_all(&sub_dir).expect("mkdir sub");
+        fs::create_dir_all(&out_dir).expect("mkdir out");
+        fs::create_dir_all(&ext_dir).expect("mkdir ext");
+
+        // Mistura arquivos comuns, arquivos 0 bytes e arquivo não vazio cujo CRC32 == 0x00000000
+        // (ambos disparavam `BadTerminatedPackInfo` no modo Armazenar em `sevenz-rust2 0.20.2`,
+        // além do bug invertido de anti-item que fazia arquivos 0 bytes sumirem na extração).
+        let zero_crc_payload: [u8; 4] = [0x9d, 0x0a, 0xd9, 0x6d];
+        fs::write(src_dir.join("vazio.txt"), b"").expect("write empty 1");
+        fs::write(sub_dir.join("marcador.keep"), b"").expect("write empty 2");
+        fs::write(src_dir.join("zero_crc.bin"), zero_crc_payload).expect("write zero crc");
+        fs::write(src_dir.join("dados_a.bin"), vec![0x5Au8; 64 * 1024]).expect("write a");
+        fs::write(sub_dir.join("dados_b.bin"), vec![0xA5u8; 64 * 1024]).expect("write b");
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let primary = run_async(run_compress_job(
+            77,
+            vec![src_dir.clone()],
+            out_dir.clone(),
+            "jogo_store".to_owned(),
+            ArchiveFormat::SevenZ,
+            CompressionLevel::Store,
+            ConflictPolicy::Overwrite,
+            Some(48 * 1024),
+            CancellationToken::new(),
+            tx,
+        ))
+        .expect("compress 7z store split ok");
+
+        assert!(primary.to_string_lossy().ends_with(".7z.001"));
+
+        // Deve listar via ArchiveVfs sem `BadTerminatedPackInfo`!
+        let snap = crate::archive::list_archive_dir(
+            &primary,
+            "",
+            crate::archive::ArchiveKind::SevenZ,
+            1,
+            &CancellationToken::new(),
+        )
+        .expect("list 7z store split root");
+        assert_eq!(snap.entries.len(), 1);
+        assert_eq!(snap.entries[0].name.as_str(), "src");
+
+        // Deve extrair integralmente preservando arquivos vazios e binários.
+        let (tx_ext, _rx_ext) = mpsc::unbounded_channel();
+        let extracted = run_async(run_extract_job(
+            78,
+            primary,
+            ExtractTargetMode::Subfolder,
+            ConflictPolicy::Overwrite,
+            None,
+            CancellationToken::new(),
+            tx_ext,
+        ))
+        .expect("extract 7z store split ok");
+        assert_eq!(
+            fs::read(extracted.join("src/vazio.txt")).expect("read empty"),
+            b""
+        );
+        assert_eq!(
+            fs::read(extracted.join("src/sub/marcador.keep")).expect("read empty 2"),
+            b""
+        );
+        assert_eq!(
+            fs::read(extracted.join("src/zero_crc.bin")).expect("read zero crc"),
+            zero_crc_payload
+        );
+        assert_eq!(
+            fs::read(extracted.join("src/dados_a.bin")).expect("read a"),
+            vec![0x5Au8; 64 * 1024]
+        );
+        assert_eq!(
+            fs::read(extracted.join("src/sub/dados_b.bin")).expect("read b"),
+            vec![0xA5u8; 64 * 1024]
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

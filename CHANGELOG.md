@@ -48,6 +48,11 @@ Todas as mudanças notáveis do projeto **Vagnarok File Manager** (gerenciador d
 
 ## [Não lançado]
 
+### Corrigido
+- **Compactação `.7z` em modo Armazenar (`Store` / `COPY`) e volumes divididos (`.7z.001`) sem erro `BadTerminatedPackInfo`**:
+  - **Causa raiz corrigida**: no `sevenz-rust2 0.20.2`, sempre que algum stream empacotado possuía `CRC32 == 0` (caso determinístico de qualquer arquivo de `0` bytes no modo `Armazenar`, e possível em arquivos não vazios com colisão de CRC32 igual a `0`), `PackInfo::write_to` omitia a escrita dos `u32` de CRC no cabeçalho `.7z`, corrompendo o bloco `PackInfo` e disparando `BadTerminatedPackInfo(...)` ao abrir o arquivo; além disso, `write_file_anti_items` invertia a flag de anti-item e fazia arquivos vazios (`0` bytes) serem ignorados na extração.
+  - **Correção em `fm-fs` + upgrade do motor 7z**: atualizado `sevenz-rust2` de `0.20.2` para `0.30.0` (que corrige `PackInfo` com `Option<u32>` e a flag de anti-item) e ajustado `write_sevenz_archive` (`crates/fm-fs/src/archive_ops.rs`) para registrar arquivos de `0` bytes conforme a especificação 7z (`kEmptyStream` + `kEmptyFile`, sem stream empacotado desnecessário). Adicionado teste de regressão `sevenz_store_mode_with_empty_files_and_split_volumes_roundtrips` cobrindo arquivos vazios, payload não vazio com `CRC32 == 0` e divisão em volumes `.7z.001`.
+
 ---
 
 ## [0.2.0-beta.5] — 2026-12-27
