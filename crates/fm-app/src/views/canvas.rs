@@ -2319,11 +2319,17 @@ fn wrap_draggable_entry<'a>(
         && !app.is_quicklook_visible()
         && !app.prefs_open
         && !(app.deep_search_open && !app.deep_search_minimized);
+    let drag_threshold_px = if app.current_modifiers.control() {
+        18.0
+    } else {
+        10.0
+    };
     Element::new(DraggableEntry {
         content,
         pane,
         index,
         enabled,
+        drag_threshold_px,
     })
 }
 
@@ -2333,12 +2339,13 @@ struct DraggableEntryState {
     dragging: bool,
 }
 
-/// Wrapper leve sobre itens do grid/lista que detecta arraste (>= 8px) sem bloquear cliques ou hover de destinos.
+/// Wrapper leve sobre itens do grid/lista que detecta arraste sem bloquear cliques ou hover de destinos.
 struct DraggableEntry<'a> {
     content: Element<'a, Message>,
     pane: SplitPane,
     index: usize,
     enabled: bool,
+    drag_threshold_px: f32,
 }
 
 impl Widget<Message, iced::Theme, iced::Renderer> for DraggableEntry<'_> {
@@ -2437,7 +2444,8 @@ impl Widget<Message, iced::Theme, iced::Renderer> for DraggableEntry<'_> {
                 Event::Mouse(mouse::Event::CursorMoved { position }) => {
                     if let Some(origin) = state.press_origin
                         && !state.dragging
-                        && (position.x - origin.x).hypot(position.y - origin.y) >= 8.0
+                        && (position.x - origin.x).hypot(position.y - origin.y)
+                            >= self.drag_threshold_px
                     {
                         state.dragging = true;
                         shell.publish(Message::StartEntryDrag {

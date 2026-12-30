@@ -2998,13 +2998,19 @@ impl App {
             }
             Message::StartEntryDrag { pane, index } => {
                 self.context_menu = None;
+                let ctrl_held = self.current_modifiers.control();
                 let drag_info = self.pane_tab_mut(pane).and_then(|tab| {
                     let entry = tab.visible_entries.get(index)?;
                     if fm_core::is_virtual_trash_path(&entry.path) {
                         return None;
                     }
                     if !tab.selection.selected_ids.contains(&entry.id) {
-                        tab.selection.select_single(index, &tab.visible_entries);
+                        if ctrl_held && !tab.selection.selected_ids.is_empty() {
+                            tab.selection.selected_ids.insert(entry.id);
+                            tab.selection.focused = Some(index);
+                        } else {
+                            tab.selection.select_single(index, &tab.visible_entries);
+                        }
                     }
                     let (paths, primary_label) = collect_drag_paths(
                         index,
@@ -15052,12 +15058,15 @@ pub(crate) fn resolve_internal_drop_destination(
         return None;
     }
 
-    // Mover para a exata pasta onde todos os itens já estão é no-op; Copiar (Ctrl) é permitido.
-    if mode == CopyMode::Move
-        && drag
-            .paths
-            .iter()
-            .all(|src| src.parent() == Some(dest.as_path()))
+    // Soltar na exata pasta onde todos os itens já estão é sempre no-op (tanto Mover quanto
+    // Copiar com Ctrl), evitando duplicação acidental ao fazer seleção múltipla com Ctrl+Clique.
+    // Duplicação na mesma pasta continua disponível explicitamente via Ctrl+C / Ctrl+V;
+    // Ctrl+Arrastar para subpasta, outra aba, barra lateral ou outro painel continua copiando.
+    let _ = mode;
+    if drag
+        .paths
+        .iter()
+        .all(|src| src.parent() == Some(dest.as_path()))
     {
         return None;
     }
@@ -15814,7 +15823,7 @@ mod tests {
             None
         );
 
-        // Copiar (Ctrl) no mesmo diretório -> permitido
+        // Soltar (mesmo com Ctrl pressionado) no mesmo diretório pai -> no-op (evita cópia acidental em Ctrl+Clique)
         assert_eq!(
             super::resolve_internal_drop_destination(
                 &drag,
@@ -15826,7 +15835,23 @@ mod tests {
                 Some(Path::new("/tmp/right")),
                 CopyMode::Copy,
             ),
-            Some(PathBuf::from("/tmp/left"))
+            None
+        );
+
+        // Ctrl+Arrastar para uma subpasta do mesmo diretório -> permitido (cópia explícita)
+        let same_dir_subfolder = (super::SplitPane::Left, PathBuf::from("/tmp/left/destino"));
+        assert_eq!(
+            super::resolve_internal_drop_destination(
+                &drag,
+                None,
+                None,
+                Some(&same_dir_subfolder),
+                Some(super::SplitPane::Left),
+                Some(Path::new("/tmp/left")),
+                Some(Path::new("/tmp/right")),
+                CopyMode::Copy,
+            ),
+            Some(PathBuf::from("/tmp/left/destino"))
         );
 
         // Impede soltar pasta dentro dela mesma ou de um subdiretório descendente
