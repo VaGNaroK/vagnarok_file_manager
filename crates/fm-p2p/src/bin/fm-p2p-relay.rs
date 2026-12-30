@@ -13,6 +13,7 @@ use libp2p::{
     swarm::{NetworkBehaviour, SwarmEvent},
 };
 
+#[allow(unreachable_code)]
 #[derive(NetworkBehaviour)]
 struct RelayServerBehaviour {
     identify: identify::Behaviour,
@@ -67,7 +68,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     rendezvous::server::Config::default(),
                 ),
             }
-        })?
+        })
+        .unwrap_or_else(|e| match e {})
         .with_swarm_config(|cfg| cfg.with_idle_connection_timeout(Duration::from_secs(120)))
         .build();
 

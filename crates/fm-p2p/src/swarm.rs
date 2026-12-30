@@ -59,6 +59,7 @@ impl P2pEngineHandle {
     }
 }
 
+#[allow(unreachable_code)]
 #[derive(NetworkBehaviour)]
 struct VagnarokP2pBehaviour {
     mdns: Toggle<mdns::tokio::Behaviour>,
@@ -209,7 +210,7 @@ pub fn spawn_p2p_engine(config: P2pConfig) -> Result<P2pEngineHandle, P2pError> 
                 stream,
             }
         })
-        .map_err(|e| P2pError::SwarmInit(e.to_string()))?
+        .unwrap_or_else(|e| match e {})
         .with_swarm_config(|cfg| cfg.with_idle_connection_timeout(Duration::from_secs(120)))
         .build();
 
