@@ -2322,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "fm-app"
-version = "0.2.0-beta.5"
+version = "0.2.0-beta.6"
 dependencies = [
  "chrono",
  "compact_str",
@@ -2351,7 +2351,7 @@ dependencies = [
 
 [[package]]
 name = "fm-core"
-version = "0.2.0-beta.5"
+version = "0.2.0-beta.6"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2369,7 +2369,7 @@ dependencies = [
 
 [[package]]
 name = "fm-fs"
-version = "0.2.0-beta.5"
+version = "0.2.0-beta.6"
 dependencies = [
  "argon2",
  "async-trait",
@@ -2406,7 +2406,7 @@ dependencies = [
 
 [[package]]
 name = "fm-index"
-version = "0.2.0-beta.5"
+version = "0.2.0-beta.6"
 dependencies = [
  "compact_str",
  "fm-core",
@@ -2422,7 +2422,7 @@ dependencies = [
 
 [[package]]
 name = "fm-p2p"
-version = "0.2.0-beta.5"
+version = "0.2.0-beta.6"
 dependencies = [
  "blake3",
  "chrono",
@@ -2445,7 +2445,7 @@ dependencies = [
 
 [[package]]
 name = "fm-preview"
-version = "0.2.0-beta.5"
+version = "0.2.0-beta.6"
 dependencies = [
  "directories",
  "fast_image_resize",
@@ -2462,7 +2462,7 @@ dependencies = [
 
 [[package]]
 name = "fm-telegram"
-version = "0.2.0-beta.5"
+version = "0.2.0-beta.6"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -2496,7 +2496,7 @@ dependencies = [
 
 [[package]]
 name = "fm-telemetry"
-version = "0.2.0-beta.5"
+version = "0.2.0-beta.6"
 dependencies = [
  "compact_str",
  "directories",
@@ -2516,7 +2516,7 @@ dependencies = [
 
 [[package]]
 name = "fm-theme"
-version = "0.2.0-beta.5"
+version = "0.2.0-beta.6"
 dependencies = [
  "fm-core",
  "iced",
