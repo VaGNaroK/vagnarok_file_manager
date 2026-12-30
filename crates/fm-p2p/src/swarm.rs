@@ -11,8 +11,8 @@ use futures_util::io::AsyncWriteExt as _;
 use libp2p::{
     Multiaddr, PeerId, Stream, autonat, dcutr, identify, kad, mdns,
     multiaddr::Protocol,
-    noise, ping, relay, rendezvous,
-    swarm::{NetworkBehaviour, SwarmEvent, behaviour::toggle::Toggle},
+    noise, ping, rendezvous,
+    swarm::{SwarmEvent, behaviour::toggle::Toggle},
     yamux,
 };
 use thiserror::Error;
@@ -60,18 +60,27 @@ impl P2pEngineHandle {
 }
 
 #[allow(unreachable_code)]
-#[derive(NetworkBehaviour)]
-struct VagnarokP2pBehaviour {
-    mdns: Toggle<mdns::tokio::Behaviour>,
-    identify: identify::Behaviour,
-    ping: ping::Behaviour,
-    autonat: autonat::Behaviour,
-    relay: relay::client::Behaviour,
-    dcutr: dcutr::Behaviour,
-    kad: kad::Behaviour<kad::store::MemoryStore>,
-    rendezvous: rendezvous::client::Behaviour,
-    stream: libp2p_stream::Behaviour,
+mod behaviour {
+    use libp2p::{
+        autonat, dcutr, identify, kad, mdns, ping, relay, rendezvous,
+        swarm::{NetworkBehaviour, behaviour::toggle::Toggle},
+    };
+
+    #[derive(NetworkBehaviour)]
+    pub(super) struct VagnarokP2pBehaviour {
+        pub(super) mdns: Toggle<mdns::tokio::Behaviour>,
+        pub(super) identify: identify::Behaviour,
+        pub(super) ping: ping::Behaviour,
+        pub(super) autonat: autonat::Behaviour,
+        pub(super) relay: relay::client::Behaviour,
+        pub(super) dcutr: dcutr::Behaviour,
+        pub(super) kad: kad::Behaviour<kad::store::MemoryStore>,
+        pub(super) rendezvous: rendezvous::client::Behaviour,
+        pub(super) stream: libp2p_stream::Behaviour,
+    }
 }
+
+use behaviour::{VagnarokP2pBehaviour, VagnarokP2pBehaviourEvent};
 
 #[derive(Debug, Clone)]
 struct PendingCodeOffer {

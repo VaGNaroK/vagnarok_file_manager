@@ -8,19 +8,22 @@
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use libp2p::{
-    Multiaddr, identify, ping, relay, rendezvous,
-    swarm::{NetworkBehaviour, SwarmEvent},
-};
+use libp2p::{Multiaddr, identify, ping, relay, rendezvous, swarm::SwarmEvent};
 
 #[allow(unreachable_code)]
-#[derive(NetworkBehaviour)]
-struct RelayServerBehaviour {
-    identify: identify::Behaviour,
-    ping: ping::Behaviour,
-    relay: relay::Behaviour,
-    rendezvous: rendezvous::server::Behaviour,
+mod behaviour {
+    use libp2p::{identify, ping, relay, rendezvous, swarm::NetworkBehaviour};
+
+    #[derive(NetworkBehaviour)]
+    pub(super) struct RelayServerBehaviour {
+        pub(super) identify: identify::Behaviour,
+        pub(super) ping: ping::Behaviour,
+        pub(super) relay: relay::Behaviour,
+        pub(super) rendezvous: rendezvous::server::Behaviour,
+    }
 }
+
+use behaviour::{RelayServerBehaviour, RelayServerBehaviourEvent};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
